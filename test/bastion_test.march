@@ -3,6 +3,10 @@ mod BastionTest do
   needs IO.FileWrite
   needs IO.NetListen
   needs IO.Console
+  -- The first test module is the combined test binary's entry, so its needs
+  -- cover what every test module reaches.
+  needs IO.Clock
+  needs IO.Mut
 
 needs IO.Process, IO.Random
 
@@ -20,15 +24,15 @@ import IslandCss
 import IslandAssets
 import Islands
 import Test
-alias Bastion.Session as Session
+alias Bastion.Session as BSession
 
 -- ── Conn construction helpers (for Router / Middleware / etc. tests) ──
 --
 -- Tests build HttpServer.Conn values directly, without a live TCP socket.
 
 pfn make_conn(meth, path_, qs, req_hdrs, req_body) do
-  let parts = List.filter(String.split(path_, "/"), fn s -> !(String.is_empty(s)))
-  Conn(0, meth, path_, parts, qs, req_hdrs, req_body, 0, Nil, "", false, Nil, NoUpgrade)
+  let target = if String.is_empty(qs) do path_ else path_ ++ "?" ++ qs end
+  HttpServer.test_conn(meth, target, req_hdrs, req_body)
 end
 
 pfn make_get(path_) do
@@ -1579,17 +1583,17 @@ end
 describe "CSRF.validate URL decoding" do
   test "accepts a token the client percent-encoded" do
     let conn  = make_post_form("/", "_csrf_token=tok%31%32%33")
-    let conn2 = Session.put(conn, "_csrf_token","tok123")
+    let conn2 = BSession.put(conn, "_csrf_token","tok123")
     assert (CSRF.validate(conn2))
   end
   test "decodes + as space in the submitted token" do
     let conn  = make_post_form("/", "_csrf_token=a+b")
-    let conn2 = Session.put(conn, "_csrf_token","a b")
+    let conn2 = BSession.put(conn, "_csrf_token","a b")
     assert (CSRF.validate(conn2))
   end
   test "still rejects a wrong token" do
     let conn  = make_post_form("/", "_csrf_token=nope")
-    let conn2 = Session.put(conn, "_csrf_token","tok123")
+    let conn2 = BSession.put(conn, "_csrf_token","tok123")
     assert (!(CSRF.validate(conn2)))
   end
 end
@@ -1646,34 +1650,34 @@ describe "Session signed-cookie validation" do
   test "cookie without dot separator yields empty session" do
     let conn = make_conn(:get, "/", "",
       Cons(Http.Header("cookie", "_session=garbage"), Nil), "")
-    let out  = Session.load(conn, "test_secret_key_base")
-    assert (opt_none(Session.get(out, "user_id")))
+    let out  = BSession.load(conn, "test_secret_key_base")
+    assert (opt_none(BSession.get(out, "user_id")))
   end
   test "cookie with short MAC yields empty session" do
     let conn = make_conn(:get, "/", "",
       Cons(Http.Header("cookie", "_session=abc123.cGF5bG9hZA=="), Nil), "")
-    let out  = Session.load(conn, "test_secret_key_base")
-    assert (opt_none(Session.get(out, "user_id")))
+    let out  = BSession.load(conn, "test_secret_key_base")
+    assert (opt_none(BSession.get(out, "user_id")))
   end
   test "cookie with non-hex MAC yields empty session" do
     let mac  = String.repeat("z", 64)
     let conn = make_conn(:get, "/", "",
       Cons(Http.Header("cookie", "_session=" ++ mac ++ ".cGF5bG9hZA=="), Nil), "")
-    let out  = Session.load(conn, "test_secret_key_base")
-    assert (opt_none(Session.get(out, "user_id")))
+    let out  = BSession.load(conn, "test_secret_key_base")
+    assert (opt_none(BSession.get(out, "user_id")))
   end
   test "oversized cookie yields empty session" do
     let big  = String.repeat("a", 9000)
     let conn = make_conn(:get, "/", "",
       Cons(Http.Header("cookie", "_session=" ++ big), Nil), "")
-    let out  = Session.load(conn, "test_secret_key_base")
-    assert (opt_none(Session.get(out, "user_id")))
+    let out  = BSession.load(conn, "test_secret_key_base")
+    assert (opt_none(BSession.get(out, "user_id")))
   end
   test "valid signed cookie still roundtrips" do
     let secret = "test_secret_key_base"
-    let conn   = Session.load(make_get("/"), secret)
-    let conn2  = Session.put(conn, "user_id", "42")
-    let conn3  = Session.commit(conn2, secret)
+    let conn   = BSession.load(make_get("/"), secret)
+    let conn2  = BSession.put(conn, "user_id", "42")
+    let conn3  = BSession.commit(conn2, secret)
     let hdrs   = HttpServer.resp_headers(conn3)
     let cookie = List.fold_left(hdrs, "", fn (acc, h) ->
       match h do
@@ -1686,8 +1690,8 @@ describe "Session signed-cookie validation" do
         else acc end
       end)
     let conn4 = make_conn(:get, "/", "", Cons(Http.Header("cookie", cookie), Nil), "")
-    let out   = Session.load(conn4, secret)
-    assert (opt_eq(Session.get(out, "user_id"), "42"))
+    let out   = BSession.load(conn4, secret)
+    assert (opt_eq(BSession.get(out, "user_id"), "42"))
   end
 end
 
@@ -1745,9 +1749,10 @@ end
     test_wasm_short_for_unhashed()
     test_wasm_short_for_dev_short_hash()
     println("All BastionTest tests passed.")
+    ()
   end
 
-  fn main(_cap_console : Cap(IO.Console), _cap_fileread : Cap(IO.FileRead)) do
+  fn main() needs IO.Console, IO.FileRead do
     run_all()
   end
 

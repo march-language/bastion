@@ -23,12 +23,13 @@ jobs:
       - uses: actions/checkout@v4
 
       # Pinned to a March release; keep it in step with .march-version.
-      # v0.7.0 is the first release with HttpServer.bind_host, which
-      # BastionServer.start_plug_at needs (march-language/march#1043).
+      # v0.8.0: checked capability results, typed named Vaults, `needs` on
+      # main. (v0.7.0 was the first release with HttpServer.bind_host, which
+      # BastionServer.start_plug_at needs, march-language/march#1043.)
       - name: Set up March
         uses: march-language/setup-march@main
         with:
-          march-version: v0.7.0
+          march-version: v0.8.0
 
       # blake3 is a dynamic dependency of the march binary.  setup-march builds
       # it during a cache miss (into /tmp/blake3) but does not persist the system

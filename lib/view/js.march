@@ -206,7 +206,7 @@ mod Bastion.JS do
     let result = _js_get_attribute(el_ref, attr)
     let (JsRef(handle)) = result
     if handle == 0 do None
-    else JS.to_string(result)
+    else to_string(result)
     end
   end
 

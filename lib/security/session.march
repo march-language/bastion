@@ -169,7 +169,12 @@ mod Bastion.Session do
       -- Secure is env-gated per specs/cookies.md: on in prod (cookies must
       -- only travel over HTTPS), off in dev/test so plain-HTTP localhost
       -- development keeps working.
-      let secure = if Config.is_prod() do [("Secure", "")] else [] end
+      -- A refused env read counts as prod: Secure is the safe default.
+      let is_prod = match Config.is_prod() do
+        Ok(p)  -> p
+        Err(_) -> true
+        end
+      let secure = if is_prod do [("Secure", "")] else [] end
       let opts = List.append(
         List.append([("Path", "/"), ("HttpOnly", ""), ("SameSite", "Lax")], secure),
         max_age

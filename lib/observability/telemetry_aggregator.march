@@ -33,6 +33,22 @@ mod Bastion.Telemetry.Aggregator do
   let max_key        = "_max_requests"
   let ring_key       = "ring"
 
+  pfn config_vault() : Vault(Int) do
+    Authority.must(Vault.open(config_table))
+  end
+
+  pfn ring_vault() : Vault(List(String)) do
+    Authority.must(Vault.open(ring_table))
+  end
+
+  pfn requests_vault() : Vault(RequestSummary) do
+    Authority.must(Vault.open(requests_table))
+  end
+
+  pfn events_vault() : Vault(List(EventEntry)) do
+    Authority.must(Vault.open(events_table))
+  end
+
   -- ── Types ─────────────────────────────────────────────────────────────────
 
   type EventEntry = {
@@ -78,7 +94,7 @@ mod Bastion.Telemetry.Aggregator do
   """
   fn start(max_requests : Int) do
     let max = if max_requests == 0 do 100 else max_requests end
-    let cfg_table = Vault.new(config_table)
+    let cfg_table = config_vault()
     Vault.set(cfg_table, max_key, max)
     Bastion.Telemetry.attach(
       "_bastion_aggregator",
@@ -95,8 +111,8 @@ mod Bastion.Telemetry.Aggregator do
       let requests = Bastion.Telemetry.Aggregator.recent_requests(20)
   """
   fn recent_requests(limit : Int) : List(RequestSummary) do
-    let table = Vault.new(requests_table)
-    let all_ids = Vault.get_or(Vault.new(ring_table), ring_key, [])
+    let table = requests_vault()
+    let all_ids = Vault.get_or(ring_vault(), ring_key, [])
     let ids     = List.take(List.reverse(all_ids), limit)
     List.filter_map(ids, fn id -> Vault.get(table, summary_key(id)))
   end
@@ -112,7 +128,7 @@ mod Bastion.Telemetry.Aggregator do
       end
   """
   fn request_waterfall(request_id : String) : Option(WaterfallData) do
-    let table = Vault.new(events_table)
+    let table = events_vault()
     match Vault.get(table, request_id) do
     None         -> None
     Some(events) ->
@@ -139,8 +155,8 @@ mod Bastion.Telemetry.Aggregator do
       c.avg_duration_ms -- Int
   """
   fn counters() : CounterSummary do
-    let table = Vault.new(requests_table)
-    let ids   = Vault.get_or(Vault.new(ring_table), ring_key, [])
+    let table = requests_vault()
+    let ids   = Vault.get_or(ring_vault(), ring_key, [])
     let all   = List.filter_map(ids, fn id -> Vault.get(table, summary_key(id)))
     let total = List.length(all)
     let errors = List.length(List.filter(all, fn r -> r.error))
@@ -151,9 +167,9 @@ mod Bastion.Telemetry.Aggregator do
 
   doc "Clear all aggregator state — both event and request tables."
   fn reset() do
-    let ev_table  = Vault.new(events_table)
-    let req_table = Vault.new(requests_table)
-    let rg_table  = Vault.new(ring_table)
+    let ev_table  = events_vault()
+    let req_table = requests_vault()
+    let rg_table  = ring_vault()
     let _ = List.map(Vault.keys(ev_table),  fn k -> Vault.drop(ev_table,  k))
     let _ = List.map(Vault.keys(req_table), fn k -> Vault.drop(req_table, k))
     let _ = List.map(Vault.keys(rg_table),  fn k -> Vault.drop(rg_table,  k))
@@ -166,8 +182,8 @@ mod Bastion.Telemetry.Aggregator do
 
   -- ── Internal event handler ─────────────────────────────────────────────────
 
-  pfn handle_event(event_name : List(String), measurements, metadata) do
-    let now_ms      = float_to_int(unix_time(()) *. 1000.0)
+  pfn handle_event(event_name : List(String), measurements : List((String, Int)), metadata : List((String, String))) : () do
+    let now_ms      = Authority.must(System.now_ms())
     let last_seg    = last_segment(event_name)
     let duration    = extract_duration(measurements)
     let is_error    = last_seg == "exception"
@@ -192,7 +208,7 @@ mod Bastion.Telemetry.Aggregator do
 
   -- Append one EventEntry to the per-request list in the events table.
   pfn append_event(request_id : String, entry : EventEntry) do
-    let table = Vault.new(events_table)
+    let table = events_vault()
     -- Atomic append (max 0 = keep all the request's events): avoids the
     -- get -> List.append -> set race that drops concurrent events from a
     -- request's waterfall.
@@ -219,7 +235,7 @@ mod Bastion.Telemetry.Aggregator do
     metadata,
     is_error   : Bool
   ) do
-    let req_table = Vault.new(requests_table)
+    let req_table = requests_vault()
     let sk        = summary_key(request_id)
     match Vault.get(req_table, sk) do
     Some(_) ->
@@ -242,7 +258,7 @@ mod Bastion.Telemetry.Aggregator do
       -- First event for this request_id.  Read the ring before pushing so we
       -- can identify which (if any) entry will be evicted from the far end.
       let max      = get_max()
-      let rg_table = Vault.new(ring_table)
+      let rg_table = ring_vault()
       let old_ring = Vault.get_or(rg_table, ring_key, [])
       -- push_capped will append then trim to max, dropping oldest (head) entries.
       -- Compute how many head entries become stale so we can clean up their keys.
@@ -267,7 +283,7 @@ mod Bastion.Telemetry.Aggregator do
       }
       Vault.set(req_table, sk, new_summary)
       -- Evict stale per-request data for IDs that just fell off the ring.
-      let ev_table = Vault.new(events_table)
+      let ev_table = events_vault()
       let _ = List.map(evicted, fn id ->
         let _ = Vault.drop(ev_table, id)
         Vault.drop(req_table, summary_key(id))
@@ -277,7 +293,7 @@ mod Bastion.Telemetry.Aggregator do
   end
 
   pfn get_max() : Int do
-    let cfg = Vault.new(config_table)
+    let cfg = config_vault()
     Vault.get_or(cfg, max_key, 100)
   end
 
@@ -295,38 +311,38 @@ mod Bastion.Telemetry.Aggregator do
   -- given field (e.g. channel messages have no request_id) get a safe default
   -- instead of crashing the aggregator handler.
 
-  pfn extract_duration(measurements) : Int do
-    match record_get(measurements, "duration_ms") do
+  pfn extract_duration(measurements : List((String, Int))) : Int do
+    match Bastion.Telemetry.measurement(measurements, "duration_ms") do
     Some(n) -> n
     None    -> 0
     end
   end
 
   -- Extract request_id from metadata — falls back to empty string.
-  pfn extract_request_id(metadata) : String do
-    match record_get(metadata, "request_id") do
+  pfn extract_request_id(metadata : List((String, String))) : String do
+    match Bastion.Telemetry.meta(metadata, "request_id") do
     Some(s) -> s
     None    -> ""
     end
   end
 
-  pfn extract_method(metadata) : String do
-    match record_get(metadata, "method") do
+  pfn extract_method(metadata : List((String, String))) : String do
+    match Bastion.Telemetry.meta(metadata, "method") do
     Some(s) -> s
     None    -> ""
     end
   end
 
-  pfn extract_path(metadata) : String do
-    match record_get(metadata, "path") do
+  pfn extract_path(metadata : List((String, String))) : String do
+    match Bastion.Telemetry.meta(metadata, "path") do
     Some(s) -> s
     None    -> ""
     end
   end
 
   -- Use status from measurements when present and non-zero, otherwise keep existing.
-  pfn pick_status(existing : Int, measurements) : Int do
-    match record_get(measurements, "status") do
+  pfn pick_status(existing : Int, measurements : List((String, Int))) : Int do
+    match Bastion.Telemetry.measurement(measurements, "status") do
     Some(0) -> existing
     Some(n) -> n
     None    -> existing
@@ -335,7 +351,7 @@ mod Bastion.Telemetry.Aggregator do
 
   -- Serialize metadata to a JSON-ish string for storage.
   -- For simplicity we store the string representation of the record.
-  pfn metadata_to_json(metadata) : String do
+  pfn metadata_to_json(metadata : List((String, String))) : String do
     "{\"raw\":\"" ++ json_escape(to_string(metadata)) ++ "\"}"
   end
 

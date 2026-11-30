@@ -288,10 +288,10 @@ mod Bastion.Test.Conn do
 
   -- ── Private helpers ───────────────────────────────────────────────────────
 
-  -- Construct a fresh request Conn with a dummy fd and no response state.
+  -- Construct a fresh request Conn (no live socket) with no response state.
   pfn make_conn(meth : Atom, path : String, qs : String) : Conn do
-    let segments = List.filter(String.split(path, "/"), fn s -> !(String.is_empty(s)))
-    HttpServer.Conn(0, meth, path, segments, qs, Nil, "", 0, Nil, "", false, Nil, HttpServer.NoUpgrade)
+    let target = if String.is_empty(qs) do path else path ++ "?" ++ qs end
+    HttpServer.test_conn(meth, target, Nil, "")
   end
 
   -- Convert an HTTP method string (any case) to its request atom.

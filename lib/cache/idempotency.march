@@ -28,10 +28,15 @@
 
 mod Bastion.Idempotency do
 
+  needs IO.Mut
   needs IO.NetListen
   import HttpServer
 
   let table_name = "_bastion_idempotency"
+
+  pfn idem_table() : Vault((Int, List(Header), String)) do
+    Authority.must(Vault.open(table_name))
+  end
 
   -- ── Options ───────────────────────────────────────────────────────────────
 
@@ -83,7 +88,7 @@ mod Bastion.Idempotency do
       None      -> handler_fn(())     -- no key: pass through
       Some(raw_key) ->
         let key = build_key(raw_key, opts.scope)
-        let table = Vault.new(table_name)
+        let table = idem_table()
         match Vault.get(table, key) do
         Some(cached) ->
           -- Cache hit: replay the stored response, or 409 if it is still the
@@ -190,7 +195,7 @@ mod Bastion.Idempotency do
 
   doc "Return true if an idempotency-key response is cached under a given scope."
   fn is_cached_with_scope(key : String, scope : String) : Bool do
-    let table = Vault.new(table_name)
+    let table = idem_table()
     Vault.has(table, build_key(key, scope))
   end
 
@@ -201,7 +206,7 @@ mod Bastion.Idempotency do
 
   doc "Invalidate a cached idempotency key under a given scope."
   fn invalidate_with_scope(key : String, scope : String) do
-    let table = Vault.new(table_name)
+    let table = idem_table()
     Vault.drop(table, build_key(key, scope))
   end
 

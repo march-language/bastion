@@ -43,8 +43,9 @@ mod Bastion.Dev do
   """
   fn dev_env() : Bool do
     match Process.env("MARCH_ENV") do
-    None    -> true
-    Some(e) ->
+    Err(_)        -> false   -- MARCH_ENV not readable: do not turn dev tools on
+    Ok(None)      -> true
+    Ok(Some(e))   ->
       let lower = String.to_lowercase(e)
       lower == "dev" || lower == "development"
     end
@@ -152,9 +153,9 @@ mod Bastion.Dev do
         |> router_plug
   """
   fn request_timer(conn) do
-    let start    = float_to_int(unix_time(()) *. 1000.0)
+    let start    = System.monotonic_time()
     let result   = conn
-    let elapsed  = float_to_int(unix_time(()) *. 1000.0) - start
+    let elapsed  = System.monotonic_time() - start
     HttpServer.put_resp_header(result, "x-request-time", String.from_int(elapsed) ++ "ms")
   end
 
@@ -166,9 +167,9 @@ mod Bastion.Dev do
       conn |> Bastion.Dev.server_timing
   """
   fn server_timing(conn) do
-    let start = float_to_int(unix_time(()) *. 1000.0)
+    let start = System.monotonic_time()
     let result = conn
-    let elapsed = float_to_int(unix_time(()) *. 1000.0) - start
+    let elapsed = System.monotonic_time() - start
     let timing  = "total;dur=" ++ String.from_int(elapsed)
     HttpServer.put_resp_header(result, "server-timing", timing)
   end

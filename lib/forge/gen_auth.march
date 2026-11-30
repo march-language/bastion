@@ -47,7 +47,7 @@ end
 
 -- Derive the Pascal module name from the cwd basename.
 pfn detect_app_name() do
-  let name = Path.basename(Process.cwd())
+  let name = Path.basename(Authority.must(Process.cwd()))
   let parts = String.split(name, "_")
   let non_empty = List.filter(parts, fn p -> !String.is_empty(p))
   List.map(non_empty, fn p -> capitalize(p))
@@ -504,7 +504,7 @@ alias HttpServer as H
 alias RateLimit
 
 -- Vault table for registration rate limiting (5 registrations per IP per 10 minutes)
-let rate_table = Vault.new("auth_rate_limit")
+let rate_table : Vault(List(Int)) = Authority.must(Vault.open("auth_rate_limit"))
 
 fn new(conn) do
   let gate = Accounts.change_user_registration([])
@@ -557,7 +557,7 @@ alias HttpServer as H
 alias RateLimit
 
 -- Vault table for login/reset rate limiting (10 attempts per IP per minute)
-let rate_table = Vault.new("auth_rate_limit")
+let rate_table : Vault(List(Int)) = Authority.must(Vault.open("auth_rate_limit"))
 
 fn new(conn) do
   H.html(conn, 200, render_form(""))
@@ -788,7 +788,7 @@ alias HttpServer as H
 alias RateLimit
 
 -- Rate-limit table shared with session controller for login/reset routes
-let rate_table = Vault.new("auth_rate_limit")
+let rate_table : Vault(List(Int)) = Authority.must(Vault.open("auth_rate_limit"))
 
 -- GET /users/reset_password — show the "forgot password?" form
 fn new(conn) do
@@ -915,7 +915,7 @@ mod """ ++ pascal ++ """.AccountsFixtures do
 
 alias """ ++ pascal ++ """.Accounts as Accounts
 
-let user_counter = Vault.new("_auth_fixtures_counter")
+let user_counter : Vault(Int) = Authority.must(Vault.open("_auth_fixtures_counter"))
 
 pfn unique_email() do
   let n = match Vault.get(user_counter, "count") do
@@ -977,7 +977,7 @@ doc "Generate auth boilerplate in the current project directory."
 fn run() do
   let pascal      = detect_app_name()
   let app_snake   = String.to_lowercase(pascal)
-  let ts          = DateTime.now()
+  let ts          = Authority.must(DateTime.now())
   let ts2         = ts + 1
 
   let lib_dir       = "lib/" ++ app_snake
@@ -986,14 +986,14 @@ fn run() do
   let mig_dir       = "priv/depot/migrations"
   let support_dir   = "test/support"
 
-  let _ = Dir.mkdir_p(accounts_dir)
-  let _ = Dir.mkdir_p(auth_ctrl_dir)
-  let _ = Dir.mkdir_p(mig_dir)
-  let _ = Dir.mkdir_p(support_dir)
+  let _ = Authority.must(Dir.mkdir_p(accounts_dir))
+  let _ = Authority.must(Dir.mkdir_p(auth_ctrl_dir))
+  let _ = Authority.must(Dir.mkdir_p(mig_dir))
+  let _ = Authority.must(Dir.mkdir_p(support_dir))
 
   let write = fn (path, content) -> do
-    let _ = File.write(path, content)
-    println("* creating " ++ path)
+    let _ = Authority.must(File.write(path, content))
+    Authority.must(println("* creating " ++ path))
   end
 
   write(accounts_dir ++ "/user.march", user_schema_source(pascal))
@@ -1050,7 +1050,7 @@ fn run() do
   Ok(())
 end
 
-fn main(_cap_console : Cap(IO.Console), _cap_clock : Cap(IO.Clock), _cap_filewrite : Cap(IO.FileWrite), _cap_process : Cap(IO.Process)) do
+fn main() needs IO.Console, IO.Clock, IO.FileWrite, IO.Process do
   let _ = run()
   ()
 end

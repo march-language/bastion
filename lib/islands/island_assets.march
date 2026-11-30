@@ -132,7 +132,7 @@ mod IslandAssets do
   """
   fn serve_manifest(conn : Conn) : Conn do
     let manifest_file = "priv/static/islands/manifest.json"
-    let body = match File.read(manifest_file) do
+    let body = match Bastion.Fs.read(manifest_file) do
       Ok(content) -> content
       Err(_)      -> "{}"
       end
@@ -163,10 +163,10 @@ mod IslandAssets do
     -- In dev mode: if the .wasm is missing or stale, recompile on demand.
     let _ = maybe_recompile(module_name, out_path)
     let fallback_path = "islands/" ++ filename
-    let content_opt = match File.read(out_path) do
+    let content_opt = match Bastion.Fs.read(out_path) do
       Ok(bytes) -> Some(bytes)
       Err(_) ->
-        match File.read(fallback_path) do
+        match Bastion.Fs.read(fallback_path) do
         Ok(bytes) -> Some(bytes)
         Err(_)    -> None
         end
@@ -200,7 +200,7 @@ mod IslandAssets do
   -- Recompile the island's WASM if the .wasm file doesn't exist yet.
   -- No-ops silently if the manifest doesn't list the island or march isn't found.
   pfn maybe_recompile(module_name : String, out_path : String) do
-    if File.exists(out_path) do ()
+    if Bastion.Fs.exists(out_path) do ()
     else
       match source_path_for(module_name) do
       None -> ()
@@ -214,7 +214,7 @@ mod IslandAssets do
 
   pfn source_path_for(module_name : String) : Option(String) do
     let manifest_file = "priv/static/islands/manifest.json"
-    match File.read(manifest_file) do
+    match Bastion.Fs.read(manifest_file) do
     Ok(content) ->
       match Json.parse(content) do
       Ok(json) ->
@@ -234,13 +234,13 @@ mod IslandAssets do
 
   pfn compile_island_wasm(src : String, out_path : String) do
     match Process.run("march", ["--compile", "--target", "wasm32-unknown-unknown", src, "-o", out_path]) do
-    Ok(result) ->
+    Ok(Ok(result)) ->
       if !Process.ok(result) do
         -- Log to stderr but don't crash the server — serve 404 instead.
         let _ = Process.run("sh", ["-c", "echo '[bastion/islands] WASM compile failed: " ++ Process.stderr(result) ++ "' >&2"])
         ()
       else () end
-    Err(_) -> ()
+    _ -> ()
     end
   end
 
@@ -256,7 +256,7 @@ mod IslandAssets do
   """
   fn wasm_url(base : String, module_name : String) : Option(String) do
     let manifest_file = "priv/static/islands/manifest.json"
-    match File.read(manifest_file) do
+    match Bastion.Fs.read(manifest_file) do
     Ok(content) ->
       match Json.parse(content) do
       Ok(json) ->
@@ -288,7 +288,7 @@ mod IslandAssets do
   end
 
   pfn read_js_file(path : String) : String do
-    match File.read(path) do
+    match Bastion.Fs.read(path) do
     Ok(content) -> content
     Err(_) -> "console.warn('[bastion] could not load " ++ path ++ "');\n"
     end

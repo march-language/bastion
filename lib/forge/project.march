@@ -18,6 +18,9 @@
 
 mod Forge.Project do
 
+needs IO.FileRead
+needs IO.Process
+
 -- ── Types ────────────────────────────────────────────────────────────────────
 
 type Dep =
@@ -219,7 +222,7 @@ end
 -- Walk up from `dir` looking for a forge.toml file.
 pfn find_root(dir) do
   let toml = dir ++ "/forge.toml"
-  if File.exists(toml) do
+  if Authority.must(File.exists(toml)) do
     Some(dir)
   else
     let parent = Path.dirname(dir)
@@ -238,12 +241,12 @@ Load the Bastion project from the nearest forge.toml, searching up from cwd.
 Returns Ok(Project) on success or Err(msg) on failure.
 """
 fn load() do
-  let cwd = Process.cwd()
+  let cwd = Authority.must(Process.cwd())
   match find_root(cwd) do
   None -> Err("forge.toml not found (searched from " ++ cwd ++ ")")
   Some(root) ->
     let toml_path = root ++ "/forge.toml"
-    match File.read(toml_path) do
+    match Authority.must(File.read(toml_path)) do
     Err(e) -> Err("could not read " ++ toml_path ++ ": " ++ to_string(e))
     Ok(src) ->
       let lines = String.split(src, "\n")

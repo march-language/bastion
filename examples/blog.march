@@ -154,7 +154,7 @@ mod Blog do
 
   -- ── Entry point ───────────────────────────────────────────────────────────
 
-  fn main(cap : Cap(IO)) : Unit do
+  fn main() : Unit needs IO do
     let router = build_router()
 
     -- Static files are served by a standalone plug in front of the router,

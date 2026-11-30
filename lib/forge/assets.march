@@ -29,11 +29,11 @@ mod Forge.Assets do
 
 -- List all regular files immediately inside dir (non-recursive).
 pfn readdir_files(dir) do
-  match Dir.list(dir) do
+  match Authority.must(Dir.list(dir)) do
   Ok(entries) ->
     List.filter(entries, fn name -> do
       let p = dir ++ "/" ++ name
-      File.exists(p) && !Dir.exists(p)
+      Authority.must(File.exists(p)) && !Authority.must(Dir.exists(p))
     end)
   Err(_) -> []
   end
@@ -41,13 +41,13 @@ end
 
 -- Locate esbuild in PATH.
 pfn find_esbuild() do
-  let path_dirs = match Process.env("PATH") do
+  let path_dirs = match Authority.must(Process.env("PATH")) do
     None    -> ["/usr/local/bin", "/usr/bin", "/bin"]
     Some(p) -> String.split(p, ":")
   end
   match List.filter_map(path_dirs, fn d -> do
     let candidate = d ++ "/esbuild"
-    if File.exists(candidate) do Some(candidate) else None end
+    if Authority.must(File.exists(candidate)) do Some(candidate) else None end
   end) do
   Nil ->
     Err("esbuild not found in PATH.\nInstall it with one of:\n  npm install -g esbuild\n  brew install esbuild")
@@ -58,7 +58,7 @@ end
 -- 8-hex-char fingerprint using sha256.  Good enough for cache-busting.
 pfn fingerprint_file(filepath) do
   let cmd = "sha256sum 2>/dev/null \"" ++ filepath ++ "\" || shasum -a 256 \"" ++ filepath ++ "\""
-  match Process.run("sh", ["-c", cmd]) do
+  match Authority.must(Process.run("sh", ["-c", cmd])) do
   Ok(r) ->
     let out = String.trim(Process.stdout(r))
     String.slice_bytes(out, 0, 8)
@@ -68,7 +68,7 @@ end
 
 -- Ensure priv/static/assets/ exists.
 pfn ensure_output_dir(root) do
-  let _ = Dir.mkdir_p(root ++ "/priv/static/assets")
+  let _ = Authority.must(Dir.mkdir_p(root ++ "/priv/static/assets"))
   ()
 end
 
@@ -78,7 +78,7 @@ pfn esbuild_cmd(esbuild_exe, root, extra_flags) do
   let css_entry = root ++ "/assets/css/app.css"
   let out_dir   = root ++ "/priv/static/assets"
   let entries = List.filter_map([js_entry, css_entry], fn p -> do
-    if File.exists(p) do Some(p) else None end
+    if Authority.must(File.exists(p)) do Some(p) else None end
   end)
   if List.is_empty(entries) do
     Err("No entry points found. Expected assets/js/app.js or assets/css/app.css")
@@ -109,7 +109,7 @@ pfn digest_assets(root) do
     let ext_str  = if String.is_empty(ext) do "" else "." ++ ext end
     let hashed   = stem ++ "-" ++ hash ++ ext_str
     let hashed_p = assets_dir ++ "/" ++ hashed
-    match File.rename(filepath, hashed_p) do
+    match Authority.must(File.rename(filepath, hashed_p)) do
     Ok(_)  -> Some((filename, hashed))
     Err(e) ->
       println("warning: could not rename " ++ filename ++ ": " ++ to_string(e))
@@ -123,13 +123,13 @@ pfn digest_assets(root) do
     "  \"" ++ k ++ "\": \"" ++ v ++ "\""
   end)
   let content = "{\n" ++ String.join(pairs, ",\n") ++ "\n}\n"
-  let _ = File.write(manifest_path, content)
+  let _ = Authority.must(File.write(manifest_path, content))
   let count = List.length(manifest_entries)
   let entry_word = if count == 1 do "entry" else "entries" end
   println("wrote " ++ manifest_path ++ " (" ++ String.from_int(count) ++ " " ++ entry_word ++ ")")
   let _ = List.map(manifest_entries, fn entry -> do
     let (k, v) = entry
-    println("  " ++ k ++ " -> " ++ v)
+    Authority.must(println("  " ++ k ++ " -> " ++ v))
   end)
 end
 
@@ -145,7 +145,7 @@ fn build() : Result((), String) do
     with Ok(esbuild) <- find_esbuild(),
          Ok(cmd)     <- esbuild_cmd(esbuild, root, "--sourcemap") do
       println("--> forge assets build\n    " ++ cmd)
-      match Process.run("sh", ["-c", cmd]) do
+      match Authority.must(Process.run("sh", ["-c", cmd])) do
       Ok(r) ->
         if Process.exit_code(r) == 0 do
           println("--> assets built successfully.")
@@ -171,7 +171,7 @@ fn deploy() do
     with Ok(esbuild) <- find_esbuild(),
          Ok(cmd)     <- esbuild_cmd(esbuild, root, "--minify --sourcemap=external") do
       println("--> forge assets deploy\n    " ++ cmd)
-      match Process.run("sh", ["-c", cmd]) do
+      match Authority.must(Process.run("sh", ["-c", cmd])) do
       Ok(r) ->
         if Process.exit_code(r) == 0 do
           println("--> bundling complete, fingerprinting...")
@@ -199,7 +199,7 @@ fn watch() do
     with Ok(esbuild) <- find_esbuild(),
          Ok(cmd)     <- esbuild_cmd(esbuild, root, "--sourcemap --watch") do
       println("--> forge assets watch (press Ctrl+C to stop)\n    " ++ cmd)
-      match Process.run("sh", ["-c", cmd]) do
+      match Authority.must(Process.run("sh", ["-c", cmd])) do
       Ok(_) -> Ok(())
       Err(e) -> Err("esbuild failed: " ++ e)
       end
@@ -209,15 +209,15 @@ fn watch() do
   end
 end
 
-fn main(_cap_console : Cap(IO.Console), _cap_fileread : Cap(IO.FileRead), _cap_filewrite : Cap(IO.FileWrite), _cap_process : Cap(IO.Process)) do
-  let raw  = Env.get("FORGE_TASK_ARGS", "")
+fn main() needs IO.Console, IO.FileRead, IO.FileWrite, IO.Process do
+  let raw  = Authority.must(Env.get("FORGE_TASK_ARGS", ""))
   let args = if String.is_empty(raw) do Nil else String.split(raw, "\n") end
   match args do
   Nil -> do
     println("Usage: forge bastion.assets <command>")
     println("  build   — dev bundle (sourcemaps, no minification)")
     println("  deploy  — prod bundle (minified + content-hash manifest)")
-    println("  watch   — rebuild on file changes")
+    Authority.must(println("  watch   — rebuild on file changes"))
   end
   Cons(cmd, _) ->
     let _ = if cmd == "build" do build()

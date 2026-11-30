@@ -13,8 +13,8 @@ mod Forge.DepotRollback do
   needs IO.Console
   needs IO.Process
 
-  fn main(_cap_console : Cap(IO.Console), _cap_process : Cap(IO.Process)) do
-    let raw  = Env.get("FORGE_TASK_ARGS", "")
+  fn main() needs IO.Console, IO.Process do
+    let raw  = Authority.must(Env.get("FORGE_TASK_ARGS", ""))
     let step = match raw do
       "" -> 1
       s  ->
@@ -23,7 +23,7 @@ mod Forge.DepotRollback do
         None    -> do
           println("Usage: forge bastion.depot.rollback [N]")
           println("  N  number of migrations to roll back (default 1)")
-          let _ = Process.exit(1)
+          let _ = Authority.must(Process.exit(1))
           1
         end
         end
@@ -32,7 +32,7 @@ mod Forge.DepotRollback do
     Ok(_)    -> ()
     Err(msg) -> do
       println("Error: " ++ msg)
-      Process.exit(1)
+      Authority.must(Process.exit(1))
     end
     end
   end

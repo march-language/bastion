@@ -47,7 +47,7 @@ pfn pascal_to_snake_loop(chars, acc, first) do
 end
 
 pfn detect_app_name() do
-  let name = Path.basename(Process.cwd())
+  let name = Path.basename(Authority.must(Process.cwd()))
   let parts = String.split(name, "_")
   let non_empty = List.filter(parts, fn p -> !String.is_empty(p))
   List.map(non_empty, fn p -> capitalize(p))
@@ -91,7 +91,7 @@ fn run(args) do
     println("")
     println("Examples:")
     println("  forge bastion.gen.channel Room")
-    println("  forge bastion.gen.channel Notification")
+    Authority.must(println("  forge bastion.gen.channel Notification"))
   end
   Cons(name, _) -> do
     let snake     = pascal_to_snake(name)
@@ -99,12 +99,12 @@ fn run(args) do
     let lower_app = String.to_lowercase(app_name)
     let chan_dir  = "lib/" ++ lower_app ++ "/channels"
     let chan_file = chan_dir ++ "/" ++ snake ++ "_channel.march"
-    let _ = Dir.mkdir_p(chan_dir)
-    match File.exists(chan_file) do
-    true  -> println("  Skipping " ++ chan_file ++ " (already exists)")
+    let _ = Authority.must(Dir.mkdir_p(chan_dir))
+    match Authority.must(File.exists(chan_file)) do
+    true  -> Authority.must(println("  Skipping " ++ chan_file ++ " (already exists)"))
     false -> do
-      let _ = File.write(chan_file, channel_source(app_name, name, snake))
-      println("  Created  " ++ chan_file)
+      let _ = Authority.must(File.write(chan_file, channel_source(app_name, name, snake)))
+      Authority.must(println("  Created  " ++ chan_file))
     end
     end
     println("")
@@ -117,13 +117,13 @@ fn run(args) do
     println("  const channel = socket.channel(\"" ++ snake ++ ":lobby\", {})")
     println("  channel.join()")
     println("  channel.push(\"event_name\", { key: \"value\" })")
-    println("")
+    Authority.must(println(""))
   end
   end
 end
 
-fn main(_cap_console : Cap(IO.Console), _cap_fileread : Cap(IO.FileRead), _cap_filewrite : Cap(IO.FileWrite), _cap_process : Cap(IO.Process)) do
-  let raw  = Env.get("FORGE_TASK_ARGS", "")
+fn main() needs IO.Console, IO.FileRead, IO.FileWrite, IO.Process do
+  let raw  = Authority.must(Env.get("FORGE_TASK_ARGS", ""))
   let args = if String.is_empty(raw) do Nil else String.split(raw, "\n") end
   run(args)
 end

@@ -16,13 +16,11 @@
 --   Bastion.Telemetry.attach(
 --     "my_logger",
 --     [["bastion", "request", "stop"]],
---     fn event measurements metadata ->
+--     fn (event, measurements, metadata) ->
 --       Logger.info("request completed", [
---         ("path",     Conn.path(metadata.conn)),
---         ("status",   String.from_int(measurements.status)),
---         ("duration", String.from_int(measurements.duration_ms) ++ "ms")
+--         ("status",   String.from_int(Option.unwrap_or(Bastion.Telemetry.measurement(measurements, "status"), 0))),
+--         ("duration", String.from_int(Option.unwrap_or(Bastion.Telemetry.measurement(measurements, "duration_ms"), 0)) ++ "ms")
 --       ])
---     end
 --   )
 --
 --   -- Emit an event from framework or application code:
@@ -38,29 +36,54 @@
 mod Bastion.Telemetry do
 
   needs IO.Clock
+  needs IO.Mut
 
   -- Vault table storing registered handlers
   let table_name = "_bastion_telemetry"
 
-  -- The `: Vault(v)` return annotation is deliberate, and is Telemetry's
-  -- documented opt-out from Vault's typed handles (the same one
-  -- stdlib/config.march uses). A telemetry handler is called as
-  -- `handler_fn(event_name, measurements, metadata)`, and `measurements` is a
-  -- different record shape per event — `{ duration_ms }` for a span,
-  -- `{ timestamp_ms }` for request_start, `{ duration_ms, status }` for
-  -- request_stop. An unannotated handle factory is monomorphic, which would
-  -- pin every event in the program to one measurements shape.
-  --
-  -- These MUST be called inline (`fn_table()`), not bound with `let t =
-  -- fn_table()`: a block let is one of the handle-demotion sites, and binding
-  -- re-pins the element type. The consequence is that handler payloads are
-  -- element-erased; use a real Vault(v) handle when you want the check.
-  pfn fn_table() : Vault(v) do
-    Vault.new(table_name ++ "_fn")
+  -- A named Vault has one concrete element type (March 0.8.0 refuses to open
+  -- one whose element type is not known), so `execute` flattens each event's
+  -- measurements and metadata records, whatever their shape, into
+  -- `List((String, Int))` and `List((String, String))` before calling the
+  -- stored handlers.
+  pfn fn_table() : Vault(List(String) -> List((String, Int)) -> List((String, String)) -> ()) do
+    Authority.must(Vault.open(table_name ++ "_fn"))
   end
 
-  pfn subs_table() : Vault(v) do
-    Vault.new(table_name ++ "_subs")
+  pfn subs_table() : Vault(List(List(String))) do
+    Authority.must(Vault.open(table_name ++ "_subs"))
+  end
+
+  doc """
+  Look up a measurement by name in a handler's `measurements` list.
+
+      Bastion.Telemetry.measurement(measurements, "duration_ms")  -- Some(42)
+  """
+  fn measurement(measurements : List((String, Int)), name : String) : Option(Int) do
+    lookup(measurements, name)
+  end
+
+  doc """
+  Look up a metadata field by name in a handler's `metadata` list. Values
+  are the fields of the record passed to `execute`, rendered with `to_string`.
+
+      Bastion.Telemetry.meta(metadata, "topic")  -- Some("room:42")
+  """
+  fn meta(metadata : List((String, String)), name : String) : Option(String) do
+    lookup(metadata, name)
+  end
+
+  pfn stringify_entry(entry) do
+    match entry do
+    (k, v) -> (k, to_string(v))
+    end
+  end
+
+  pfn lookup(pairs : List((String, a)), name : String) : Option(a) do
+    match pairs do
+    Nil -> None
+    Cons((k, v), rest) -> if k == name do Some(v) else lookup(rest, name) end
+    end
   end
 
   -- ── Attach / detach ───────────────────────────────────────────────────────
@@ -70,15 +93,16 @@ mod Bastion.Telemetry do
 
   handler_id    — unique string identifier for this handler (used to detach)
   event_names   — list of event name lists to subscribe to
-  handler_fn    — fn(event_name, measurements, metadata) called on each event
+  handler_fn    — fn(event_name, measurements, metadata) called on each event;
+                  measurements is a `List((String, Int))` and metadata a
+                  `List((String, String))` (see `measurement` and `meta`)
 
   If handler_id is already attached, the old handler is replaced.
 
-      Bastion.Telemetry.attach("my_metrics", [["bastion", "request", "stop"]], fn ev m d ->
-        update_counter(m.status)
-      end)
+      Bastion.Telemetry.attach("my_metrics", [["bastion", "request", "stop"]], fn (ev, m, d) ->
+        update_counter(Option.unwrap_or(Bastion.Telemetry.measurement(m, "status"), 0)))
   """
-  fn attach(handler_id : String, event_names : List(List(String)), handler_fn) do
+  fn attach(handler_id : String, event_names : List(List(String)), handler_fn : List(String) -> List((String, Int)) -> List((String, String)) -> ()) do
     Vault.set(fn_table(), handler_id, handler_fn)
     Vault.set(subs_table(), handler_id, event_names)
   end
@@ -117,17 +141,22 @@ mod Bastion.Telemetry do
   """
   fn execute(event_name : List(String), measurements, metadata) do
     let ids = Vault.keys(fn_table())
-    List.each(ids, fn handler_id ->
-      match Vault.get(fn_table(), handler_id) do
-      None -> ()
-      Some(handler_fn) ->
-        let subscriptions = Vault.get_or(subs_table(), handler_id, [])
-        let subscribed = List.any(subscriptions, fn sub_event ->
-          events_match(sub_event, event_name)
-        )
-        if subscribed do handler_fn(event_name, measurements, metadata) else () end
-      end
-    )
+    if List.is_empty(ids) do ()
+    else
+      let ms : List((String, Int)) = record_entries(measurements)
+      let md = List.map(record_entries(metadata), stringify_entry)
+      List.each(ids, fn handler_id ->
+        match Vault.get(fn_table(), handler_id) do
+        None -> ()
+        Some(handler_fn) ->
+          let subscriptions = Vault.get_or(subs_table(), handler_id, [])
+          let subscribed = List.any(subscriptions, fn sub_event ->
+            events_match(sub_event, event_name)
+          )
+          if subscribed do handler_fn(event_name, ms, md) else () end
+        end
+      )
+    end
   end
 
   -- ── Span helpers ──────────────────────────────────────────────────────────
@@ -147,9 +176,9 @@ mod Bastion.Telemetry do
     let start_event = List.append(event_prefix, ["start"])
     let stop_event  = List.append(event_prefix, ["stop"])
     execute(start_event, { duration_ms: 0 }, metadata)
-    let start_ms = float_to_int(unix_time(()) *. 1000.0)
+    let start_ms = System.monotonic_time()
     let result   = fn_()
-    let elapsed  = float_to_int(unix_time(()) *. 1000.0) - start_ms
+    let elapsed  = System.monotonic_time() - start_ms
     execute(stop_event, { duration_ms: elapsed }, metadata)
     result
   end
@@ -164,7 +193,7 @@ mod Bastion.Telemetry do
   fn request_start(conn) do
     execute(
       ["bastion", "request", "start"],
-      { timestamp_ms: float_to_int(unix_time(()) *. 1000.0) },
+      { timestamp_ms: Authority.must(System.now_ms()) },
       { conn: conn }
     )
   end
