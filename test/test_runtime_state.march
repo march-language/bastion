@@ -1,0 +1,134 @@
+-- test/test_runtime_state.march
+-- Runtime paths that keep state in named Vault tables or draw random bytes.
+-- On March 0.8.0 a named Vault opens only with a known element type, and
+-- every one of these modules opens its tables on first use, so these tests
+-- run each module's open path for real.
+
+mod TestRuntimeState do
+
+needs IO.Mut
+needs IO.Random
+needs IO.Clock
+
+describe "Crypto" do
+  test "random_bytes returns n bytes" do
+    assert (Bytes.length(Crypto.random_bytes(0)) == 0)
+    assert (Bytes.length(Crypto.random_bytes(1)) == 1)
+    assert (Bytes.length(Crypto.random_bytes(16)) == 16)
+    assert (Bytes.length(Crypto.random_bytes(45)) == 45)
+  end
+
+  test "random_hex returns 2n lowercase hex digits" do
+    let h = Crypto.random_hex(20)
+    assert (String.byte_size(h) == 40)
+    assert (String.to_lowercase(h) == h)
+  end
+
+  test "random values differ between calls" do
+    assert (Crypto.random_hex(16) != Crypto.random_hex(16))
+    assert (Crypto.generate_token(16) != Crypto.generate_token(16))
+  end
+
+  test "hash_password output verifies" do
+    let h = Crypto.hash_password("correct horse")
+    assert (String.starts_with(h, "pbkdf2:sha256:"))
+    assert (Crypto.verify_password("correct horse", h))
+    assert (!Crypto.verify_password("wrong", h))
+  end
+end
+
+describe "Bastion.Telemetry" do
+  test "execute delivers flattened measurements and metadata" do
+    let seen : Vault(List(String)) = Authority.must(Vault.open("_test_rt_telemetry"))
+    Vault.set(seen, "calls", Nil)
+    Bastion.Telemetry.attach("rt_test", [["rt", "op"]], fn (ev, m, d) ->
+      Vault.push_capped(seen, "calls",
+        String.join(ev, ".") ++ ":"
+          ++ int_to_string(Option.unwrap_or(Bastion.Telemetry.measurement(m, "duration_ms"), -1)) ++ ":"
+          ++ Option.unwrap_or(Bastion.Telemetry.meta(d, "topic"), "?"),
+        0))
+    Bastion.Telemetry.execute(["rt", "op", "stop"], { duration_ms: 7 }, { topic: "room:1" })
+    Bastion.Telemetry.execute(["other"], { duration_ms: 1 }, { topic: "x" })
+    Bastion.Telemetry.detach("rt_test")
+    Bastion.Telemetry.execute(["rt", "op", "stop"], { duration_ms: 9 }, { topic: "room:2" })
+    assert (Vault.get_or(seen, "calls", []) == ["rt.op.stop:7:room:1"])
+  end
+
+  test "span returns the function's result" do
+    assert (Bastion.Telemetry.span(["rt", "span"], { topic: "t" }, fn () -> 41 + 1) == 42)
+  end
+end
+
+describe "Bastion.Telemetry.Aggregator" do
+  test "a stop event becomes a request summary" do
+    Bastion.Telemetry.Aggregator.reset()
+    Bastion.Telemetry.Aggregator.start(10)
+    Bastion.Telemetry.execute(["bastion", "request", "stop"], { duration_ms: 5, status: 200 }, { request_id: "r1" })
+    let c = Bastion.Telemetry.Aggregator.counters()
+    Bastion.Telemetry.detach("_bastion_aggregator")
+    assert (c.total == 1)
+    assert (c.avg_duration_ms == 5)
+    match Bastion.Telemetry.Aggregator.request_waterfall("r1") do
+    Some(w) -> assert (w.total_ms == 5)
+    None -> assert false
+    end
+  end
+end
+
+describe "Bastion.PubSub" do
+  test "broadcast reaches subscribers of the topic only" do
+    let got : Vault(List(String)) = Authority.must(Vault.open("_test_rt_pubsub"))
+    Vault.set(got, "msgs", Nil)
+    Bastion.PubSub.subscribe("rt:room", "conn:a:1", fn (ev, payload) ->
+      Vault.push_capped(got, "msgs", ev ++ "=" ++ payload, 0))
+    assert (Bastion.PubSub.subscriber_count("rt:room") == 1)
+    Bastion.PubSub.broadcast("rt:room", "new", "{}")
+    Bastion.PubSub.broadcast("rt:elsewhere", "new", "{}")
+    Bastion.PubSub.unsubscribe("rt:room", "conn:a:1")
+    assert (Bastion.PubSub.subscriber_count("rt:room") == 0)
+    assert (Vault.get_or(got, "msgs", []) == ["new={}"])
+  end
+end
+
+describe "stateful helpers" do
+  test "Metrics counts recorded requests" do
+    Bastion.Metrics.reset()
+    let _ = Bastion.Metrics.record(HttpServer.test_conn(:get, "/a", [], ""))
+    let _ = Bastion.Metrics.record(HttpServer.test_conn(:get, "/b", [], ""))
+    assert (Bastion.Metrics.total() == 2)
+    assert (List.length(Bastion.Metrics.recent_requests()) == 2)
+  end
+
+  test "Cache.fragment caches the first value" do
+    Cache.invalidate_fragment("rt_frag")
+    assert (Cache.fragment("rt_frag", 60, fn () -> "one") == "one")
+    assert (Cache.fragment("rt_frag", 60, fn () -> "two") == "one")
+  end
+
+  test "Registry round-trips a pid" do
+    Registry.register("rt:actor", 1234)
+    assert (Registry.whereis("rt:actor") == Some(1234))
+    Registry.unregister("rt:actor")
+    assert (Registry.whereis("rt:actor") == None)
+  end
+
+  test "Idempotency replays the first response for a repeated key" do
+    let calls : Vault(Int) = Authority.must(Vault.open("_test_rt_idem_calls"))
+    Vault.set(calls, "n", 0)
+    let req = HttpServer.test_conn(:post, "/orders", [Header("idempotency-key", "rt-k1")], "")
+    let handler = fn () -> HttpServer.send_resp(req, 201, "order " ++ int_to_string(Vault.incr(calls, "n", 1)))
+    let first  = Bastion.Idempotency.protect(req, handler)
+    let second = Bastion.Idempotency.protect(req, handler)
+    Bastion.Idempotency.invalidate("rt-k1")
+    assert (Vault.get_or(calls, "n", 0) == 1)
+    assert (HttpServer.status(second) == 201)
+    assert (HttpServer.resp_body(second) == HttpServer.resp_body(first))
+  end
+
+  test "Health drain flag" do
+    Bastion.Health.start_drain()
+    assert (Bastion.Health.draining())
+  end
+end
+
+end -- mod TestRuntimeState

@@ -135,8 +135,12 @@ mod Cache do
         HttpServer.html(conn2, 200, render_posts(posts))
       end)
   """
-  pfn open_response_table() do
-    Vault.new(response_table)
+  pfn open_response_table() : Vault((Int, List(Header), String)) do
+    Authority.must(Vault.open(response_table))
+  end
+
+  pfn open_fragment_table() : Vault(String) do
+    Authority.must(Vault.open(fragment_table))
   end
 
   -- HttpServer.resp_headers returns List(Header), not List((String, String)).
@@ -217,7 +221,7 @@ mod Cache do
       let html = Cache.fragment("global_stats", 300, fn () -> render_stats() end)
   """
   fn fragment(key, ttl_secs, generator) do
-    let table = Vault.new(fragment_table)
+    let table = open_fragment_table()
     match Vault.get(table, key) do
     Some(cached) -> cached
     None -> do
@@ -234,7 +238,7 @@ mod Cache do
       Cache.invalidate_fragment("global_stats")
   """
   fn invalidate_fragment(key) do
-    let table = Vault.new(fragment_table)
+    let table = open_fragment_table()
     Vault.drop(table, key)
   end
 

@@ -63,7 +63,7 @@ pfn snake_to_pascal(s) do
 end
 
 pfn detect_app_name() do
-  let name = Path.basename(Process.cwd())
+  let name = Path.basename(Authority.must(Process.cwd()))
   let parts = String.split(name, "_")
   let non_empty = List.filter(parts, fn p -> !String.is_empty(p))
   List.map(non_empty, fn p -> capitalize(p)) |> String.join("")
@@ -268,19 +268,19 @@ fn run(args) do
     println("  forge bastion.gen.context Accounts User users name:string email:string")
     println("  forge bastion.gen.context Blog Post posts title:string body:text")
     println("")
-    println("Supported types: string text integer float boolean datetime date uuid")
+    Authority.must(println("Supported types: string text integer float boolean datetime date uuid"))
   end
   Cons(context, rest) ->
     match rest do
     Nil -> do
       println("Error: need Schema and table name after Context")
-      println("Usage: forge bastion.gen.context <Context> <Schema> <table> [field:type ...]")
+      Authority.must(println("Usage: forge bastion.gen.context <Context> <Schema> <table> [field:type ...]"))
     end
     Cons(schema, rest2) ->
       match rest2 do
       Nil -> do
         println("Error: need table name after Schema")
-        println("Usage: forge bastion.gen.context <Context> <Schema> <table> [field:type ...]")
+        Authority.must(println("Usage: forge bastion.gen.context <Context> <Schema> <table> [field:type ...]"))
       end
       Cons(table, field_args) -> do
         let app_name      = detect_app_name()
@@ -288,17 +288,17 @@ fn run(args) do
         let ctx_snake     = pascal_to_snake(context)
         let schema_snake  = pascal_to_snake(schema)
         let fields        = parse_fields(field_args)
-        let ts            = DateTime.now()
+        let ts            = Authority.must(DateTime.now())
 
         let lib_dir   = "lib/" ++ app_snake ++ "/" ++ ctx_snake
         let mig_dir   = "priv/depot/migrations"
 
-        let _ = Dir.mkdir_p(lib_dir)
-        let _ = Dir.mkdir_p(mig_dir)
+        let _ = Authority.must(Dir.mkdir_p(lib_dir))
+        let _ = Authority.must(Dir.mkdir_p(mig_dir))
 
         let write = fn (path, content) -> do
-          let _ = File.write(path, content)
-          println("  Created  " ++ path)
+          let _ = Authority.must(File.write(path, content))
+          Authority.must(println("  Created  " ++ path))
         end
 
         let schema_file  = lib_dir ++ "/" ++ schema_snake ++ ".march"
@@ -322,15 +322,15 @@ fn run(args) do
         println("     let items = " ++ context ++ ".list_" ++ String.to_lowercase(schema) ++ "s()")
         println("")
         println("3. Generate a handler:")
-        println("     forge bastion.gen.handler " ++ schema ++ " index show new create edit update delete")
+        Authority.must(println("     forge bastion.gen.handler " ++ schema ++ " index show new create edit update delete"))
       end
       end
     end
   end
 end
 
-fn main(_cap_console : Cap(IO.Console), _cap_clock : Cap(IO.Clock), _cap_filewrite : Cap(IO.FileWrite), _cap_process : Cap(IO.Process)) do
-  let raw  = Env.get("FORGE_TASK_ARGS", "")
+fn main() needs IO.Console, IO.Clock, IO.FileWrite, IO.Process do
+  let raw  = Authority.must(Env.get("FORGE_TASK_ARGS", ""))
   let args = if String.is_empty(raw) do Nil else String.split(raw, "\n") end
   run(args)
 end

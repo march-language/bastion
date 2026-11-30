@@ -21,8 +21,9 @@
 --   end
 
 mod Registry do
+  needs IO.Mut
 
-  let _table = Vault.new("bastion:registry")
+  let _table : Vault(String) = Authority.must(Vault.open("bastion:registry"))
 
   doc "Register an actor pid under a name. Overwrites any previous registration."
   fn register(name : String, pid : Int) do

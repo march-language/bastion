@@ -13,12 +13,12 @@ mod Forge.DepotMigrations do
   needs IO.Console
   needs IO.Process
 
-  fn main(_cap_console : Cap(IO.Console), _cap_process : Cap(IO.Process)) do
+  fn main() needs IO.Console, IO.Process do
     match CmdDepot.migrations() do
     Ok(_)    -> ()
     Err(msg) -> do
       println("Error: " ++ msg)
-      Process.exit(1)
+      Authority.must(Process.exit(1))
     end
     end
   end

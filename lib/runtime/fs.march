@@ -1,0 +1,34 @@
+-- lib/runtime/fs.march — Bastion.Fs: file reads for request-serving code.
+--
+-- On March 0.8.0 every checked file operation returns an outer
+-- `Result(_, CapError)` for the capability check, around the operation's own
+-- result. Code that serves requests (static files, island assets) treats a
+-- refused read the same as a missing file instead of stopping the server, so
+-- these helpers fold the two layers into one.
+
+mod Bastion.Fs do
+  needs IO.FileRead
+
+  doc """
+  Read the file at `path`. `Err(message)` if the read was refused or failed.
+
+      Bastion.Fs.read("priv/static/manifest.json")
+  """
+  fn read(path : String) : Result(String, String) do
+    match File.read(path) do
+    Ok(Ok(contents)) -> Ok(contents)
+    Ok(Err(_))       -> Err("cannot read " ++ path)
+    Err(refused)     -> Err(Authority.describe(refused))
+    end
+  end
+
+  doc """
+  True when `path` exists and may be read. A refused check counts as absent.
+  """
+  fn exists(path : String) : Bool do
+    match File.exists(path) do
+    Ok(found) -> found
+    Err(_)    -> false
+    end
+  end
+end

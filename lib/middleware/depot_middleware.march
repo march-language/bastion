@@ -41,6 +41,14 @@ mod Depot.Middleware do
   let pool_table_name   = "_bastion_db_pool"
   let conn_table_name   = "_bastion_db_conn"
 
+  pfn conn_vault() : Vault(DbConn) do
+    Authority.must(Vault.open(conn_table_name))
+  end
+
+  pfn pool_vault() : Vault(Pid(PoolState)) do
+    Authority.must(Vault.open(pool_table_name))
+  end
+
   -- ── Middleware ─────────────────────────────────────────────────────────────
 
   doc """
@@ -64,14 +72,14 @@ mod Depot.Middleware do
   """
   fn with_pool(conn, pool) do
     let fd = HttpServer.fd(conn)
-    let pool_table = Vault.new(pool_table_name)
+    let pool_table = pool_vault()
     let _ = Vault.set(pool_table, fd, pool)
     match Pool.checkout(pool) do
     Err(_) ->
       -- Checkout failed — no db_conn stored; handlers detect via get_conn returning None
       conn
     Ok(db_conn) ->
-      let conn_table = Vault.new(conn_table_name)
+      let conn_table = conn_vault()
       let _ = Vault.set(conn_table, fd, db_conn)
       conn
       |> HttpServer.assign(checked_assign, "1")
@@ -94,7 +102,7 @@ mod Depot.Middleware do
   """
   fn get_conn(conn) do
     let fd = HttpServer.fd(conn)
-    let conn_table = Vault.new(conn_table_name)
+    let conn_table = conn_vault()
     Vault.get(conn_table, fd)
   end
 
@@ -105,7 +113,7 @@ mod Depot.Middleware do
   """
   fn get_pool(conn) do
     let fd = HttpServer.fd(conn)
-    let pool_table = Vault.new(pool_table_name)
+    let pool_table = pool_vault()
     Vault.get(pool_table, fd)
   end
 
@@ -127,8 +135,8 @@ mod Depot.Middleware do
     None    -> conn   -- nothing checked out
     Some(_) ->
       let fd = HttpServer.fd(conn)
-      let pool_table = Vault.new(pool_table_name)
-      let conn_table = Vault.new(conn_table_name)
+      let pool_table = pool_vault()
+      let conn_table = conn_vault()
       match (Vault.get(pool_table, fd), Vault.get(conn_table, fd)) do
       (Some(pool), Some(db_conn)) ->
         let _ = Pool.checkin(pool, db_conn)

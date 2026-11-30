@@ -796,11 +796,11 @@ Lower a .march.html file and write the output files.
 Reads input_path, writes output_march and output_spans.
 """
 fn lower_file(input_path : String, output_march : String, output_spans : String) : Result(String, String) do
-  match File.read(input_path) do
+  match Authority.must(File.read(input_path)) do
   Ok(content) -> do
     let (march_source, spans) = lower(content, input_path)
-    let _ = File.write(output_march, march_source)
-    let _ = File.write(output_spans, spans)
+    let _ = Authority.must(File.write(output_march, march_source))
+    let _ = Authority.must(File.write(output_spans, spans))
     Ok("Lowered " ++ input_path ++ " -> " ++ output_march)
   end
   Err(e) -> Err("Failed to read " ++ input_path ++ ": " ++ to_string(e))
@@ -813,9 +813,9 @@ fn run(args) do
   match args do
   Cons(input, Cons(output_march, Cons(output_spans, _))) -> do
     match lower_file(input, output_march, output_spans) do
-    Ok(msg) -> println(msg)
+    Ok(msg) -> Authority.must(println(msg))
     Err(msg) ->
-      println("Error: " ++ msg)
+      Authority.must(println("Error: " ++ msg))
     end
   end
   _ -> do
@@ -827,13 +827,13 @@ fn run(args) do
     println("Arguments:")
     println("  input.march.html    Source template file")
     println("  output.march        Generated .march module")
-    println("  output.march.spans  Source-map sidecar for error reporting")
+    Authority.must(println("  output.march.spans  Source-map sidecar for error reporting"))
   end
   end
 end
 
-fn main(_cap_fileread : Cap(IO.FileRead), _cap_filewrite : Cap(IO.FileWrite), _cap_process : Cap(IO.Process), _cap_console : Cap(IO.Console)) do
-  let raw  = Env.get("FORGE_TASK_ARGS", "")
+fn main() needs IO.FileRead, IO.FileWrite, IO.Process, IO.Console do
+  let raw  = Authority.must(Env.get("FORGE_TASK_ARGS", ""))
   let args = if String.is_empty(raw) do Nil else String.split(raw, "\n") end
   run(args)
 end

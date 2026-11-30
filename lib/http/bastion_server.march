@@ -47,11 +47,11 @@ mod BastionServer do
     let wrapped = fn conn -> run_after_send(safe_call_plug(plug, conn))
     match opts do
     Opts(port, mc, it) -> do
-      HttpServer.new(port)
-      |> HttpServer.max_connections(mc)
-      |> HttpServer.idle_timeout(it)
-      |> HttpServer.plug(wrapped)
-      |> HttpServer.listen()
+      let server = HttpServer.new(port)
+        |> HttpServer.max_connections(mc)
+        |> HttpServer.idle_timeout(it)
+        |> HttpServer.plug(wrapped)
+      Authority.must(HttpServer.listen(server))
     end
     end
   end
@@ -78,11 +78,11 @@ mod BastionServer do
     Opts(port, mc, it) -> do
       let router_plug = Router.to_plug(router)
       let plug = fn conn -> run_after_send(router_plug(conn))
-      HttpServer.new(port)
-      |> HttpServer.max_connections(mc)
-      |> HttpServer.idle_timeout(it)
-      |> HttpServer.plug(plug)
-      |> HttpServer.spawn_n(n)
+      let server = HttpServer.new(port)
+        |> HttpServer.max_connections(mc)
+        |> HttpServer.idle_timeout(it)
+        |> HttpServer.plug(plug)
+      Authority.must(HttpServer.spawn_n(server, n))
     end
     end
   end

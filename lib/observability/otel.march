@@ -90,7 +90,7 @@ mod Bastion.OpenTelemetry do
 
   -- ── Private helpers ────────────────────────────────────────────────────────
 
-  pfn handle_event(config : Config, event_name : List(String), measurements, metadata) do
+  pfn handle_event(config : Config, event_name : List(String), measurements : List((String, Int)), metadata : List((String, String))) : () do
     let last_seg = last_segment(event_name)
     if last_seg == "stop" || last_seg == "exception" do
       let duration    = extract_duration(measurements)
@@ -108,12 +108,12 @@ mod Bastion.OpenTelemetry do
     end
   end
 
-  pfn extract_duration(measurements) : Int do
-    measurements.duration_ms
+  pfn extract_duration(measurements : List((String, Int))) : Int do
+    Option.unwrap_or(Bastion.Telemetry.measurement(measurements, "duration_ms"), 0)
   end
 
   -- Build a minimal JSON metadata object suitable for OTLP attributes.
-  pfn build_meta_json(metadata, is_error : Bool) : String do
+  pfn build_meta_json(metadata : List((String, String)), is_error : Bool) : String do
     let base = "{\"raw\":\"" ++ json_escape(to_string(metadata)) ++ "\""
     if is_error do
       base ++ ",\"error\":true}"
@@ -132,8 +132,7 @@ mod Bastion.OpenTelemetry do
     span_id       : String
   ) : String do
     -- Use real wall-clock Unix time (not monotonic uptime) for OTLP timestamps.
-    -- unix_time(()) returns seconds as a float; multiply to get milliseconds.
-    let now_unix_ms = float_to_int(unix_time(()) *. 1000.0)
+    let now_unix_ms = Authority.must(System.now_ms())
     let start_ms    = now_unix_ms - duration_ms
     let start_ns    = int_to_string(start_ms * 1000000)
     let end_ns      = int_to_string(now_unix_ms * 1000000)

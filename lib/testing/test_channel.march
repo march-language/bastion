@@ -36,6 +36,10 @@ mod Bastion.Test.Channel do
   -- Vault table for captured broadcast messages (keyed by topic)
   let capture_table = "_bastion_test_channel_captures"
 
+  pfn capture_vault() : Vault(List((String, String))) do
+    Authority.must(Vault.open(capture_table))
+  end
+
   -- ── Simulated join ────────────────────────────────────────────────────────
 
   doc """
@@ -97,7 +101,7 @@ mod Bastion.Test.Channel do
       stop()
   """
   fn intercept(topic : String) : () -> () do
-    let table  = Vault.new(capture_table)
+    let table  = capture_vault()
     let sub_id = "_test_intercept_" ++ topic
     let sub_fn = fn (event, payload_json) ->
       let current = Vault.get_or(table, topic, [])
@@ -115,7 +119,7 @@ mod Bastion.Test.Channel do
       TestChannel.assert_broadcast("room:general", "message:new", "{\"body\":\"hi\"}")
   """
   fn assert_broadcast(topic : String, event : String, payload_json : String) do
-    let table    = Vault.new(capture_table)
+    let table    = capture_vault()
     let captured = Vault.get_or(table, topic, [])
     let found    = List.any(captured, fn pair ->
       let (ev, payload) = pair
@@ -128,7 +132,7 @@ mod Bastion.Test.Channel do
   Assert that NO broadcast matching event+payload was made to a topic.
   """
   fn refute_broadcast(topic : String, event : String, payload_json : String) do
-    let table    = Vault.new(capture_table)
+    let table    = capture_vault()
     let captured = Vault.get_or(table, topic, [])
     let found    = List.any(captured, fn pair ->
       let (ev, payload) = pair
@@ -139,13 +143,13 @@ mod Bastion.Test.Channel do
 
   doc "Clear all captured broadcasts for a topic."
   fn clear_broadcasts(topic : String) do
-    let table = Vault.new(capture_table)
+    let table = capture_vault()
     Vault.drop(table, topic)
   end
 
   doc "Return all captured broadcasts for a topic as a list of (event, payload_json) pairs."
   fn captured_broadcasts(topic : String) : List((String, String)) do
-    let table = Vault.new(capture_table)
+    let table = capture_vault()
     Vault.get_or(table, topic, [])
   end
 

@@ -51,7 +51,7 @@ pfn pascal_to_snake_loop(chars, acc, first) do
 end
 
 pfn detect_app_name() do
-  let name = Path.basename(Process.cwd())
+  let name = Path.basename(Authority.must(Process.cwd()))
   let parts = String.split(name, "_")
   let non_empty = List.filter(parts, fn p -> !String.is_empty(p))
   List.map(non_empty, fn p -> capitalize(p))
@@ -134,43 +134,43 @@ pfn print_route_for(app_name, pascal, action, plural) do
     println("  -- ROUTE: GET /" ++ plural)
     println("  (:get, Cons(\"" ++ plural ++ "\", Nil)) ->")
     println("    " ++ app_name ++ ".Controllers." ++ pascal ++ "Controller.index(conn)")
-    println("")
+    Authority.must(println(""))
   end
   "new" -> do
     println("  -- ROUTE: GET /" ++ plural ++ "/new")
     println("  (:get, Cons(\"" ++ plural ++ "\", Cons(\"new\", Nil))) ->")
     println("    " ++ app_name ++ ".Controllers." ++ pascal ++ "Controller.new(conn)")
-    println("")
+    Authority.must(println(""))
   end
   "show" -> do
     println("  -- ROUTE: GET /" ++ plural ++ "/:id")
     println("  (:get, Cons(\"" ++ plural ++ "\", Cons(id, Nil))) ->")
     println("    " ++ app_name ++ ".Controllers." ++ pascal ++ "Controller.show(conn, id)")
-    println("")
+    Authority.must(println(""))
   end
   "create" -> do
     println("  -- ROUTE: POST /" ++ plural)
     println("  (:post, Cons(\"" ++ plural ++ "\", Nil)) ->")
     println("    " ++ app_name ++ ".Controllers." ++ pascal ++ "Controller.create(conn)")
-    println("")
+    Authority.must(println(""))
   end
   "edit" -> do
     println("  -- ROUTE: GET /" ++ plural ++ "/:id/edit")
     println("  (:get, Cons(\"" ++ plural ++ "\", Cons(id, Cons(\"edit\", Nil)))) ->")
     println("    " ++ app_name ++ ".Controllers." ++ pascal ++ "Controller.edit(conn, id)")
-    println("")
+    Authority.must(println(""))
   end
   "update" -> do
     println("  -- ROUTE: PUT /" ++ plural ++ "/:id")
     println("  (:put, Cons(\"" ++ plural ++ "\", Cons(id, Nil))) ->")
     println("    " ++ app_name ++ ".Controllers." ++ pascal ++ "Controller.update(conn, id)")
-    println("")
+    Authority.must(println(""))
   end
   "delete" -> do
     println("  -- ROUTE: DELETE /" ++ plural ++ "/:id")
     println("  (:delete, Cons(\"" ++ plural ++ "\", Cons(id, Nil))) ->")
     println("    " ++ app_name ++ ".Controllers." ++ pascal ++ "Controller.delete(conn, id)")
-    println("")
+    Authority.must(println(""))
   end
   _ -> ()
   end
@@ -199,7 +199,7 @@ fn run(args) do
     println("")
     println("Examples:")
     println("  forge bastion.gen.handler Users")
-    println("  forge bastion.gen.handler Post index show")
+    Authority.must(println("  forge bastion.gen.handler Post index show"))
   end
   Cons(name, rest) -> do
     let actions = match rest do
@@ -213,20 +213,20 @@ fn run(args) do
     let test_dir  = "test/controllers"
     let ctrl_file = ctrl_dir ++ "/" ++ snake ++ "_controller.march"
     let test_file = test_dir ++ "/test_" ++ snake ++ "_controller.march"
-    let _ = Dir.mkdir_p(ctrl_dir)
-    let _ = Dir.mkdir_p(test_dir)
-    match File.exists(ctrl_file) do
-    true  -> println("  Skipping " ++ ctrl_file ++ " (already exists)")
+    let _ = Authority.must(Dir.mkdir_p(ctrl_dir))
+    let _ = Authority.must(Dir.mkdir_p(test_dir))
+    match Authority.must(File.exists(ctrl_file)) do
+    true  -> Authority.must(println("  Skipping " ++ ctrl_file ++ " (already exists)"))
     false -> do
-      let _ = File.write(ctrl_file, controller_source(app_name, name, snake, actions))
-      println("  Created  " ++ ctrl_file)
+      let _ = Authority.must(File.write(ctrl_file, controller_source(app_name, name, snake, actions)))
+      Authority.must(println("  Created  " ++ ctrl_file))
     end
     end
-    match File.exists(test_file) do
-    true  -> println("  Skipping " ++ test_file ++ " (already exists)")
+    match Authority.must(File.exists(test_file)) do
+    true  -> Authority.must(println("  Skipping " ++ test_file ++ " (already exists)"))
     false -> do
-      let _ = File.write(test_file, test_source(app_name, name, actions))
-      println("  Created  " ++ test_file)
+      let _ = Authority.must(File.write(test_file, test_source(app_name, name, actions)))
+      Authority.must(println("  Created  " ++ test_file))
     end
     end
     print_route_snippet(app_name, name, snake, actions)
@@ -234,8 +234,8 @@ fn run(args) do
   end
 end
 
-fn main(_cap_console : Cap(IO.Console), _cap_fileread : Cap(IO.FileRead), _cap_filewrite : Cap(IO.FileWrite), _cap_process : Cap(IO.Process)) do
-  let raw  = Env.get("FORGE_TASK_ARGS", "")
+fn main() needs IO.Console, IO.FileRead, IO.FileWrite, IO.Process do
+  let raw  = Authority.must(Env.get("FORGE_TASK_ARGS", ""))
   let args = if String.is_empty(raw) do Nil else String.split(raw, "\n") end
   run(args)
 end

@@ -1,7 +1,7 @@
 -- lib/crypto.march — Cryptographic primitives for Bastion.
 --
--- Calls stdlib builtins (stdlib_random_bytes, stdlib_sha256, etc.) directly
--- rather than aliasing the stdlib Crypto module.  This avoids the fragile
+-- Calls stdlib builtins (stdlib_sha256, etc.) directly rather than aliasing
+-- the stdlib Crypto module; random bytes come from UUID.v4 (see random_bytes).  This avoids the fragile
 -- `alias Crypto as StdCrypto` dance that caused a Heisenbug at runtime.
 --
 -- Public API summary:
@@ -136,7 +136,31 @@ mod Crypto do
       Crypto.random_bytes(16)  -- Bytes with 16 random bytes
   """
   fn random_bytes(n : Int) : Bytes do
-    stdlib_random_bytes(n)
+    match hex_str_to_bytes(random_hex_digits(n * 2)) do
+    Some(xs) -> Bytes.from_list(xs)
+    None     -> Bytes.empty()
+    end
+  end
+
+  -- Random bytes come from UUID.v4, not the stdlib's Crypto.random_bytes:
+  -- this module is itself named Crypto, which hides the stdlib module of the
+  -- same name inside bastion, and the raw stdlib_random_bytes builtin is
+  -- internal to the standard library as of March 0.8.0. A v4 UUID carries 122
+  -- bits from the runtime CSPRNG; dropping the version digit and the digit
+  -- that holds the variant bits leaves 30 uniformly random hex digits.
+  pfn uuid_random_hex() : String do
+    let h = String.replace_all(UUID.to_string(Authority.must(UUID.v4())), "-", "")
+    string_slice(h, 0, 12) ++ string_slice(h, 13, 3) ++ string_slice(h, 17, 15)
+  end
+
+  -- `n` random lowercase hex digits.
+  pfn random_hex_digits(n : Int) : String do
+    fn go(acc) do
+      if string_byte_length(acc) >= n do string_slice(acc, 0, n)
+      else go(acc ++ uuid_random_hex())
+      end
+    end
+    go("")
   end
 
   doc """
@@ -145,7 +169,7 @@ mod Crypto do
       Crypto.random_hex(16)  -- 32-char lowercase hex string
   """
   fn random_hex(n : Int) : String do
-    bytes_to_hex(stdlib_random_bytes(n))
+    random_hex_digits(n * 2)
   end
 
   doc """
@@ -155,7 +179,7 @@ mod Crypto do
       Crypto.generate_token(32)  -- e.g. "dGhpcyBpcyBhIHRlc3Q"
   """
   fn generate_token(n : Int) : String do
-    to_url_safe_b64(stdlib_base64_encode(bytes_to_string(stdlib_random_bytes(n))))
+    to_url_safe_b64(stdlib_base64_encode(bytes_to_string(random_bytes(n))))
   end
 
   -- ── Hashing ───────────────────────────────────────────────────────────────
@@ -230,7 +254,7 @@ mod Crypto do
       -- "pbkdf2:sha256:600000:<salt_hex>:<hash_hex>"
   """
   fn hash_password(plain : String) : String do
-    let salt_bytes = stdlib_random_bytes(16)
+    let salt_bytes = random_bytes(16)
     let salt_hex = bytes_to_hex(salt_bytes)
     match pbkdf2_sha256(plain, salt_bytes, pw_iterations, pw_dklen) do
     Ok(hash_bytes) ->

@@ -59,8 +59,8 @@ end
 -- Entry point
 -- ---------------------------------------------------------------------------
 
-fn main(_cap_console : Cap(IO.Console), _cap_process : Cap(IO.Process), _cap_fileread : Cap(IO.FileRead)) do
-  let raw  = Env.get("FORGE_TASK_ARGS", "")
+fn main() needs IO.Console, IO.Process, IO.FileRead do
+  let raw  = Authority.must(Env.get("FORGE_TASK_ARGS", ""))
   let args = if String.is_empty(raw) do Nil else String.split(raw, "\n") end
   run(args)
 end
@@ -115,7 +115,7 @@ fn run(args : List(String)) do
   -- work correctly in the REPL. The JIT backend can't resolve symbols for modules
   -- loaded via :load because they're not in the JIT symbol table.
   let _ = Process.set_env("MARCH_REPL_INTERP", "1")
-  let march_bin = match Process.env("MARCH_CONSOLE_BIN") do Some(b) -> b | None -> "march" end
+  let march_bin = match Authority.must(Process.env("MARCH_CONSOLE_BIN")) do Some(b) -> b | None -> "march" end
   let _ = Process.set_env("MARCH_BIN", march_bin)
 
   -- Pass the project root and app module name via env so the TCL script can
@@ -133,10 +133,10 @@ fn run(args : List(String)) do
   -- Future: tail -F the log inside the Notty left pane (see specs/dev-experience.md).
   let march_server_log = "/tmp/" ++ app_name ++ "-server.log"
   let _ = if with_server do
-    let _ = Process.run("sh", ["-c", "echo '' > " ++ march_server_log])
+    let _ = Authority.must(Process.run("sh", ["-c", "echo '' > " ++ march_server_log]))
     let _ = Process.set_env("MARCH_SERVER_LOG", march_server_log)
     println("  Server logs → " ++ march_server_log)
-    println("  (tail -f " ++ march_server_log ++ " in another tab to watch request logs)")
+    Authority.must(println("  (tail -f " ++ march_server_log ++ " in another tab to watch request logs)"))
   else
     ()
   end
@@ -216,8 +216,8 @@ fn run(args : List(String)) do
     "expect -c '" ++ tcl ++ "' </dev/tty >/dev/tty 2>/dev/tty)" ++
     " || exec " ++ march_bin ++ " repl </dev/tty >/dev/tty 2>/dev/tty" ++
     " || exec " ++ march_bin ++ " repl"
-  match Process.run("sh", ["-c", shell]) do
-    Err(msg) -> println("  Error starting REPL: " ++ msg)
+  match Authority.must(Process.run("sh", ["-c", shell])) do
+    Err(msg) -> Authority.must(println("  Error starting REPL: " ++ msg))
     Ok(_)    -> ()
   end
 end

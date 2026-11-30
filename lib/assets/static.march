@@ -92,7 +92,7 @@ mod Static do
       true  -> conn
       false ->
         let file_path = root ++ "/" ++ rel_path
-        match File.read(file_path) do
+        match Bastion.Fs.read(file_path) do
         Ok(contents) -> do
           let mime = mime_type(file_path)
           let etag = compute_etag(file_path, contents)
@@ -304,7 +304,7 @@ mod Static do
   """
   fn path(filename : String) : String do
     let manifest_file = "priv/static/manifest.json"
-    match File.read(manifest_file) do
+    match Bastion.Fs.read(manifest_file) do
     Ok(content) ->
       match Json.parse(content) do
       Ok(json) ->

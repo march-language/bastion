@@ -72,7 +72,7 @@ mod Bastion do
   -- ── CLI Entry Point ─────────────────────────────────────────────────
 
   fn main() : Unit do
-    let args = Process.argv()
+    let args = Authority.must(Process.argv())
     match args do
     Cons(_, Cons(cmd, rest)) ->
       match cmd do
@@ -95,13 +95,13 @@ mod Bastion do
     println("Bastion — web framework CLI")
     println("")
     println("Commands:")
-    println("  bastion new <app_name>   Create a new Bastion application")
+    Authority.must(println("  bastion new <app_name>   Create a new Bastion application"))
   end
 
   -- ── new command ───────────────────────────────────────────────────────
 
   pfn cmd_new(name : String) : Unit do
-    match Dir.exists(name) do
+    match Authority.must(Dir.exists(name)) do
     true ->
       todo("error: directory '" ++ name ++ "' already exists")
     false -> do
@@ -114,7 +114,7 @@ mod Bastion do
       println("  forge deps")
       println("  forge run")
       println("")
-      println("Your app will be at http://localhost:4000")
+      Authority.must(println("Your app will be at http://localhost:4000"))
     end
     end
   end
@@ -125,13 +125,13 @@ mod Bastion do
     let pascal = to_pascal(name)
 
     -- Directory structure
-    Dir.mkdir_p(name)
-    Dir.mkdir_p(name ++ "/lib")
-    Dir.mkdir_p(name ++ "/public")
-    Dir.mkdir_p(name ++ "/public/css")
-    Dir.mkdir_p(name ++ "/public/js")
-    Dir.mkdir_p(name ++ "/islands")
-    Dir.mkdir_p(name ++ "/test")
+    Authority.must(Dir.mkdir_p(name))
+    Authority.must(Dir.mkdir_p(name ++ "/lib"))
+    Authority.must(Dir.mkdir_p(name ++ "/public"))
+    Authority.must(Dir.mkdir_p(name ++ "/public/css"))
+    Authority.must(Dir.mkdir_p(name ++ "/public/js"))
+    Authority.must(Dir.mkdir_p(name ++ "/islands"))
+    Authority.must(Dir.mkdir_p(name ++ "/test"))
 
     -- Project files
     write_file(name ++ "/forge.toml",           forge_toml(name))
@@ -152,12 +152,12 @@ mod Bastion do
     -- Tests
     write_file(name ++ "/test/" ++ name ++ "_test.march", test_module(name, pascal))
 
-    println("  created " ++ name ++ "/")
+    Authority.must(println("  created " ++ name ++ "/"))
   end
 
   pfn write_file(path : String, content : String) : Unit do
-    File.write(path, content)
-    println("  created " ++ path)
+    Authority.must(File.write(path, content))
+    Authority.must(println("  created " ++ path))
   end
 
   -- ── Name helpers ──────────────────────────────────────────────────────

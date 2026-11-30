@@ -26,16 +26,11 @@ fn run(name) do
   end
 end
 
-fn main(
-  _cap_console : Cap(IO.Console),
-  _cap_fileread : Cap(IO.FileRead),
-  _cap_filewrite : Cap(IO.FileWrite),
-  _cap_process : Cap(IO.Process)
-) : () do
-  let raw  = Env.get("FORGE_TASK_ARGS", "")
+fn main() : () needs IO.Console, IO.FileRead, IO.FileWrite, IO.Process do
+  let raw  = Authority.must(Env.get("FORGE_TASK_ARGS", ""))
   let args = if String.is_empty(raw) do Nil else String.split(raw, "\n") end
   match args do
-  Nil          -> println("Usage: forge bastion.new <name>")
+  Nil          -> Authority.must(println("Usage: forge bastion.new <name>"))
   Cons(n, _)   -> let _ = run(n)
                   ()
   end

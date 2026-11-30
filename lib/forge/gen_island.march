@@ -104,7 +104,7 @@ pfn manifest_path() do
 end
 
 pfn read_manifest() do
-  match File.read(manifest_path()) do
+  match Authority.must(File.read(manifest_path())) do
   Ok(content) ->
     match Json.parse(content) do
     Ok(obj) -> obj
@@ -117,11 +117,11 @@ end
 -- Build updated manifest JSON string by adding/updating the entry for `name`.
 -- Preserves all existing entries.
 pfn write_manifest(name : String, source_path : String) do
-  let _ = Dir.mkdir_p("priv/static/islands")
+  let _ = Authority.must(Dir.mkdir_p("priv/static/islands"))
   let existing = read_manifest()
   let entry = "{\"file\":\"" ++ name ++ ".wasm\",\"source\":\"" ++ source_path ++ "\"}"
   let updated = insert_manifest_entry(existing, name, entry)
-  let _ = File.write(manifest_path(), updated)
+  let _ = Authority.must(File.write(manifest_path(), updated))
   Ok(())
 end
 
@@ -146,9 +146,9 @@ end
 
 pfn compile_wasm(source_path : String, name : String) do
   let out_path = "priv/static/islands/" ++ name ++ ".wasm"
-  let _ = Dir.mkdir_p("priv/static/islands")
+  let _ = Authority.must(Dir.mkdir_p("priv/static/islands"))
   println("  Compiling " ++ source_path ++ " → " ++ out_path ++ " ...")
-  match Process.run("march", ["--compile", "--target", "wasm32-unknown-unknown", source_path, "-o", out_path]) do
+  match Authority.must(Process.run("march", ["--compile", "--target", "wasm32-unknown-unknown", source_path, "-o", out_path])) do
   Ok(result) ->
     if Process.ok(result) do
       println("  Compiled: " ++ out_path)
@@ -172,7 +172,7 @@ fn run(args : List(String)) do
     println("Usage: forge bastion.gen.island <Name> [--server] [--compile]")
     println("  <Name>      PascalCase island name (e.g. Counter, SearchBar)")
     println("  --server    Also generate a server-handler stub")
-    println("  --compile   Compile to WASM immediately after generating")
+    Authority.must(println("  --compile   Compile to WASM immediately after generating"))
   end
   Cons(name, rest) -> do
     let want_server  = List.any(rest, fn a -> a == "--server")
@@ -182,26 +182,26 @@ fn run(args : List(String)) do
     let source_path = "lib/islands/" ++ snake ++ ".march"
 
     -- Ensure lib/islands/ exists
-    let _ = Dir.mkdir_p("lib/islands")
+    let _ = Authority.must(Dir.mkdir_p("lib/islands"))
 
     -- Write the island module
-    match File.exists(source_path) do
+    match Authority.must(File.exists(source_path)) do
     true ->
-      println("  Skipping " ++ source_path ++ " (already exists)")
+      Authority.must(println("  Skipping " ++ source_path ++ " (already exists)"))
     false -> do
-      let _ = File.write(source_path, island_template(name))
-      println("  Created  " ++ source_path)
+      let _ = Authority.must(File.write(source_path, island_template(name)))
+      Authority.must(println("  Created  " ++ source_path))
     end
     end
 
     -- Optionally write the server handler
     if want_server do
       let handler_path = "lib/islands/" ++ snake ++ "_handler.march"
-      match File.exists(handler_path) do
-      true  -> println("  Skipping " ++ handler_path ++ " (already exists)")
+      match Authority.must(File.exists(handler_path)) do
+      true  -> Authority.must(println("  Skipping " ++ handler_path ++ " (already exists)"))
       false -> do
-        let _ = File.write(handler_path, server_handler_template(name))
-        println("  Created  " ++ handler_path)
+        let _ = Authority.must(File.write(handler_path, server_handler_template(name)))
+        Authority.must(println("  Created  " ++ handler_path))
       end
       end
     else () end
@@ -232,7 +232,7 @@ fn run(args : List(String)) do
     println("  Islands.client_only(\"" ++ name ++ "\", Islands.eager(), " ++ name ++ ".init())")
     println("")
     if !want_compile do
-      println("WASM will compile on first request to /_bastion/islands/" ++ name ++ ".wasm")
+      Authority.must(println("WASM will compile on first request to /_bastion/islands/" ++ name ++ ".wasm"))
     else () end
   end
   end
@@ -242,8 +242,8 @@ end
 -- Called by `forge bastion.gen.island <Name> [--server] [--compile]`.
 -- Reads newline-separated args from FORGE_TASK_ARGS environment variable.
 
-fn main(_cap_console : Cap(IO.Console), _cap_fileread : Cap(IO.FileRead), _cap_filewrite : Cap(IO.FileWrite), _cap_process : Cap(IO.Process)) do
-  let raw  = Env.get("FORGE_TASK_ARGS", "")
+fn main() needs IO.Console, IO.FileRead, IO.FileWrite, IO.Process do
+  let raw  = Authority.must(Env.get("FORGE_TASK_ARGS", ""))
   let args = if String.is_empty(raw) do Nil else String.split(raw, "\n") end
   run(args)
 end

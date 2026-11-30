@@ -21,30 +21,30 @@ mod Forge.Server do
 
 -- ── Helpers ──────────────────────────────────────────────────────────────────
 
+-- Some(path) when `path` names an existing file. A named function rather
+-- than a lambda body so the file check is charged to this module's `needs`.
+pfn existing_file(path) do
+  if Authority.must(File.exists(path)) do Some(path) else None end
+end
+
 -- Locate the `march` binary in PATH.
 pfn find_march_exe() do
-  let path_dirs = match Process.env("PATH") do
+  let path_dirs = match Authority.must(Process.env("PATH")) do
     None    -> ["/usr/local/bin", "/usr/bin", "/bin"]
     Some(p) -> String.split(p, ":")
   end
-  match List.filter_map(path_dirs, fn d -> do
-    let candidate = d ++ "/march"
-    if File.exists(candidate) do Some(candidate) else None end
-  end) do
+  match List.filter_map(path_dirs, fn d -> existing_file(d ++ "/march")) do
   Cons(exe, _) -> exe
   Nil          -> "march"   -- will fail at exec, but let the OS report it
   end
 end
 
 pfn find_esbuild() do
-  let path_dirs = match Process.env("PATH") do
+  let path_dirs = match Authority.must(Process.env("PATH")) do
     None    -> ["/usr/local/bin", "/usr/bin", "/bin"]
     Some(p) -> String.split(p, ":")
   end
-  List.filter_map(path_dirs, fn d -> do
-    let candidate = d ++ "/esbuild"
-    if File.exists(candidate) do Some(candidate) else None end
-  end)
+  List.filter_map(path_dirs, fn d -> existing_file(d ++ "/esbuild"))
 end
 
 -- ── Banner ───────────────────────────────────────────────────────────────────
@@ -58,12 +58,12 @@ pfn print_banner(app_name, port, has_assets) do
   println("    Env:       dev")
   println("    Watching:  lib/  config/")
   if has_assets do
-    println("    Assets:    assets/ -> priv/static/assets/ (esbuild)")
+    Authority.must(println("    Assets:    assets/ -> priv/static/assets/ (esbuild)"))
   else
     ()
   end
   println("    Press Ctrl+C to stop.")
-  println("")
+  Authority.must(println(""))
 end
 
 -- ── Build lib path ────────────────────────────────────────────────────────────
@@ -78,14 +78,14 @@ pfn build_lib_path(proj) do
     PathDep(rel) ->
       let abs = if Path.is_absolute(rel) do rel else root ++ "/" ++ rel end
       let d = abs ++ "/lib"
-      if Dir.exists(d) do Some(d) else None end
+      if Authority.must(Dir.exists(d)) do Some(d) else None end
     _ -> None
     end
   end)
   let all_paths = List.concat([
     dep_paths,
     [lib_dir],
-    if Dir.exists(config_dir) do [config_dir] else [] end
+    if Authority.must(Dir.exists(config_dir)) do [config_dir] else [] end
   ])
   String.join(all_paths, ":")
 end
@@ -159,14 +159,14 @@ fn run(port_override) do
     let lib_dir    = root ++ "/lib"
     let config_dir = root ++ "/config"
     let entry      = lib_dir ++ "/" ++ proj.name ++ ".march"
-    if !File.exists(entry) do
+    if !Authority.must(File.exists(entry)) do
       Err("entry point not found: " ++ entry)
     else
       let port        = match port_override do Some(p) -> p | None -> 4000 end
       let port_str    = String.from_int(port)
       let lib_path    = build_lib_path(proj)
       let march_exe   = find_march_exe()
-      let has_assets  = Dir.exists(root ++ "/assets")
+      let has_assets  = Authority.must(Dir.exists(root ++ "/assets"))
 
       -- Build optional esbuild watch command
       let js_entry    = root ++ "/assets/js/app.js"
@@ -180,10 +180,8 @@ fn run(port_override) do
           None
         Cons(esbuild, _) ->
           let out_dir = root ++ "/priv/static/assets"
-          let _ = Dir.mkdir_p(out_dir)
-          let entries = List.filter_map([js_entry, css_entry], fn p -> do
-            if File.exists(p) do Some(p) else None end
-          end)
+          let _ = Authority.must(Dir.mkdir_p(out_dir))
+          let entries = List.filter_map([js_entry, css_entry], existing_file)
           let args_str = String.join(entries, " ")
           Some(esbuild ++ " " ++ args_str ++ " --bundle --outdir=\"" ++ out_dir ++ "\" --sourcemap --watch")
         end
@@ -192,7 +190,7 @@ fn run(port_override) do
       print_banner(proj.name, port, has_assets)
 
       let script = build_watch_script(march_exe, entry, lib_path, port_str, esbuild_cmd_opt, lib_dir, config_dir)
-      match Process.run("sh", ["-c", script]) do
+      match Authority.must(Process.run("sh", ["-c", script])) do
       Ok(_) -> Ok(())
       Err(e) -> Err("server failed: " ++ e)
       end
@@ -200,8 +198,8 @@ fn run(port_override) do
   end
 end
 
-fn main(_cap_console : Cap(IO.Console), _cap_fileread : Cap(IO.FileRead), _cap_filewrite : Cap(IO.FileWrite), _cap_process : Cap(IO.Process)) do
-  let raw  = Env.get("FORGE_TASK_ARGS", "")
+fn main() needs IO.Console, IO.FileRead, IO.FileWrite, IO.Process do
+  let raw  = Authority.must(Env.get("FORGE_TASK_ARGS", ""))
   let args = if String.is_empty(raw) do Nil else String.split(raw, "\n") end
   let port_override = match args do
     Cons(p, _) ->

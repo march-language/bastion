@@ -333,7 +333,7 @@ end
 
 pfn print_routes(routes) do
   if List.is_empty(routes) do
-    println("No routes found.")
+    Authority.must(println("No routes found."))
   else
     let col1 = max_method_width(routes, 6)
     let col2 = max_path_width(routes, 4)
@@ -342,7 +342,7 @@ pfn print_routes(routes) do
     println(pad("METHOD", col1) ++ "  " ++ pad("PATH", col2) ++ "  CONTROLLER")
     println(sep)
     let _ = List.map(routes, fn r ->
-      println(pad(r.method_str, col1) ++ "  " ++ pad(r.path, col2) ++ "  " ++ r.handler)
+      Authority.must(println(pad(r.method_str, col1) ++ "  " ++ pad(r.path, col2) ++ "  " ++ r.handler))
     )
   end
 end
@@ -353,12 +353,12 @@ pfn find_router_files(proj) do
   let root    = proj.root
   let lib_dir = root ++ "/lib"
   let primary = lib_dir ++ "/" ++ proj.name ++ "/router.march"
-  if File.exists(primary) do
+  if Authority.must(File.exists(primary)) do
     [primary]
   else
     let sub = lib_dir ++ "/" ++ proj.name
-    if Dir.exists(sub) do
-      match Dir.list(sub) do
+    if Authority.must(Dir.exists(sub)) do
+      match Authority.must(Dir.list(sub)) do
       Err(_) -> []
       Ok(entries) ->
         List.filter_map(entries, fn name -> do
@@ -510,7 +510,7 @@ end
 pfn load_all_routes(proj) do
   let files = find_router_files(proj)
   List.flat_map(files, fn path -> do
-    match File.read(path) do
+    match Authority.must(File.read(path)) do
     Err(_) -> []
     Ok(src) ->
       let lines = String.split(src, "\n")
@@ -569,7 +569,7 @@ fn run_gen() do
         let mod_name  = snake_to_pascal(proj.name)
         let src       = gen_module(mod_name, routes)
         let out_path  = proj.root ++ "/lib/" ++ proj.name ++ "_routes.march"
-        match File.write(out_path, src) do
+        match Authority.must(File.write(out_path, src)) do
         Err(msg) ->
           println("Error writing " ++ out_path ++ ": " ++ to_string(msg))
           Err(to_string(msg))
@@ -589,7 +589,7 @@ fn run_gen() do
               Nil -> name ++ "()"
               _   -> name ++ "(" ++ String.join(params, ", ") ++ ")"
               end
-            println("  " ++ mod_name ++ ".Routes." ++ call)
+            Authority.must(println("  " ++ mod_name ++ ".Routes." ++ call))
           end
           Ok(())
         end
@@ -599,8 +599,8 @@ fn run_gen() do
   end
 end
 
-fn main(_cap_console : Cap(IO.Console), _cap_fileread : Cap(IO.FileRead), _cap_filewrite : Cap(IO.FileWrite), _cap_process : Cap(IO.Process)) do
-  let raw  = Env.get("FORGE_TASK_ARGS", "")
+fn main() needs IO.Console, IO.FileRead, IO.FileWrite, IO.Process do
+  let raw  = Authority.must(Env.get("FORGE_TASK_ARGS", ""))
   let args = if String.is_empty(raw) do Nil else String.split(raw, "\n") end
   let gen  = List.any(args, fn a -> a == "--gen")
   if gen do
