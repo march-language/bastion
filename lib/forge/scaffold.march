@@ -40,178 +40,248 @@ end
 
 -- ── Templates ────────────────────────────────────────────────────────────────
 
+-- The bastion release new apps depend on: this one. Keep it in step with
+-- forge.toml's version (CI checks).
+pfn bastion_version() do "0.6.0" end
+
 pfn forge_toml(name) do
-  "[package]\nname = \"" ++ name ++ "\"\nversion = \"0.1.0\"\ntype = \"app\"\ndescription = \"\"\nauthor = \"\"\n\n[deps]\nbastion = \"*\"\n"
+  "[package]\nname = \"" ++ name ++ "\"\nversion = \"0.1.0\"\ntype = \"app\"\ndescription = \"\"\nauthor = \"\"\n\n[deps]\nbastion = \"" ++ bastion_version() ++ "\"\n"
 end
 
 pfn main_source(pascal) do
-  "mod " ++ pascal ++ " do\n\n" ++
-  "  needs IO.Console\n" ++
-  "  needs IO.NetListen\n" ++
-  "  needs IO.Mut\n" ++
-  "  needs IO.WebSocket\n" ++
-  "  needs IO.FileRead\n" ++
-  "  needs IO.Process\n\n" ++
-  "  import HttpServer\n" ++
-  "  import Router\n" ++
-  "  import Controller\n" ++
-  "  import Middleware\n" ++
-  "  import IslandSocket\n" ++
-  "  import IslandAssets\n" ++
-  "  import Static\n" ++
-  "  import PageController\n" ++
-  "  import Counter\n\n" ++
-  "  pfn build_router() : Router do\n" ++
-  "    Router.new()\n" ++
-  "    |> Router.action(:get, \"/\",      fn conn -> PageController.home(conn))\n" ++
-  "    |> Router.action(:get, \"/about\", fn conn -> PageController.about(conn))\n" ++
-  "    |> Router.get(\"/health\", fn conn -> health(conn))\n" ++
-  "  end\n\n" ++
-  "  pfn health(conn : Conn) : Conn do\n" ++
-  "    Controller.json(conn, 200, \"{\\\"status\\\":\\\"ok\\\"}\")\n" ++
-  "  end\n\n" ++
-  "  pfn build_island_registry() : IslandSocket.Registry do\n" ++
-  "    IslandSocket.new_registry()\n" ++
-  "    |> IslandSocket.register(\"Counter\",\n" ++
-  "         fn pair -> do\n" ++
-  "           match pair do\n" ++
-  "           (state, msg) -> Counter.update_json(state, msg)\n" ++
-  "           end\n" ++
-  "         end,\n" ++
-  "         fn state -> Counter.render_json(state))\n" ++
-  "  end\n\n" ++
-  "  fn main() : Unit do\n" ++
-  "    let router   = build_router()\n" ++
-  "    let plug     = Router.to_plug(router)\n" ++
-  "    let registry = build_island_registry()\n\n" ++
-  "    let island_ws     = IslandSocket.plug(IslandSocket.default_config(), registry)\n" ++
-  "    let island_assets = IslandAssets.plug(IslandAssets.default_config())\n" ++
-  "    let static_files  = Static.serve(\"public\")\n\n" ++
-  "    let handler = fn conn -> do\n" ++
-  "      let c = island_ws(conn)\n" ++
-  "      match HttpServer.halted(c) do\n" ++
-  "      true -> c\n" ++
-  "      false -> do\n" ++
-  "        let c = island_assets(c)\n" ++
-  "        match HttpServer.halted(c) do\n" ++
-  "        true -> c\n" ++
-  "        false -> do\n" ++
-  "          let c = static_files(c)\n" ++
-  "          match HttpServer.halted(c) do\n" ++
-  "          true -> c\n" ++
-  "          false -> do\n" ++
-  "            let c = Middleware.logger(c)\n" ++
-  "            let c = Middleware.request_id(c)\n" ++
-  "            -- CORS is not enabled by default; configure an explicit origin\n" ++
-  "            -- allowlist instead:  let c = Middleware.cors([\"https://example.com\"])(c)\n" ++
-  "            match HttpServer.halted(c) do\n" ++
-  "            true  -> c\n" ++
-  "            false -> plug(c)\n" ++
-  "            end\n" ++
-  "          end\n" ++
-  "          end\n" ++
-  "        end\n" ++
-  "        end\n" ++
-  "      end\n" ++
-  "      end\n" ++
-  "    end\n\n" ++
-  "    let port = Config.port()\n" ++
-  "    println(\"" ++ pascal ++ " listening on http://localhost:\" ++ int_to_string(port))\n" ++
-  "    HttpServer.new(port)\n" ++
-  "    |> HttpServer.plug(handler)\n" ++
-  "    |> HttpServer.listen()\n" ++
-  "  end\n\n" ++
-  "end\n"
+  "mod " ++ pascal ++ " do\n"
+  ++ "\n"
+  ++ "  needs IO.Console\n"
+  ++ "  needs IO.NetListen\n"
+  ++ "  needs IO.Mut\n"
+  ++ "  needs IO.WebSocket\n"
+  ++ "  needs IO.FileRead\n"
+  ++ "  needs IO.Process\n"
+  ++ "  needs IO.Random\n"
+  ++ "\n"
+  ++ "  import HttpServer\n"
+  ++ "  import Router\n"
+  ++ "  import Controller\n"
+  ++ "  import Middleware\n"
+  ++ "  import IslandSocket\n"
+  ++ "  import IslandAssets\n"
+  ++ "  import Static\n"
+  ++ "  import PageController\n"
+  ++ "  import Counter\n"
+  ++ "\n"
+  ++ "  pfn build_router() : Router do\n"
+  ++ "    Router.new()\n"
+  ++ "    |> Router.action(:get, \"/\",      fn conn -> PageController.home(conn))\n"
+  ++ "    |> Router.action(:get, \"/about\", fn conn -> PageController.about(conn))\n"
+  ++ "    |> Router.get(\"/health\", fn conn -> health(conn))\n"
+  ++ "  end\n"
+  ++ "\n"
+  ++ "  pfn health(conn : Conn) : Conn do\n"
+  ++ "    Controller.json(conn, 200, \"{\\\"status\\\":\\\"ok\\\"}\")\n"
+  ++ "  end\n"
+  ++ "\n"
+  ++ "  pfn build_island_registry() : IslandSocket.Registry do\n"
+  ++ "    IslandSocket.new_registry()\n"
+  ++ "    |> IslandSocket.register(\"Counter\",\n"
+  ++ "         fn pair -> do\n"
+  ++ "           match pair do\n"
+  ++ "           (state, msg) -> Counter.update_json(state, msg)\n"
+  ++ "           end\n"
+  ++ "         end,\n"
+  ++ "         fn state -> Counter.render_json(state))\n"
+  ++ "  end\n"
+  ++ "\n"
+  ++ "  fn main() : Unit do\n"
+  ++ "    let router   = build_router()\n"
+  ++ "    let plug     = Router.to_plug(router)\n"
+  ++ "    let registry = build_island_registry()\n"
+  ++ "\n"
+  ++ "    let island_ws     = IslandSocket.plug(IslandSocket.default_config(), registry)\n"
+  ++ "    let island_assets = IslandAssets.plug(IslandAssets.default_config())\n"
+  ++ "    let static_files  = Static.serve(\"public\")\n"
+  ++ "\n"
+  ++ "    let handler = fn conn -> do\n"
+  ++ "      let c = island_ws(conn)\n"
+  ++ "      match HttpServer.halted(c) do\n"
+  ++ "      true -> c\n"
+  ++ "      false -> do\n"
+  ++ "        let c = island_assets(c)\n"
+  ++ "        match HttpServer.halted(c) do\n"
+  ++ "        true -> c\n"
+  ++ "        false -> do\n"
+  ++ "          let c = static_files(c)\n"
+  ++ "          match HttpServer.halted(c) do\n"
+  ++ "          true -> c\n"
+  ++ "          false -> do\n"
+  ++ "            let c = Middleware.logger(c)\n"
+  ++ "            let c = Middleware.request_id(c)\n"
+  ++ "            -- CORS is not enabled by default; configure an explicit origin\n"
+  ++ "            -- allowlist instead:  let c = Middleware.cors([\"https://example.com\"])(c)\n"
+  ++ "            match HttpServer.halted(c) do\n"
+  ++ "            true  -> c\n"
+  ++ "            false -> plug(c)\n"
+  ++ "            end\n"
+  ++ "          end\n"
+  ++ "          end\n"
+  ++ "        end\n"
+  ++ "        end\n"
+  ++ "      end\n"
+  ++ "      end\n"
+  ++ "    end\n"
+  ++ "\n"
+  ++ "    let port = Config.port()\n"
+  ++ "    println(\"" ++ pascal ++ " listening on http://localhost:\" ++ int_to_string(port))\n"
+  ++ "    HttpServer.new(port)\n"
+  ++ "    |> HttpServer.plug(handler)\n"
+  ++ "    |> HttpServer.listen()\n"
+  ++ "    |> Authority.must()\n"
+  ++ "  end\n"
+  ++ "\n"
+  ++ "end\n"
 end
 
 pfn page_controller_source(pascal) do
-  let q = "\"\"\""
-  "mod PageController do\n\n" ++
-  "  needs IO.NetListen\n\n" ++
-  "  import HttpServer\n" ++
-  "  import Controller\n" ++
-  "  import Response\n\n" ++
-  "  fn home(conn : Conn) : Controller.ActionResult do\n" ++
-  "    let html = layout(\"Home\", IOList.to_string(~H" ++ q ++ "\n" ++
-  "      <h1>Welcome to " ++ pascal ++ "!</h1>\n" ++
-  "      <p>Edit <code>lib/page_controller.march</code> to get started.</p>\n" ++
-  "      <p><a href=\"/about\">About</a></p>\n" ++
-  "      <h2>Interactive Counter (Island)</h2>\n" ++
-  "      <div data-march-island=\"Counter\" data-march-state='{\"count\":0}'></div>\n" ++
-  "    " ++ q ++ "))\n" ++
-  "    Controller.ActionOk(Response.html(conn, 200, html))\n" ++
-  "  end\n\n" ++
-  "  fn about(conn : Conn) : Controller.ActionResult do\n" ++
-  "    let html = layout(\"About\", IOList.to_string(~H" ++ q ++ "\n" ++
-  "      <h1>About</h1>\n" ++
-  "      <p>Built with <a href=\"https://github.com/march-lang/bastion\">Bastion</a>.</p>\n" ++
-  "    " ++ q ++ "))\n" ++
-  "    Controller.ActionOk(Response.html(conn, 200, html))\n" ++
-  "  end\n\n" ++
-  "  pfn layout(title : String, body : String) : String do\n" ++
-  "    IOList.to_string(~H" ++ q ++ "\n" ++
-  "    <!DOCTYPE html>\n" ++
-  "    <html lang=\"en\">\n" ++
-  "    <head>\n" ++
-  "      <meta charset=\"utf-8\">\n" ++
-  "      <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n" ++
-  "      <title>" ++ iv("title") ++ " · " ++ pascal ++ "</title>\n" ++
-  "      <link rel=\"stylesheet\" href=\"/css/app.css\">\n" ++
-  "    </head>\n" ++
-  "    <body>\n" ++
-  "      <nav><a href=\"/\">Home</a> <a href=\"/about\">About</a></nav>\n" ++
-  "      <main>" ++ iv("body") ++ "</main>\n" ++
-  "      <script src=\"/_bastion/islands.js\"></script>\n" ++
-  "    </body>\n" ++
-  "    </html>\n" ++
-  "    " ++ q ++ ")\n" ++
-  "  end\n\n" ++
-  "end\n"
+  "mod PageController do\n"
+  ++ "\n"
+  ++ "  needs IO.NetListen\n"
+  ++ "\n"
+  ++ "  import HttpServer\n"
+  ++ "  import Controller\n"
+  ++ "  import Response\n"
+  ++ "\n"
+  ++ "  fn home(conn : Conn) : Controller.ActionResult do\n"
+  ++ "    let html = layout(\"Home\", ~H\"\"\"\n"
+  ++ "      <h1>Welcome to " ++ pascal ++ "!</h1>\n"
+  ++ "      <p>Edit <code>lib/page_controller.march</code> to get started.</p>\n"
+  ++ "      <p><a href=\"/about\">About</a></p>\n"
+  ++ "      <h2>Interactive Counter (Island)</h2>\n"
+  ++ "      <div data-march-island=\"Counter\" data-march-state='{\"count\":0}'></div>\n"
+  ++ "    \"\"\")\n"
+  ++ "    Controller.ActionOk(Response.html(conn, 200, html))\n"
+  ++ "  end\n"
+  ++ "\n"
+  ++ "  fn about(conn : Conn) : Controller.ActionResult do\n"
+  ++ "    let html = layout(\"About\", ~H\"\"\"\n"
+  ++ "      <h1>About</h1>\n"
+  ++ "      <p>Built with <a href=\"https://github.com/march-lang/bastion\">Bastion</a>.</p>\n"
+  ++ "    \"\"\")\n"
+  ++ "    Controller.ActionOk(Response.html(conn, 200, html))\n"
+  ++ "  end\n"
+  ++ "\n"
+  ++ "  -- `body` is a `~H` fragment (an IOList), which splices into the page as HTML.\n"
+  ++ "  -- A String would be escaped.\n"
+  ++ "  pfn layout(title : String, body : IOList) : String do\n"
+  ++ "    IOList.to_string(~H\"\"\"\n"
+  ++ "    <!DOCTYPE html>\n"
+  ++ "    <html lang=\"en\">\n"
+  ++ "    <head>\n"
+  ++ "      <meta charset=\"utf-8\">\n"
+  ++ "      <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+  ++ "      <title>" ++ iv("title") ++ " · " ++ pascal ++ "</title>\n"
+  ++ "      <link rel=\"stylesheet\" href=\"/css/app.css\">\n"
+  ++ "    </head>\n"
+  ++ "    <body>\n"
+  ++ "      <nav><a href=\"/\">Home</a> <a href=\"/about\">About</a></nav>\n"
+  ++ "      <main>" ++ iv("body") ++ "</main>\n"
+  ++ "      <script src=\"/_bastion/islands.js\"></script>\n"
+  ++ "    </body>\n"
+  ++ "    </html>\n"
+  ++ "    \"\"\")\n"
+  ++ "  end\n"
+  ++ "\n"
+  ++ "end\n"
 end
 
 pfn counter_island_source() do
-  let q = "\"\"\""
-  "-- Counter — example island component.\n" ++
-  "--\n" ++
-  "-- Islands follow the create/update/render protocol.\n" ++
-  "-- Derive Json on State and Msg to get automatic update_json/render_json\n" ++
-  "-- bridge functions generated by the compiler.\n\n" ++
-  "mod Counter do\n\n" ++
-  "  type Props = { initial : Int }\n" ++
-  "  type State = { count : Int }\n" ++
-  "  type Msg = Increment | Decrement | Reset\n\n" ++
-  "  derive Json for State\n" ++
-  "  derive Json for Msg\n\n" ++
-  "  fn create(props : Props) : State do\n" ++
-  "    { count: props.initial }\n" ++
-  "  end\n\n" ++
-  "  fn update(st : State, msg : Msg) : State do\n" ++
-  "    match msg do\n" ++
-  "    Increment -> { count: st.count + 1 }\n" ++
-  "    Decrement -> { count: st.count - 1 }\n" ++
-  "    Reset     -> { count: 0 }\n" ++
-  "    end\n" ++
-  "  end\n\n" ++
-  "  fn render(st : State) : IOList do\n" ++
-  "    ~H" ++ q ++ "\n" ++
-  "    <div id=\"counter\" class=\"counter\">\n" ++
-  "      <button data-msg=\"Decrement\">-</button>\n" ++
-  "      <span class=\"count\">" ++ iv("int_to_string(st.count)") ++ "</span>\n" ++
-  "      <button data-msg=\"Increment\">+</button>\n" ++
-  "    </div>\n" ++
-  "    " ++ q ++ "\n" ++
-  "  end\n\n" ++
-  "  -- update_json and render_json are auto-generated because State and Msg derive Json.\n\n" ++
-  "end\n"
+  "-- Counter — example island component.\n"
+  ++ "--\n"
+  ++ "-- Islands follow the create/update/render protocol. The browser sends the\n"
+  ++ "-- state and each message as JSON, so update_json and render_json translate\n"
+  ++ "-- between that JSON and the types below.\n"
+  ++ "\n"
+  ++ "mod Counter do\n"
+  ++ "\n"
+  ++ "  type Props = { initial : Int }\n"
+  ++ "  type State = { count : Int }\n"
+  ++ "  type Msg = Increment | Decrement | Reset\n"
+  ++ "\n"
+  ++ "  fn create(props : Props) : State do\n"
+  ++ "    { count: props.initial }\n"
+  ++ "  end\n"
+  ++ "\n"
+  ++ "  fn update(st : State, msg : Msg) : State do\n"
+  ++ "    match msg do\n"
+  ++ "    Increment -> { count: st.count + 1 }\n"
+  ++ "    Decrement -> { count: st.count - 1 }\n"
+  ++ "    Reset     -> { count: 0 }\n"
+  ++ "    end\n"
+  ++ "  end\n"
+  ++ "\n"
+  ++ "  fn render(st : State) : IOList do\n"
+  ++ "    ~H\"\"\"\n"
+  ++ "    <div id=\"counter\" class=\"counter\">\n"
+  ++ "      <button data-msg=\"Decrement\">-</button>\n"
+  ++ "      <span class=\"count\">" ++ iv("int_to_string(st.count)") ++ "</span>\n"
+  ++ "      <button data-msg=\"Increment\">+</button>\n"
+  ++ "    </div>\n"
+  ++ "    \"\"\"\n"
+  ++ "  end\n"
+  ++ "\n"
+  ++ "  -- ── JSON bridge ─────────────────────────────────────────────\n"
+  ++ "\n"
+  ++ "  doc \"Apply a message such as {\\\"tag\\\":\\\"Increment\\\"} to a state such as {\\\"count\\\":0}. An unknown message leaves the state unchanged.\"\n"
+  ++ "  fn update_json(state_json : String, msg_json : String) : String do\n"
+  ++ "    match decode_msg(msg_json) do\n"
+  ++ "    Some(msg) -> encode_state(update(decode_state(state_json), msg))\n"
+  ++ "    None      -> state_json\n"
+  ++ "    end\n"
+  ++ "  end\n"
+  ++ "\n"
+  ++ "  doc \"Render a JSON state as HTML.\"\n"
+  ++ "  fn render_json(state_json : String) : String do\n"
+  ++ "    IOList.to_string(render(decode_state(state_json)))\n"
+  ++ "  end\n"
+  ++ "\n"
+  ++ "  pfn encode_state(st : State) : String do\n"
+  ++ "    \"{\\\"count\\\":\" ++ int_to_string(st.count) ++ \"}\"\n"
+  ++ "  end\n"
+  ++ "\n"
+  ++ "  pfn decode_state(json : String) : State do\n"
+  ++ "    match Json.parse(json) do\n"
+  ++ "    Ok(value) ->\n"
+  ++ "      match Json.get(value, \"count\") do\n"
+  ++ "      Some(JsonValue.Number(n)) -> { count: float_to_int(n) }\n"
+  ++ "      _                         -> { count: 0 }\n"
+  ++ "      end\n"
+  ++ "    Err(_) -> { count: 0 }\n"
+  ++ "    end\n"
+  ++ "  end\n"
+  ++ "\n"
+  ++ "  pfn decode_msg(json : String) : Option(Msg) do\n"
+  ++ "    match Json.parse(json) do\n"
+  ++ "    Ok(value) ->\n"
+  ++ "      match Json.get(value, \"tag\") do\n"
+  ++ "      Some(JsonValue.Str(\"Increment\")) -> Some(Increment)\n"
+  ++ "      Some(JsonValue.Str(\"Decrement\")) -> Some(Decrement)\n"
+  ++ "      Some(JsonValue.Str(\"Reset\"))     -> Some(Reset)\n"
+  ++ "      _                                -> None\n"
+  ++ "      end\n"
+  ++ "    Err(_) -> None\n"
+  ++ "    end\n"
+  ++ "  end\n"
+  ++ "\n"
+  ++ "end\n"
 end
 
 pfn config_main() do
   "mod Config do\n"
+  ++ "  needs IO.Process\n"
+  ++ "\n"
   ++ "  -- Route to the environment-specific submodule based on MARCH_ENV.\n"
   ++ "  -- Set MARCH_ENV=prod for production, MARCH_ENV=test for tests.\n"
   ++ "\n"
   ++ "  pfn e() do\n"
-  ++ "    let env = String.to_lowercase(Env.get(\"MARCH_ENV\", \"dev\"))\n"
+  ++ "    let env = String.to_lowercase(Authority.must(Env.get(\"MARCH_ENV\", \"dev\")))\n"
   ++ "    if env == \"prod\" || env == \"production\" do \"prod\"\n"
   ++ "    else if env == \"test\" do \"test\"\n"
   ++ "    else \"dev\"\n"
@@ -229,6 +299,10 @@ pfn config_main() do
   ++ "  fn db_password()  : String do match e() do \"prod\" -> Config.Prod.db_password  | \"test\" -> Config.Test.db_password  | _ -> Config.Dev.db_password  end end\n"
   ++ "  fn db_pool_min()  : Int    do match e() do \"prod\" -> Config.Prod.db_pool_min  | \"test\" -> Config.Test.db_pool_min  | _ -> Config.Dev.db_pool_min  end end\n"
   ++ "  fn db_pool_max()  : Int    do match e() do \"prod\" -> Config.Prod.db_pool_max  | \"test\" -> Config.Test.db_pool_max  | _ -> Config.Dev.db_pool_max  end end\n"
+  ++ "\n"
+  ++ "  -- This module shadows the stdlib's `Config`, which bastion calls by name (its\n"
+  ++ "  -- session cookie asks `Config.is_prod()`), so it keeps that signature.\n"
+  ++ "  fn is_prod() : Result(Bool, CapError) do Ok(e() == \"prod\") end\n"
   ++ "\n"
   ++ "end\n"
 end
@@ -269,74 +343,64 @@ end
 
 pfn config_prod() do
   "mod Config.Prod do\n"
-  ++ "  let port         : Int    = match Process.env(\"PORT\") do Some(p) -> (match string_to_int(p) do Some(n) -> n | None -> 4000 end) | None -> 4000 end\n"
+  ++ "  needs IO.Process\n"
+  ++ "  let port         : Int    = match Authority.must(Process.env(\"PORT\")) do Some(p) -> (match string_to_int(p) do Some(n) -> n | None -> 4000 end) | None -> 4000 end\n"
   ++ "  let debug        : Bool   = false\n"
-  ++ "  let log_level    : String = Env.get(\"LOG_LEVEL\", \"info\")\n"
+  ++ "  let log_level    : String = Authority.must(Env.get(\"LOG_LEVEL\", \"info\"))\n"
   ++ "  let log_format   : String = \"json\"\n"
-  ++ "  let database_url : String = Env.get(\"DATABASE_URL\", \"\")\n"
-  ++ "  let db_host      : String = Env.get(\"DB_HOST\", \"localhost\")\n"
-  ++ "  let db_port      : Int    = match Process.env(\"DB_PORT\") do Some(p) -> (match string_to_int(p) do Some(n) -> n | None -> 5432 end) | None -> 5432 end\n"
-  ++ "  let db_name      : String = Env.get(\"DB_NAME\", \"\")\n"
-  ++ "  let db_user      : String = Env.get(\"DB_USER\", \"postgres\")\n"
-  ++ "  let db_password  : String = Env.get(\"DB_PASSWORD\", \"\")\n"
-  ++ "  let db_pool_min  : Int    = match Process.env(\"DB_POOL_MIN\") do Some(p) -> (match string_to_int(p) do Some(n) -> n | None -> 5 end) | None -> 5 end\n"
-  ++ "  let db_pool_max  : Int    = match Process.env(\"DB_POOL_MAX\") do Some(p) -> (match string_to_int(p) do Some(n) -> n | None -> 20 end) | None -> 20 end\n"
+  ++ "  let database_url : String = Authority.must(Env.get(\"DATABASE_URL\", \"\"))\n"
+  ++ "  let db_host      : String = Authority.must(Env.get(\"DB_HOST\", \"localhost\"))\n"
+  ++ "  let db_port      : Int    = match Authority.must(Process.env(\"DB_PORT\")) do Some(p) -> (match string_to_int(p) do Some(n) -> n | None -> 5432 end) | None -> 5432 end\n"
+  ++ "  let db_name      : String = Authority.must(Env.get(\"DB_NAME\", \"\"))\n"
+  ++ "  let db_user      : String = Authority.must(Env.get(\"DB_USER\", \"postgres\"))\n"
+  ++ "  let db_password  : String = Authority.must(Env.get(\"DB_PASSWORD\", \"\"))\n"
+  ++ "  let db_pool_min  : Int    = match Authority.must(Process.env(\"DB_POOL_MIN\")) do Some(p) -> (match string_to_int(p) do Some(n) -> n | None -> 5 end) | None -> 5 end\n"
+  ++ "  let db_pool_max  : Int    = match Authority.must(Process.env(\"DB_POOL_MAX\")) do Some(p) -> (match string_to_int(p) do Some(n) -> n | None -> 20 end) | None -> 20 end\n"
   ++ "end\n"
 end
 
 pfn application_source(pascal) do
   "mod " ++ pascal ++ ".Application do\n"
   ++ "\n"
-  ++ "  -- Application supervision tree.\n"
-  ++ "  -- Configures logging, starts the Depot connection pool, and registers\n"
-  ++ "  -- it in the Registry so " ++ pascal ++ ".Repo can find it.\n"
-  ++ "  --\n"
-  ++ "  -- Logging uses the March stdlib Logger directly (pluggable appenders,\n"
-  ++ "  -- structured fields, tracing).  Bastion.Logger wraps it with the\n"
-  ++ "  -- two-arg info/warn/error(msg, meta) convention used in handlers.\n"
+  ++ "  -- Configures logging and starts the Depot connection pool.\n"
   ++ "  --\n"
   ++ "  -- Entry point: call " ++ pascal ++ ".Application.start() from main().\n"
   ++ "\n"
-  ++ "  actor Supervisor do\n"
-  ++ "    state { db : Int }\n"
-  ++ "    init  { db: 0 }\n"
+  ++ "  needs IO.Console\n"
+  ++ "  needs IO.Mut\n"
+  ++ "  needs IO.NetConnect\n"
+  ++ "  needs IO.Random\n"
+  ++ "  needs IO.Spawn\n"
   ++ "\n"
-  ++ "    -- Sent by start() after spawn.  Configures the stdlib Logger and\n"
-  ++ "    -- starts the Depot pool, then registers it in the Registry.\n"
-  ++ "    on Boot() do\n"
-  ++ "      -- Configure stdlib Logger: level + appender from Config\n"
-  ++ "      Bastion.Logger.configure(Config.log_level(), Config.log_format())\n"
-  ++ "      -- Start the Depot connection pool\n"
-  ++ "      let conn_cfg = {\n"
-  ++ "        host     = Config.db_host(),\n"
-  ++ "        port     = Config.db_port(),\n"
-  ++ "        user     = Config.db_user(),\n"
-  ++ "        database = Config.db_name(),\n"
-  ++ "        password = Config.db_password()\n"
-  ++ "      }\n"
-  ++ "      let pool_cfg = {\n"
-  ++ "        min_size = Config.db_pool_min(),\n"
-  ++ "        max_size = Config.db_pool_max(),\n"
-  ++ "        conn_cfg = conn_cfg\n"
-  ++ "      }\n"
-  ++ "      let db_ref = Depot.Pool.start(pool_cfg)\n"
-  ++ "      Registry.register(\"bastion:db_pool\", db_ref)\n"
-  ++ "      Bastion.Logger.info(\"" ++ pascal ++ " started\", [])\n"
-  ++ "      { db: db_ref }\n"
-  ++ "    end\n"
-  ++ "  end\n"
+  ++ "  import Bastion.Logger\n"
   ++ "\n"
-  ++ "  doc \"Start the application supervision tree. Returns the supervisor actor ref.\"\n"
+  ++ "  doc \"Configure logging, start the database pool and register it for " ++ pascal ++ ".Repo. Returns the pool.\"\n"
   ++ "  fn start() do\n"
-  ++ "    let sup = spawn(Supervisor)\n"
-  ++ "    Actor.cast(sup, Boot())\n"
-  ++ "    sup\n"
+  ++ "    Bastion.Logger.configure(Config.log_level(), Config.log_format())\n"
+  ++ "    let conn_cfg = {\n"
+  ++ "      host:     Config.db_host(),\n"
+  ++ "      port:     Config.db_port(),\n"
+  ++ "      user:     Config.db_user(),\n"
+  ++ "      database: Config.db_name(),\n"
+  ++ "      password: Some(Config.db_password())\n"
+  ++ "    }\n"
+  ++ "    let pool_cfg = {\n"
+  ++ "      min_size:           Config.db_pool_min(),\n"
+  ++ "      max_size:           Config.db_pool_max(),\n"
+  ++ "      idle_timeout_ms:    300000,\n"
+  ++ "      connect_timeout_ms: 5000,\n"
+  ++ "      conn_config:        conn_cfg\n"
+  ++ "    }\n"
+  ++ "    let pool = Pool.start(pool_cfg)\n"
+  ++ "    Vault.set(" ++ pascal ++ ".Repo.pool_table(), \"db\", pool)\n"
+  ++ "    Bastion.Logger.info(\"" ++ pascal ++ " started\", [])\n"
+  ++ "    pool\n"
   ++ "  end\n"
   ++ "\n"
   ++ "end\n"
 end
 
-pfn repo_source(pascal, _name) do
+pfn repo_source(pascal, name) do
   "mod " ++ pascal ++ ".Repo do\n"
   ++ "\n"
   ++ "  -- Thin wrapper over the application's Depot connection pool.\n"
@@ -344,16 +408,20 @@ pfn repo_source(pascal, _name) do
   ++ "  --\n"
   ++ "  --   import " ++ pascal ++ ".Repo\n"
   ++ "  --\n"
-  ++ "  --   Repo.with_conn(fn conn -> do\n"
-  ++ "  --     Depot.Query.from(User.schema())\n"
-  ++ "  --     |> Depot.Query.where_eq(\"email\", email)\n"
-  ++ "  --     |> Depot.Query.exec_sql(conn)\n"
-  ++ "  --   end)\n"
+  ++ "  --   Repo.with_conn(fn conn -> Db.exec(conn, \"SELECT 1\", Nil))\n"
   ++ "\n"
-  ++ "  let _pool_key = \"bastion:db_pool\"\n"
+  ++ "  needs IO.Mut\n"
+  ++ "  needs IO.NetConnect\n"
+  ++ "  needs IO.Random\n"
+  ++ "  needs IO.Spawn\n"
+  ++ "\n"
+  ++ "  doc \"Where " ++ pascal ++ ".Application.start keeps the connection pool.\"\n"
+  ++ "  fn pool_table() : Vault(Pid(PoolState)) do\n"
+  ++ "    Authority.must(Vault.open(\"" ++ name ++ ":db_pool\"))\n"
+  ++ "  end\n"
   ++ "\n"
   ++ "  pfn pool() do\n"
-  ++ "    match Registry.whereis(_pool_key) do\n"
+  ++ "    match Vault.get(pool_table(), \"db\") do\n"
   ++ "    Some(pid) -> pid\n"
   ++ "    None      -> panic(\"" ++ pascal ++ ".Repo: db pool not started — call " ++ pascal ++ ".Application.start() first\")\n"
   ++ "    end\n"
@@ -361,7 +429,7 @@ pfn repo_source(pascal, _name) do
   ++ "\n"
   ++ "  doc \"Borrow a connection, run f(conn), and return the connection automatically.\"\n"
   ++ "  fn with_conn(f) do\n"
-  ++ "    Depot.Pool.with_conn(pool(), f)\n"
+  ++ "    Pool.with_conn(pool(), f)\n"
   ++ "  end\n"
   ++ "\n"
   ++ "  doc \"Borrow a pinned connection and run f(conn) inside a transaction.\"\n"
@@ -425,35 +493,52 @@ pfn app_css() do
 end
 
 pfn test_source(_name, pascal) do
-  "mod " ++ pascal ++ "Test do\n\n" ++
-  "  import Counter\n\n" ++
-  "  describe \"Counter island\" do\n\n" ++
-  "    test \"render_json shows initial count\" do\n" ++
-  "      let html = Counter.render_json(\"{\\\"count\\\":0}\")\n" ++
-  "      assert (String.contains(html, \"0\"))\n" ++
-  "    end\n\n" ++
-  "    test \"update_json increment increases count\" do\n" ++
-  "      let next = Counter.update_json(\"{\\\"count\\\":5}\", \"{\\\"tag\\\":\\\"Increment\\\"}\")\n" ++
-  "      assert (String.contains(next, \"6\"))\n" ++
-  "    end\n\n" ++
-  "    test \"update_json decrement decreases count\" do\n" ++
-  "      let next = Counter.update_json(\"{\\\"count\\\":5}\", \"{\\\"tag\\\":\\\"Decrement\\\"}\")\n" ++
-  "      assert (String.contains(next, \"4\"))\n" ++
-  "    end\n\n" ++
-  "    test \"render_json produces correct HTML\" do\n" ++
-  "      let html = Counter.render_json(\"{\\\"count\\\":42}\")\n" ++
-  "      assert (String.contains(html, \"42\"))\n" ++
-  "      assert (String.contains(html, \"data-msg\"))\n" ++
-  "      assert (String.contains(html, \"Increment\"))\n" ++
-  "      assert (String.contains(html, \"Decrement\"))\n" ++
-  "    end\n\n" ++
-  "    test \"update_json then render_json round-trip\" do\n" ++
-  "      let next = Counter.update_json(\"{\\\"count\\\":0}\", \"{\\\"tag\\\":\\\"Increment\\\"}\")\n" ++
-  "      let html = Counter.render_json(next)\n" ++
-  "      assert (String.contains(html, \"1\"))\n" ++
-  "    end\n\n" ++
-  "  end\n\n" ++
-  "end\n"
+  "mod " ++ pascal ++ "Test do\n"
+  ++ "\n"
+  ++ "  -- The first test module of a run carries the capabilities the app reaches.\n"
+  ++ "  needs IO.Console\n"
+  ++ "  needs IO.FileRead\n"
+  ++ "  needs IO.FileWrite\n"
+  ++ "  needs IO.NetListen\n"
+  ++ "  needs IO.Process\n"
+  ++ "  needs IO.Random\n"
+  ++ "\n"
+  ++ "  import Counter\n"
+  ++ "\n"
+  ++ "  describe \"Counter island\" do\n"
+  ++ "\n"
+  ++ "    test \"render_json shows initial count\" do\n"
+  ++ "      let html = Counter.render_json(\"{\\\"count\\\":0}\")\n"
+  ++ "      assert (String.contains(html, \"0\"))\n"
+  ++ "    end\n"
+  ++ "\n"
+  ++ "    test \"update_json increment increases count\" do\n"
+  ++ "      let next = Counter.update_json(\"{\\\"count\\\":5}\", \"{\\\"tag\\\":\\\"Increment\\\"}\")\n"
+  ++ "      assert (String.contains(next, \"6\"))\n"
+  ++ "    end\n"
+  ++ "\n"
+  ++ "    test \"update_json decrement decreases count\" do\n"
+  ++ "      let next = Counter.update_json(\"{\\\"count\\\":5}\", \"{\\\"tag\\\":\\\"Decrement\\\"}\")\n"
+  ++ "      assert (String.contains(next, \"4\"))\n"
+  ++ "    end\n"
+  ++ "\n"
+  ++ "    test \"render_json produces correct HTML\" do\n"
+  ++ "      let html = Counter.render_json(\"{\\\"count\\\":42}\")\n"
+  ++ "      assert (String.contains(html, \"42\"))\n"
+  ++ "      assert (String.contains(html, \"data-msg\"))\n"
+  ++ "      assert (String.contains(html, \"Increment\"))\n"
+  ++ "      assert (String.contains(html, \"Decrement\"))\n"
+  ++ "    end\n"
+  ++ "\n"
+  ++ "    test \"update_json then render_json round-trip\" do\n"
+  ++ "      let next = Counter.update_json(\"{\\\"count\\\":0}\", \"{\\\"tag\\\":\\\"Increment\\\"}\")\n"
+  ++ "      let html = Counter.render_json(next)\n"
+  ++ "      assert (String.contains(html, \"1\"))\n"
+  ++ "    end\n"
+  ++ "\n"
+  ++ "  end\n"
+  ++ "\n"
+  ++ "end\n"
 end
 
 pfn editorconfig() do

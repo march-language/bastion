@@ -73,3 +73,6 @@ jobs:
 
       - name: Test
         run: forge test
+
+      - name: Generate a new app and build it
+        run: ci/check_new_app.sh
