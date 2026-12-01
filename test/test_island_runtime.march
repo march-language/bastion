@@ -1,0 +1,23 @@
+-- The client runtime IslandAssets serves is compiled in, so that an app needs
+-- no copy of Bastion's priv/js.
+mod TestIslandRuntime do
+  needs IO.FileRead
+
+  import IslandRuntimeJs
+
+  pfn on_disk(path : String) : String do
+    match Authority.must(File.read(path)) do
+    Ok(content) -> content
+    Err(_) -> "unreadable: " ++ path
+    end
+  end
+
+  describe "bundled island runtime" do
+    test "matches priv/js (run scripts/gen_island_runtime.py)" do
+      assert (IslandRuntimeJs.idiomorph() == on_disk("priv/js/idiomorph.js"))
+      assert (IslandRuntimeJs.march_islands() == on_disk("priv/js/march-islands.js"))
+      assert (IslandRuntimeJs.wasm_bridge() == on_disk("priv/js/wasm-bridge.js"))
+    end
+  end
+
+end

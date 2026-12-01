@@ -38,6 +38,7 @@ mod IslandAssets do
 
   needs IO.NetListen
   import HttpServer
+  import IslandRuntimeJs
 
   -- AssetConfiguration for the asset server.
   --   base_path — URL prefix for island assets (e.g. "/_bastion")
@@ -104,8 +105,9 @@ mod IslandAssets do
   doc """
   Serve the main island client runtime JS.
 
-  Concatenates idiomorph.js + march-islands.js + wasm-bridge.js from
-  priv/js/ and serves them as a single response.
+  Concatenates idiomorph.js + march-islands.js + wasm-bridge.js and serves
+  them as a single response. Each comes from the app's priv/js/ if the file is
+  there, and otherwise from the copy compiled into Bastion.
   """
   fn serve_js(conn : Conn) : Conn do
     conn
@@ -277,20 +279,21 @@ mod IslandAssets do
   -- ── JS file loading ───────────────────────────────────────────────
 
   pfn client_runtime_js() : String do
-    let idiomorph = read_js_file("priv/js/idiomorph.js")
-    let islands   = read_js_file("priv/js/march-islands.js")
-    let wasm      = read_js_file("priv/js/wasm-bridge.js")
+    let idiomorph = read_js_file("priv/js/idiomorph.js", IslandRuntimeJs.idiomorph())
+    let islands   = read_js_file("priv/js/march-islands.js", IslandRuntimeJs.march_islands())
+    let wasm      = read_js_file("priv/js/wasm-bridge.js", IslandRuntimeJs.wasm_bridge())
     idiomorph ++ "\n" ++ islands ++ "\n" ++ wasm
   end
 
   pfn client_ws_js() : String do
-    read_js_file("priv/js/march-islands.js")
+    read_js_file("priv/js/march-islands.js", IslandRuntimeJs.march_islands())
   end
 
-  pfn read_js_file(path : String) : String do
+  -- The app's own file wins, so it can patch or replace part of the runtime.
+  pfn read_js_file(path : String, bundled : String) : String do
     match Bastion.Fs.read(path) do
     Ok(content) -> content
-    Err(_) -> "console.warn('[bastion] could not load " ++ path ++ "');\n"
+    Err(_) -> bundled
     end
   end
 
