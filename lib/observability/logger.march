@@ -18,6 +18,9 @@
 
 mod Bastion.Logger do
 
+  -- `configure` registers a stdout appender, which prints.
+  needs IO.Console
+
   -- ── Public API ────────────────────────────────────────────────────────────────
 
   doc "Log at DEBUG level with optional key-value metadata."
