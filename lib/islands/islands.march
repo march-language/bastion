@@ -161,15 +161,15 @@ mod Islands do
   fn event_to_json(evt : IslandEvent) : String do
     match evt do
     IslandEvent(name, payload) ->
-      "{\"event\":\"" ++ json_esc(name) ++ "\",\"payload\":" ++ payload ++ "}"
+      "{\"event\":" ++ json_string(name) ++ ",\"payload\":" ++ payload ++ "}"
     end
   end
 
   doc "Build a dispatch JSON message with source island info."
   fn dispatch_json(source_id : String, event : String, payload : String) : String do
-    "{\"source\":\"" ++ json_esc(source_id)
-    ++ "\",\"event\":\"" ++ json_esc(event)
-    ++ "\",\"payload\":" ++ payload ++ "}"
+    "{\"source\":" ++ json_string(source_id)
+    ++ ",\"event\":" ++ json_string(event)
+    ++ ",\"payload\":" ++ payload ++ "}"
   end
 
   -- ── FormConfig helpers ─────────────────────────────────────────────────
@@ -600,10 +600,9 @@ mod Islands do
     String.replace_all(s3, ">", "&gt;")
   end
 
-  -- json_esc: escape a string for embedding in JSON string values.
-  pfn json_esc(s : String) : String do
-    let s1 = String.replace_all(s, "\\", "\\\\")
-    String.replace_all(s1, "\"", "\\\"")
+  -- `s` as a quoted JSON string, control characters escaped.
+  pfn json_string(s : String) : String do
+    Json.to_string(Json.encode_string(s))
   end
 
 end

@@ -139,7 +139,7 @@ mod Bastion.Health do
   end
 
   pfn health_respond(conn, status : Int, status_str : String, failures : List(String)) do
-    let errs_str = String.join(List.map(failures, fn s -> "\"" ++ json_escape(s) ++ "\""), ",")
+    let errs_str = String.join(List.map(failures, fn s -> json_string(s)), ",")
     let body = if List.is_empty(failures) do
       "{\"status\":\"" ++ status_str ++ "\"}"
     else
@@ -150,9 +150,9 @@ mod Bastion.Health do
     |> HttpServer.send_resp(status, body)
   end
 
-  pfn json_escape(s : String) : String do
-    let s1 = String.replace_all(s, "\\", "\\\\")
-    String.replace_all(s1, "\"", "\\\"")
+  -- `s` as a quoted JSON string, control characters escaped.
+  pfn json_string(s : String) : String do
+    Json.to_string(Json.encode_string(s))
   end
 
 end

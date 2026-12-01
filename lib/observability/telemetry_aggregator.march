@@ -352,12 +352,12 @@ mod Bastion.Telemetry.Aggregator do
   -- Serialize metadata to a JSON-ish string for storage.
   -- For simplicity we store the string representation of the record.
   pfn metadata_to_json(metadata : List((String, String))) : String do
-    "{\"raw\":\"" ++ json_escape(to_string(metadata)) ++ "\"}"
+    "{\"raw\":" ++ json_string(to_string(metadata)) ++ "}"
   end
 
-  pfn json_escape(s : String) : String do
-    let s1 = String.replace_all(s, "\\", "\\\\")
-    String.replace_all(s1, "\"", "\\\"")
+  -- `s` as a quoted JSON string, control characters escaped.
+  pfn json_string(s : String) : String do
+    Json.to_string(Json.encode_string(s))
   end
 
 end

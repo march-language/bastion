@@ -1,0 +1,119 @@
+-- JSON that Bastion builds by hand must stay valid whatever the values hold:
+-- a browser or a collector rejects a string with a raw control character in it.
+mod TestJsonEscaping do
+  needs IO.NetListen, IO.Clock, IO.Mut
+
+  import FallbackController
+  import Controller
+  import Islands
+  import HttpServer
+
+  -- Newline, tab, carriage return, quote, backslash and a bare control byte.
+  pfn awkward() : String do
+    "one\ntwo\tthree\r \"four\" \\ five" ++ char_from_int(1)
+  end
+
+  -- March's `Json.parse` accepts a raw control character inside a string, so
+  -- check for one separately.
+  pfn parsed(json : String) do
+    if String.contains(json, "\n") || String.contains(json, "\t")
+       || String.contains(json, "\r") || String.contains(json, char_from_int(1)) do
+      panic("raw control character in JSON: " ++ json)
+    else () end
+    match Json.parse(json) do
+    Ok(value) -> value
+    Err(why) -> panic("invalid JSON (" ++ why ++ "): " ++ json)
+    end
+  end
+
+  pfn at(value, key : String) do
+    match Json.get(value, key) do
+    Some(v) -> v
+    None -> panic("no key " ++ key)
+    end
+  end
+
+  pfn first(value) do
+    match Json.get_at(value, 0) do
+    Some(v) -> v
+    None -> panic("empty array")
+    end
+  end
+
+  pfn text(value) : String do
+    match value do
+    JsonValue.Str(s) -> s
+    _ -> panic("not a string")
+    end
+  end
+
+  describe "JSON built by hand" do
+    test "channel push frame" do
+      let frame = parsed(Bastion.ChannelServer.make_push_frame(awkward(), awkward(), "{}"))
+      assert (text(at(frame, "topic")) == awkward())
+      assert (text(at(frame, "event")) == awkward())
+    end
+
+    test "channel reply frame" do
+      let frame = parsed(Bastion.ChannelServer.make_reply_frame(
+        awkward(), "error", Bastion.ChannelServer.reason_response(awkward()), awkward()))
+      assert (text(at(frame, "topic")) == awkward())
+      assert (text(at(frame, "ref")) == awkward())
+      assert (text(at(at(at(frame, "payload"), "response"), "reason")) == awkward())
+    end
+
+    test "fallback controller error body" do
+      let conn = HttpServer.test_conn(:get, "/", Nil, "")
+      let out = FallbackController.call_json(conn, ActionError(422, awkward()))
+      let body = parsed(HttpServer.resp_body(out))
+      assert (text(at(at(body, "error"), "message")) == awkward())
+    end
+
+    test "health check failures" do
+      let conn = HttpServer.test_conn(:get, "/health", Nil, "")
+      let failing = Bastion.Health.check("db", fn _ -> Err(awkward()))
+      let out = Bastion.Health.plug_with_checks(conn, [failing])
+      let body = parsed(HttpServer.resp_body(out))
+      assert (text(first(at(body, "errors"))) == "db: " ++ awkward())
+    end
+
+    test "island event and dispatch messages" do
+      let event = parsed(Islands.event_to_json(Islands.new_event(awkward(), "{}")))
+      assert (text(at(event, "event")) == awkward())
+      let dispatch = parsed(Islands.dispatch_json(awkward(), awkward(), "{}"))
+      assert (text(at(dispatch, "source")) == awkward())
+      assert (text(at(dispatch, "event")) == awkward())
+    end
+
+    test "telemetry aggregator metadata" do
+      Bastion.Telemetry.Aggregator.start(10)
+      Bastion.Telemetry.execute(["bastion", "request", "stop"],
+        { duration_ms: 1 },
+        { request_id: "json-escaping", path: awkward() })
+      match Bastion.Telemetry.Aggregator.request_waterfall("json-escaping") do
+      Some(waterfall) ->
+        match waterfall.events do
+        Cons(entry, _) ->
+          assert (String.contains(text(at(parsed(entry.metadata), "raw")), "json-escaping"))
+        Nil -> assert false
+        end
+      None -> assert false
+      end
+    end
+
+    test "OpenTelemetry payload" do
+      let metadata = Bastion.OpenTelemetry.build_meta_json([("path", awkward())], false)
+      assert (String.contains(text(at(parsed(metadata), "raw")), "path"))
+      let payload = parsed(Bastion.OpenTelemetry.build_otlp_payload(
+        awkward(), awkward(), 5, metadata, "trace", "span"))
+      let exported = first(at(payload, "resourceSpans"))
+      let service = first(at(at(exported, "resource"), "attributes"))
+      assert (text(at(at(service, "value"), "stringValue")) == awkward())
+      let otlp_span = first(at(first(at(exported, "scopeSpans")), "spans"))
+      assert (text(at(otlp_span, "name")) == awkward())
+      let attribute = first(at(otlp_span, "attributes"))
+      assert (text(at(at(attribute, "value"), "stringValue")) == metadata)
+    end
+  end
+
+end

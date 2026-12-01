@@ -112,9 +112,9 @@ mod Bastion.OpenTelemetry do
     Option.unwrap_or(Bastion.Telemetry.measurement(measurements, "duration_ms"), 0)
   end
 
-  -- Build a minimal JSON metadata object suitable for OTLP attributes.
-  pfn build_meta_json(metadata : List((String, String)), is_error : Bool) : String do
-    let base = "{\"raw\":\"" ++ json_escape(to_string(metadata)) ++ "\""
+  doc "A minimal JSON metadata object suitable for OTLP attributes."
+  fn build_meta_json(metadata : List((String, String)), is_error : Bool) : String do
+    let base = "{\"raw\":" ++ json_string(to_string(metadata))
     if is_error do
       base ++ ",\"error\":true}"
     else
@@ -122,8 +122,8 @@ mod Bastion.OpenTelemetry do
     end
   end
 
-  -- Build the OTLP protobuf-JSON payload for a single span.
-  pfn build_otlp_payload(
+  doc "The OTLP protobuf-JSON payload for a single span."
+  fn build_otlp_payload(
     service_name  : String,
     span_name     : String,
     duration_ms   : Int,
@@ -139,15 +139,15 @@ mod Bastion.OpenTelemetry do
     let status_code = extract_status_code(metadata_json)
     let attrs     = build_attributes(metadata_json)
     "{\"resourceSpans\":[{" ++
-      "\"resource\":{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":\"" ++
-        json_escape(service_name) ++
-      "\"}}]}," ++
+      "\"resource\":{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":" ++
+        json_string(service_name) ++
+      "}}]}," ++
       "\"scopeSpans\":[{" ++
         "\"scope\":{\"name\":\"bastion\"}," ++
         "\"spans\":[{" ++
           "\"traceId\":\"" ++ trace_id ++ "\"," ++
           "\"spanId\":\"" ++ span_id ++ "\"," ++
-          "\"name\":\"" ++ json_escape(span_name) ++ "\"," ++
+          "\"name\":" ++ json_string(span_name) ++ "," ++
           "\"kind\":2," ++
           "\"startTimeUnixNano\":\"" ++ start_ns ++ "\"," ++
           "\"endTimeUnixNano\":\"" ++ end_ns ++ "\"," ++
@@ -166,14 +166,14 @@ mod Bastion.OpenTelemetry do
   -- Build a JSON array of OTLP string attributes from metadata JSON.
   -- Emits a single "metadata" attribute carrying the raw JSON string.
   pfn build_attributes(metadata_json : String) : String do
-    "[{\"key\":\"metadata\",\"value\":{\"stringValue\":\"" ++
-      json_escape(metadata_json) ++
-    "\"}}]"
+    "[{\"key\":\"metadata\",\"value\":{\"stringValue\":" ++
+      json_string(metadata_json) ++
+    "}}]"
   end
 
-  pfn json_escape(s : String) : String do
-    let s1 = String.replace_all(s, "\\", "\\\\")
-    String.replace_all(s1, "\"", "\\\"")
+  -- `s` as a quoted JSON string, control characters escaped.
+  pfn json_string(s : String) : String do
+    Json.to_string(Json.encode_string(s))
   end
 
 
