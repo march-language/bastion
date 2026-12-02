@@ -216,7 +216,7 @@ mod Bastion.ChannelServer do
             Cons((topic, joined_cc), active_conns)
           Err(reason) ->
             send_reply(ws_sock, topic, "error",
-              "{\"reason\":\"" ++ json_escape(reason) ++ "\"}", ref)
+              reason_response(reason), ref)
             active_conns
           end
         end
@@ -331,17 +331,28 @@ mod Bastion.ChannelServer do
     response_json : String,
     ref : String
   ) do
-    let frame = "{\"topic\":\"" ++ json_escape(topic) ++
-                "\",\"event\":\"reply\",\"payload\":{\"status\":\"" ++ status ++
-                "\",\"response\":" ++ response_json ++
-                "},\"ref\":\"" ++ json_escape(ref) ++ "\"}"
+    let frame = make_reply_frame(topic, status, response_json, ref)
     WebSocket.send_frame(ws_sock, TextFrame(frame))
   end
 
-  pfn make_push_frame(topic : String, event : String, payload_json : String) : String do
-    "{\"topic\":\"" ++ json_escape(topic) ++
-    "\",\"event\":\"" ++ json_escape(event) ++
-    "\",\"payload\":" ++ payload_json ++
+  doc "The text frame that answers a client message. `response_json` is already JSON."
+  fn make_reply_frame(topic : String, status : String, response_json : String, ref : String) : String do
+    "{\"topic\":" ++ json_string(topic) ++
+    ",\"event\":\"reply\",\"payload\":{\"status\":" ++ json_string(status) ++
+    ",\"response\":" ++ response_json ++
+    "},\"ref\":" ++ json_string(ref) ++ "}"
+  end
+
+  doc "The response body of a refused join."
+  fn reason_response(reason : String) : String do
+    "{\"reason\":" ++ json_string(reason) ++ "}"
+  end
+
+  doc "The text frame that pushes an event to a client. `payload_json` is already JSON."
+  fn make_push_frame(topic : String, event : String, payload_json : String) : String do
+    "{\"topic\":" ++ json_string(topic) ++
+    ",\"event\":" ++ json_string(event) ++
+    ",\"payload\":" ++ payload_json ++
     ",\"ref\":null}"
   end
 
@@ -361,9 +372,9 @@ mod Bastion.ChannelServer do
     end
   end
 
-  pfn json_escape(s : String) : String do
-    let s1 = String.replace_all(s, "\\", "\\\\")
-    String.replace_all(s1, "\"", "\\\"")
+  -- `s` as a quoted JSON string, control characters escaped.
+  pfn json_string(s : String) : String do
+    Json.to_string(Json.encode_string(s))
   end
 
 end
