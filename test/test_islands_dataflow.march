@@ -38,6 +38,23 @@ pfn noop_update(pair : (String, String)) : String do
 end
 
 pfn noop_render(s : String) : String do s end
+
+-- Rendered HTML normally spans lines.
+pfn multiline_render(_s : String) : String do
+  "<div class=\"a\">\n\t<p>one \\ two</p>\r\n</div>"
+end
+
+-- The "payload" string of a server frame, or why the frame is not JSON.
+pfn frame_payload(frame : String) : String do
+  match Json.parse(frame) do
+  Err(_) -> "not JSON: " ++ frame
+  Ok(value) ->
+    match Json.get(value, "payload") do
+    Some(JsonValue.Str(payload)) -> payload
+    _                            -> "no string payload: " ++ frame
+    end
+  end
+end
 pfn span_render(s : String) : String do "<span>" ++ s ++ "</span>" end
 
 pfn noop_event_handler(triple : (String, String, String)) : String do
@@ -309,6 +326,23 @@ end
 -- ════════════════════════════════════════════════════════════════════════════
 -- 8. IslandSocket DataFlow-Aware Registry
 -- ════════════════════════════════════════════════════════════════════════════
+
+describe "IslandSocket render frames" do
+  test "multi-line HTML reaches the browser intact" do
+    let reg = IslandSocket.new_registry()
+              |> IslandSocket.register("Card", noop_update, multiline_render)
+    let (_, responses) = IslandSocket.process_msg_for_test(
+      "{\"island\":\"k-1\",\"type\":\"init\",\"module\":\"Card\",\"payload\":{}}",
+      IslandSocket.empty_store(), reg)
+    match responses do
+    Cons(frame, _) ->
+      -- The browser's JSON.parse rejects a raw control character in a string.
+      assert (!(String.contains(frame, "\n")))
+      assert (frame_payload(frame) == multiline_render("{}"))
+    Nil -> assert false
+    end
+  end
+end
 
 describe "IslandSocket dataflow-aware registration" do
   test "register_with_dataflow stores the dataflow mode" do

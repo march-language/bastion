@@ -22,3 +22,27 @@ forge deps
 forge check
 forge build
 forge test
+
+# The home page's counter runs on the island runtime. The app has no copy of it,
+# so the running app has to serve Bastion's.
+.march/build/debug/ci_app > "$work/server.log" 2>&1 &
+server=$!
+trap 'status=$?; kill "$server" 2>/dev/null || true; exit $status' EXIT
+waited=0
+until curl -fsS -o "$work/islands.js" http://127.0.0.1:4000/_bastion/islands.js 2>/dev/null; do
+  waited=$((waited + 1))
+  # macOS checks a new binary on first launch, which can take a while.
+  if [ "$waited" -ge 90 ] || ! kill -0 "$server" 2>/dev/null; then
+    echo "the app did not serve /_bastion/islands.js (waited ${waited}s)" >&2
+    cat "$work/server.log" >&2
+    exit 1
+  fi
+  sleep 1
+done
+echo "served /_bastion/islands.js after ${waited}s"
+for marker in 'Idiomorph' 'data-march-island' '__bastionWasm = new WasmBridge'; do
+  grep -qF "$marker" "$work/islands.js" || {
+    echo "/_bastion/islands.js is missing part of the island runtime ($marker)" >&2
+    exit 1
+  }
+done
