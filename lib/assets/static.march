@@ -88,7 +88,10 @@ mod Static do
       -- Reject any path containing a ".." segment, backslash, or NUL before
       -- reading the file.  Without this check an attacker could request
       -- /static/../../etc/passwd and escape the configured root directory.
-      match is_unsafe_path(rel_path) do
+      -- "/" and paths ending in "/" name a directory, not a file. Pass them on:
+      -- reading the root directory can succeed with empty content, which would
+      -- answer the home page with an empty 200.
+      match is_unsafe_path(rel_path) || rel_path == "" || String.ends_with(rel_path, "/") do
       true  -> conn
       false ->
         let file_path = root ++ "/" ++ rel_path
