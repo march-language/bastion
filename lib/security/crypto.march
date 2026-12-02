@@ -1,4 +1,8 @@
--- lib/crypto.march — Cryptographic primitives for Bastion.
+-- lib/security/crypto.march — Bastion.Crypto: cryptographic primitives for Bastion.
+--
+-- Named Bastion.Crypto (not Crypto) so it never shadows the stdlib Crypto
+-- module: a package module with a stdlib name replaces it program-wide, and
+-- stdlib modules (ml_kem, node_cert, cluster_auth, ...) call the stdlib one.
 --
 -- Calls stdlib builtins (stdlib_sha256, etc.) directly rather than aliasing
 -- the stdlib Crypto module; random bytes come from UUID.v4 (see random_bytes).  This avoids the fragile
@@ -37,7 +41,7 @@
 --   Utilities
 --     bytes_to_string(b)           → String  (bytes → String)
 
-mod Crypto do
+mod Bastion.Crypto do
 
   needs IO.Random
 
@@ -133,7 +137,7 @@ mod Crypto do
   doc """
   Generate `n` cryptographically secure random bytes from the OS CSPRNG.
 
-      Crypto.random_bytes(16)  -- Bytes with 16 random bytes
+      Bastion.Crypto.random_bytes(16)  -- Bytes with 16 random bytes
   """
   fn random_bytes(n : Int) : Bytes do
     match hex_str_to_bytes(random_hex_digits(n * 2)) do
@@ -166,7 +170,7 @@ mod Crypto do
   doc """
   Generate `n` random bytes and return them as a lowercase hex string (2n chars).
 
-      Crypto.random_hex(16)  -- 32-char lowercase hex string
+      Bastion.Crypto.random_hex(16)  -- 32-char lowercase hex string
   """
   fn random_hex(n : Int) : String do
     random_hex_digits(n * 2)
@@ -176,7 +180,7 @@ mod Crypto do
   Generate a URL-safe, base64-encoded random token of `n` bytes entropy.
   No padding characters; uses `-`/`_` instead of `+`/`/`.
 
-      Crypto.generate_token(32)  -- e.g. "dGhpcyBpcyBhIHRlc3Q"
+      Bastion.Crypto.generate_token(32)  -- e.g. "dGhpcyBpcyBhIHRlc3Q"
   """
   fn generate_token(n : Int) : String do
     to_url_safe_b64(stdlib_base64_encode(bytes_to_string(random_bytes(n))))
@@ -187,7 +191,7 @@ mod Crypto do
   doc """
   Compute the SHA-256 hash of `data`, returning a lowercase hex string.
 
-      Crypto.sha256("hello")
+      Bastion.Crypto.sha256("hello")
       -- "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
   """
   fn sha256(data : String) : String do
@@ -199,7 +203,7 @@ mod Crypto do
   doc """
   Compute HMAC-SHA256 of `data` under `key`, returning a lowercase hex string.
 
-      Crypto.hmac_sha256("secret", "message")
+      Bastion.Crypto.hmac_sha256("secret", "message")
   """
   fn hmac_sha256(key : String, data : String) : String do
     -- Use stdlib_hmac_sha256 to avoid shadowing the same-named builtin.
@@ -223,7 +227,7 @@ mod Crypto do
   module because Crypto's hex-string `hmac_sha256` shadows the Bytes-domain
   builtin HKDF needs).  `len` must be at most 8160 (255 blocks x 32 bytes).
 
-      let okm = Crypto.hkdf_sha256(secret, "my-salt", "encryption", 32)
+      let okm = Bastion.Crypto.hkdf_sha256(secret, "my-salt", "encryption", 32)
   """
   fn hkdf_sha256(ikm : String, salt : String, info : String, len : Int) : Bytes do
     Hkdf.hkdf_sha256(ikm, salt, info, len)
@@ -238,7 +242,7 @@ mod Crypto do
   different contexts are cryptographically independent — recovering one
   derived key reveals nothing about the secret or any sibling key.
 
-      let k = Crypto.derive_key(secret_key_base, "session_signing")
+      let k = Bastion.Crypto.derive_key(secret_key_base, "session_signing")
   """
   fn derive_key(secret : String, context : String) : String do
     bytes_to_hex(hkdf_sha256(secret, hkdf_salt, context, 32))
@@ -250,7 +254,7 @@ mod Crypto do
   Hash a plaintext password using PBKDF2-SHA256 with a random 16-byte salt
   and 600 000 iterations (OWASP 2023 recommendation).
 
-      let h = Crypto.hash_password("my-secret-pass")
+      let h = Bastion.Crypto.hash_password("my-secret-pass")
       -- "pbkdf2:sha256:600000:<salt_hex>:<hash_hex>"
   """
   fn hash_password(plain : String) : String do
@@ -267,7 +271,7 @@ mod Crypto do
   doc """
   Verify `plain` against a stored hash produced by `hash_password/1`.
 
-      Crypto.verify_password("correct-horse-battery-staple", stored_hash)
+      Bastion.Crypto.verify_password("correct-horse-battery-staple", stored_hash)
   """
   fn verify_password(plain : String, stored : String) : Bool do
     let parts = string_split(stored, ":")
@@ -298,7 +302,7 @@ mod Crypto do
   Compare two strings for equality in constant time (proportional to the
   longer string length).  Prevents timing attacks on secret comparisons.
 
-      Crypto.secure_compare(request_token, stored_token)
+      Bastion.Crypto.secure_compare(request_token, stored_token)
   """
   fn secure_compare(a : String, b : String) : Bool do
     let la = string_byte_length(a)

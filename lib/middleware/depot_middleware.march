@@ -37,6 +37,10 @@ mod Depot.Middleware do
 
   -- Assign keys used internally (string marker in assigns)
   let checked_assign = "_db_checked_out"
+  -- The per-request key this request's pool and connection are stored
+  -- under in the Vault tables.  (Not the socket fd: HttpServer.fd is
+  -- internal to the standard library.)
+  let key_assign     = "_db_request_key"
   -- Vault table names for non-string values
   let pool_table_name   = "_bastion_db_pool"
   let conn_table_name   = "_bastion_db_conn"
@@ -71,19 +75,22 @@ mod Depot.Middleware do
       |> MyApp.Router.route()
   """
   fn with_pool(conn, pool) do
-    let fd = HttpServer.fd(conn)
+    let key = Bastion.Crypto.random_hex(16)
     let pool_table = pool_vault()
-    let _ = Vault.set(pool_table, fd, pool)
+    let _ = Vault.set(pool_table, key, pool)
+    -- The hook is registered even when checkout fails, so the pool entry
+    -- stored under this request's key is always dropped after the response.
+    let conn = conn
+      |> HttpServer.assign(key_assign, key)
+      |> Conn.register_after_send("pool_checkin")
     match Pool.checkout(pool) do
     Err(_) ->
       -- Checkout failed — no db_conn stored; handlers detect via get_conn returning None
       conn
     Ok(db_conn) ->
       let conn_table = conn_vault()
-      let _ = Vault.set(conn_table, fd, db_conn)
-      conn
-      |> HttpServer.assign(checked_assign, "1")
-      |> Conn.register_after_send("pool_checkin")
+      let _ = Vault.set(conn_table, key, db_conn)
+      HttpServer.assign(conn, checked_assign, "1")
     end
   end
 
@@ -101,9 +108,10 @@ mod Depot.Middleware do
       end
   """
   fn get_conn(conn) do
-    let fd = HttpServer.fd(conn)
-    let conn_table = conn_vault()
-    Vault.get(conn_table, fd)
+    match HttpServer.get_assign(conn, key_assign) do
+    None      -> None
+    Some(key) -> Vault.get(conn_vault(), key)
+    end
   end
 
   doc """
@@ -112,9 +120,10 @@ mod Depot.Middleware do
   Returns `Some(pool)` if `with_pool/2` was called, `None` otherwise.
   """
   fn get_pool(conn) do
-    let fd = HttpServer.fd(conn)
-    let pool_table = pool_vault()
-    Vault.get(pool_table, fd)
+    match HttpServer.get_assign(conn, key_assign) do
+    None      -> None
+    Some(key) -> Vault.get(pool_vault(), key)
+    end
   end
 
   -- ── After-send hook ────────────────────────────────────────────────────────
@@ -130,21 +139,19 @@ mod Depot.Middleware do
   after every response when `with_pool/2` was used.
   """
   fn checkin_from_conn(conn) do
-    -- Only checkin if we actually checked something out
-    match HttpServer.get_assign(conn, checked_assign) do
-    None    -> conn   -- nothing checked out
-    Some(_) ->
-      let fd = HttpServer.fd(conn)
+    match HttpServer.get_assign(conn, key_assign) do
+    None      -> conn   -- with_pool/2 was not called
+    Some(key) ->
       let pool_table = pool_vault()
       let conn_table = conn_vault()
-      match (Vault.get(pool_table, fd), Vault.get(conn_table, fd)) do
-      (Some(pool), Some(db_conn)) ->
-        let _ = Pool.checkin(pool, db_conn)
-        let _ = Vault.drop(conn_table, fd)
-        let _ = Vault.drop(pool_table, fd)
-        conn
-      _ -> conn
+      -- Only checkin if we actually checked something out
+      let _ = match (Vault.get(pool_table, key), Vault.get(conn_table, key)) do
+        (Some(pool), Some(db_conn)) -> Pool.checkin(pool, db_conn)
+        _ -> None
       end
+      let _ = Vault.drop(conn_table, key)
+      let _ = Vault.drop(pool_table, key)
+      conn
     end
   end
 

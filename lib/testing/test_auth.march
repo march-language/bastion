@@ -5,11 +5,11 @@
 --
 -- Usage in a test:
 --
---   let conn = Test.build_conn(:get, "/dashboard")
+--   let conn = Bastion.Test.build_conn(:get, "/dashboard")
 --   let conn2 = Bastion.Test.Auth.log_in_user(conn, user)
 --   -- conn2 has the session set as if the user logged in via the login form
 --   let conn3 = MyApp.Router.route(conn2)
---   Test.assert_eq_int(Conn.status(conn3), 200, "dashboard requires auth")
+--   Bastion.Test.assert_eq_int(Conn.status(conn3), 200, "dashboard requires auth")
 --
 -- This mirrors Phoenix's conn |> log_in_user(user) pattern.
 --

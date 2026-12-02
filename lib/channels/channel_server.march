@@ -114,7 +114,7 @@ mod Bastion.ChannelServer do
     fn conn -> do
       if HttpServer.path(conn) == path do
         WebSocket.upgrade(conn, fn ws_sock ->
-          let conn_id = Crypto.generate_token(16)
+          let conn_id = Bastion.Crypto.generate_token(16)
           channel_loop(ws_sock, [], routes, conn_id)
         )
       else

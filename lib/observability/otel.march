@@ -74,8 +74,8 @@ mod Bastion.OpenTelemetry do
     duration_ms  : Int,
     metadata_json : String
   ) do
-    let trace_id  = Crypto.generate_token(16)
-    let span_id   = Crypto.generate_token(8)
+    let trace_id  = Bastion.Crypto.generate_token(16)
+    let span_id   = Bastion.Crypto.generate_token(8)
     let span_name = String.join(event_name, ".")
     let payload   = build_otlp_payload(
       config.service_name, span_name, duration_ms,

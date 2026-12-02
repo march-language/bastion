@@ -83,7 +83,7 @@ exception details (paths, SQL, secrets in messages) never reach clients.
 """
 fn render_error_page(conn, err_msg : String) do
   if Bastion.Dev.dev_env() do
-    let session_id = Crypto.generate_token(16)
+    let session_id = Bastion.Crypto.generate_token(16)
     let html       = error_page_html(err_msg, session_id)
     HttpServer.send_resp(conn, 500, html)
   else
@@ -108,7 +108,7 @@ pfn error_page_html(err_msg : String, session_id : String) : String do
   "  <div class=\"overlay\">\n" ++
   "    <header>\n" ++
   "      <span class=\"badge\">RuntimeError</span>\n" ++
-  "      <h1 class=\"message\">" ++ Html.escape(err_msg) ++ "</h1>\n" ++
+  "      <h1 class=\"message\">" ++ Bastion.Html.escape(err_msg) ++ "</h1>\n" ++
   "    </header>\n" ++
   "    <section class=\"request-info\">\n" ++
   "      <h2>Request</h2>\n" ++

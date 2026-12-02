@@ -4,7 +4,7 @@
 -- The cookie value is: "<hmac_hex>.<base64_payload>" where:
 --   - base64_payload = base64(serialize(data))
 --   - hmac_hex       = HMAC-SHA256(signing_key, base64_payload)
---   - signing_key    = Crypto.derive_key(secret_key_base, "session_signing")
+--   - signing_key    = Bastion.Crypto.derive_key(secret_key_base, "session_signing")
 --
 -- The payload is signed but not encrypted.  This is safe as long as the
 -- session contains only non-secret identifiers (user IDs, CSRF tokens,
@@ -47,7 +47,7 @@ mod Bastion.Session do
   import Conn
   needs IO.NetListen
   import HttpServer
-  import Crypto
+  import Bastion.Crypto
 
   -- Assigns key where the secret_key_base is stored for the commit hook.
   let secret_assign = "_session_secret"
@@ -262,16 +262,16 @@ mod Bastion.Session do
   --
   --   base64_payload = base64(session_data_string)
   --   hmac_hex       = HMAC-SHA256(signing_key, base64_payload)
-  --   signing_key    = Crypto.derive_key(secret_key_base, "session_signing")
+  --   signing_key    = Bastion.Crypto.derive_key(secret_key_base, "session_signing")
   --
   -- Using a derived key means the signing key is distinct from the raw
   -- secret_key_base and from other derived keys (e.g. "csrf_signing"),
   -- preventing cross-context forgeries.
 
   pfn sign_and_encode(data : String, secret : String) : String do
-    let signing_key = Crypto.derive_key(secret, "session_signing")
-    let payload     = Crypto.base64_encode(data)
-    let mac         = Crypto.hmac_sha256(signing_key, payload)
+    let signing_key = Bastion.Crypto.derive_key(secret, "session_signing")
+    let payload     = Bastion.Crypto.base64_encode(data)
+    let mac         = Bastion.Crypto.hmac_sha256(signing_key, payload)
     mac ++ "." ++ payload
   end
 
@@ -293,11 +293,11 @@ mod Bastion.Session do
            String.is_empty(payload) do
           ""   -- malformed — MAC is not 64 hex chars or payload is empty
         else
-          let signing_key = Crypto.derive_key(secret, "session_signing")
-          let expected    = Crypto.hmac_sha256(signing_key, payload)
-          if Crypto.secure_compare(mac, expected) do
-            match Crypto.base64_decode(payload) do
-            Ok(b)  -> Crypto.bytes_to_string(b)
+          let signing_key = Bastion.Crypto.derive_key(secret, "session_signing")
+          let expected    = Bastion.Crypto.hmac_sha256(signing_key, payload)
+          if Bastion.Crypto.secure_compare(mac, expected) do
+            match Bastion.Crypto.base64_decode(payload) do
+            Ok(b)  -> Bastion.Crypto.bytes_to_string(b)
             Err(_) -> ""
             end
           else ""  -- HMAC mismatch — tampered or wrong secret

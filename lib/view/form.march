@@ -40,8 +40,8 @@ mod Form do
   """
   fn form_tag(conn : Conn, action : String, method : String, class : String, content : String) : String do
     let csrf_input = CSRF.tag_string(conn)
-    let class_attr = if String.is_empty(class) do "" else " class=\"" ++ Html.escape(class) ++ "\"" end
-    "<form action=\"" ++ Html.escape(action) ++ "\" method=\"" ++ Html.escape(method) ++ "\"" ++ class_attr ++ ">" ++
+    let class_attr = if String.is_empty(class) do "" else " class=\"" ++ Bastion.Html.escape(class) ++ "\"" end
+    "<form action=\"" ++ Bastion.Html.escape(action) ++ "\" method=\"" ++ Bastion.Html.escape(method) ++ "\"" ++ class_attr ++ ">" ++
     csrf_input ++
     content ++
     "</form>"
@@ -53,9 +53,9 @@ mod Form do
       Form.input_tag("email", "email", "me@example.com", [("class", "input")])
   """
   fn input_tag(name : String, type_ : String, value : String, attrs : List((String, String))) : String do
-    let escaped_name  = Html.escape(name)
-    let escaped_value = Html.escape(value)
-    let escaped_type  = Html.escape(type_)
+    let escaped_name  = Bastion.Html.escape(name)
+    let escaped_value = Bastion.Html.escape(value)
+    let escaped_type  = Bastion.Html.escape(type_)
     let extra = render_attrs(attrs)
     "<input type=\"" ++ escaped_type ++ "\" name=\"" ++ escaped_name ++
     "\" id=\"" ++ escaped_name ++ "\" value=\"" ++ escaped_value ++ "\"" ++
@@ -68,8 +68,8 @@ mod Form do
       Form.textarea_tag("body", "Hello world", [])
   """
   fn textarea_tag(name : String, value : String, attrs : List((String, String))) : String do
-    let escaped_name  = Html.escape(name)
-    let escaped_value = Html.escape(value)
+    let escaped_name  = Bastion.Html.escape(name)
+    let escaped_value = Bastion.Html.escape(value)
     let extra = render_attrs(attrs)
     "<textarea name=\"" ++ escaped_name ++ "\" id=\"" ++ escaped_name ++ "\"" ++
     extra ++ ">" ++ escaped_value ++ "</textarea>"
@@ -84,13 +84,13 @@ mod Form do
       Form.select_tag("role", [("Admin", "admin"), ("Member", "member")], "admin", [])
   """
   fn select_tag(name : String, options : List((String, String)), selected : String, attrs : List((String, String))) : String do
-    let escaped_name = Html.escape(name)
+    let escaped_name = Bastion.Html.escape(name)
     let extra = render_attrs(attrs)
     let option_html = String.join(List.map(options, fn pair ->
       match pair do
       (label, value) ->
         let sel = if value == selected do " selected" else "" end
-        "<option value=\"" ++ Html.escape(value) ++ "\"" ++ sel ++ ">" ++ Html.escape(label) ++ "</option>"
+        "<option value=\"" ++ Bastion.Html.escape(value) ++ "\"" ++ sel ++ ">" ++ Bastion.Html.escape(label) ++ "</option>"
       end
     ), "")
     "<select name=\"" ++ escaped_name ++ "\" id=\"" ++ escaped_name ++ "\"" ++
@@ -105,7 +105,7 @@ mod Form do
   fn error_tag(error : Option(String)) : String do
     match error do
     None    -> ""
-    Some(e) -> "<span class=\"form-error\">" ++ Html.escape(e) ++ "</span>"
+    Some(e) -> "<span class=\"form-error\">" ++ Bastion.Html.escape(e) ++ "</span>"
     end
   end
 
@@ -121,18 +121,18 @@ mod Form do
   """
   fn field_tag(name : String, label_text : String, input_html : String, error : Option(String)) : String do
     let label_html = if String.is_empty(label_text) do ""
-                     else "<label for=\"" ++ Html.escape(name) ++ "\">" ++ Html.escape(label_text) ++ "</label>"
+                     else "<label for=\"" ++ Bastion.Html.escape(name) ++ "\">" ++ Bastion.Html.escape(label_text) ++ "</label>"
                      end
     let aria_attrs  = match error do
       None    -> ""
-      Some(_) -> " aria-describedby=\"" ++ Html.escape(name) ++ "-error\" aria-invalid=\"true\""
+      Some(_) -> " aria-describedby=\"" ++ Bastion.Html.escape(name) ++ "-error\" aria-invalid=\"true\""
     end
     let input_with_aria = inject_aria(input_html, aria_attrs, name)
     let error_span = match error do
       None    -> ""
       Some(e) ->
-        "<span class=\"form-error\" id=\"" ++ Html.escape(name) ++ "-error\">" ++
-        Html.escape(e) ++ "</span>"
+        "<span class=\"form-error\" id=\"" ++ Bastion.Html.escape(name) ++ "-error\">" ++
+        Bastion.Html.escape(e) ++ "</span>"
     end
     "<div class=\"form-field\">" ++
     label_html ++
@@ -187,12 +187,12 @@ mod Form do
               enctype : String \\ "") : IOList do
       let csrf_token = CSRF.tag_string(conn)
       let method_str = if String.is_empty(method) do "post" else String.to_lowercase(method) end
-      let class_attr  = if String.is_empty(class)   do "" else " class=\""   ++ Html.escape(class)   ++ "\"" end
-      let id_attr     = if String.is_empty(id)      do "" else " id=\""      ++ Html.escape(id)      ++ "\"" end
-      let enctype_attr = if String.is_empty(enctype) do "" else " enctype=\"" ++ Html.escape(enctype) ++ "\"" end
+      let class_attr  = if String.is_empty(class)   do "" else " class=\""   ++ Bastion.Html.escape(class)   ++ "\"" end
+      let id_attr     = if String.is_empty(id)      do "" else " id=\""      ++ Bastion.Html.escape(id)      ++ "\"" end
+      let enctype_attr = if String.is_empty(enctype) do "" else " enctype=\"" ++ Bastion.Html.escape(enctype) ++ "\"" end
       let inner = IOList.to_string(render_inner())
       IOList.from_string(
-        "<form action=\""  ++ Html.escape(action) ++
+        "<form action=\""  ++ Bastion.Html.escape(action) ++
         "\" method=\""     ++ method_str           ++ "\"" ++
         class_attr ++ id_attr ++ enctype_attr       ++ ">" ++
         csrf_token ++
@@ -311,15 +311,15 @@ mod Form do
         None    -> None
         end
       let label_text = if required do label ++ " *" else label end
-      let escaped_name = Html.escape(name)
+      let escaped_name = Bastion.Html.escape(name)
       let label_html = if String.is_empty(label_text) do ""
-                       else "<label for=\"" ++ escaped_name ++ "\">" ++ Html.escape(label_text) ++ "</label>"
+                       else "<label for=\"" ++ escaped_name ++ "\">" ++ Bastion.Html.escape(label_text) ++ "</label>"
                        end
       let error_html = match error do
         None    -> ""
         Some(e) ->
           "<span class=\"form-error\" id=\"" ++ escaped_name ++ "-error\">" ++
-          Html.escape(e) ++ "</span>"
+          Bastion.Html.escape(e) ++ "</span>"
         end
       IOList.from_string("<div class=\"form-field\">" ++ label_html ++ error_html ++ "</div>")
     end
@@ -345,7 +345,7 @@ mod Form do
   pfn render_attrs(attrs : List((String, String))) : String do
     String.join(List.map(attrs, fn pair ->
       match pair do
-      (k, v) -> " " ++ Html.escape(k) ++ "=\"" ++ Html.escape(v) ++ "\""
+      (k, v) -> " " ++ Bastion.Html.escape(k) ++ "=\"" ++ Bastion.Html.escape(v) ++ "\""
       end
     ), "")
   end
