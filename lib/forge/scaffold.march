@@ -42,7 +42,7 @@ end
 
 -- The bastion release new apps depend on: this one. Keep it in step with
 -- forge.toml's version (CI checks).
-pfn bastion_version() do "0.6.0" end
+pfn bastion_version() do "0.6.1" end
 
 pfn forge_toml(name) do
   "[package]\nname = \"" ++ name ++ "\"\nversion = \"0.1.0\"\ntype = \"app\"\ndescription = \"\"\nauthor = \"\"\n\n[deps]\nbastion = \"" ++ bastion_version() ++ "\"\n"
