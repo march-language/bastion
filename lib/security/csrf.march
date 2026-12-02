@@ -23,7 +23,7 @@ mod CSRF do
 
   needs IO.Random
 
-  import Crypto
+  import Bastion.Crypto
   alias Bastion.Session as Session
 
   -- -----------------------------------------------------------------------
@@ -38,7 +38,7 @@ mod CSRF do
   Uses 32 bytes from the OS CSPRNG, URL-safe base64-encoded (no padding).
   """
   fn generate_token() : String do
-    Crypto.generate_token(32)
+    Bastion.Crypto.generate_token(32)
   end
 
   -- -----------------------------------------------------------------------
@@ -93,7 +93,7 @@ mod CSRF do
   doc """
   Return an IOList containing a hidden CSRF input tag for manual form building.
 
-      Html.tag("form", [("method", "post")], CSRF.tag(conn))
+      Bastion.Html.tag("form", [("method", "post")], CSRF.tag(conn))
 
   Produces:
       <input type="hidden" name="_csrf_token" value="...">
@@ -108,7 +108,7 @@ mod CSRF do
     let t = token(conn)
     IOList.from_string(
       "<input type=\"hidden\" name=\"_csrf_token\" value=\"" ++
-      Html.escape(t) ++
+      Bastion.Html.escape(t) ++
       "\">"
     )
   end
@@ -185,7 +185,7 @@ mod CSRF do
       let session_token = Session.get(conn, "_csrf_token")
       let body_token = parse_form_field(HttpServer.req_body(conn), "_csrf_token")
       match (session_token, body_token) do
-      (Some(st), Some(bt)) -> Crypto.secure_compare(st, bt)
+      (Some(st), Some(bt)) -> Bastion.Crypto.secure_compare(st, bt)
       _ -> false
       end
     end

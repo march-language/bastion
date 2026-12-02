@@ -382,7 +382,7 @@ mod IslandSocket do
         true  -> do
           -- Generate a unique ID for this WebSocket connection so we can clean
           -- up all PubSub subscriptions when the connection closes.
-          let conn_id = Crypto.generate_token(8)
+          let conn_id = Bastion.Crypto.generate_token(8)
           WebSocket.upgrade(conn, fn ws_sock -> ws_loop(ws_sock, empty_state(), registry, conn_id))
         end
         false -> HttpServer.send_resp(conn, 403, "origin not allowed")

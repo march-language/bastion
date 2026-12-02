@@ -4,7 +4,7 @@
 -- pseudorandom key stays raw bytes end-to-end: round-tripping key material
 -- through a String would UTF-8-encode bytes >= 0x80 and silently change it.
 --
--- Used by Crypto.derive_key; call Crypto.hkdf_sha256 / Crypto.derive_key
+-- Used by Bastion.Crypto.derive_key; call Bastion.Crypto.hkdf_sha256 / Bastion.Crypto.derive_key
 -- from application code rather than this module directly.
 
 mod Hkdf do

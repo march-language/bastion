@@ -3,7 +3,7 @@
 -- Tests are plain March functions; a test passes if it returns
 -- without calling panic/fail. Use these helpers to make assertions.
 
-mod Test do
+mod Bastion.Test do
 
   doc "Fail immediately with a descriptive message."
   fn fail(msg : String) : Unit do

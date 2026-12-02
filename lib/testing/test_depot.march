@@ -17,7 +17,7 @@
 --   -- Or use the convenience wrapper:
 --   Bastion.Test.Depot.sandboxed(["users"], fn () ->
 --     Depot.Repo.insert(MyApp.Accounts.User.schema(), gate)
---     Test.assert_ok(result, "insert should succeed")
+--     Bastion.Test.assert_ok(result, "insert should succeed")
 --   )
 
 mod Bastion.Test.Depot do
@@ -73,7 +73,7 @@ mod Bastion.Test.Depot do
 
       Bastion.Test.Depot.sandboxed(["users", "user_tokens"], fn () ->
         let result = MyApp.Accounts.register_user(attrs)
-        Test.assert_ok(result, "registration should succeed")
+        Bastion.Test.assert_ok(result, "registration should succeed")
       )
   """
   fn sandboxed(tables, func) do

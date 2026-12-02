@@ -83,7 +83,7 @@ mod Cache do
       |> HttpServer.html(200, html)
   """
   fn etag_from(conn, content) do
-    let tag   = "\"" ++ Crypto.sha256(content) ++ "\""
+    let tag   = "\"" ++ Bastion.Crypto.sha256(content) ++ "\""
     let conn2 = HttpServer.put_resp_header(conn, "etag", tag)
     match HttpServer.get_req_header(conn2, "if-none-match") do
     None         -> conn2

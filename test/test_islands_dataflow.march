@@ -18,13 +18,13 @@ needs IO.Mut
 
 import Islands
 import IslandView
-import Test
+import Bastion.Test
 
 -- ── Helpers ───────────────────────────────────────────────────────────────
 
 pfn assert_contains(haystack : String, needle : String, msg : String) : Unit do
   if !(String.contains(haystack, needle)) do
-    Test.fail(msg ++ " — expected to contain: \"" ++ needle ++ "\" in: \"" ++ haystack ++ "\"")
+    Bastion.Test.fail(msg ++ " — expected to contain: \"" ++ needle ++ "\" in: \"" ++ haystack ++ "\"")
   else
     ()
   end
@@ -205,14 +205,14 @@ describe "Islands.validate_server_html" do
     let result = Islands.validate_server_html("<div><span>Score: 42</span></div>")
     match result do
     Ok(_) -> ()
-    Err(msg) -> Test.fail("Expected Ok but got Err: " ++ msg)
+    Err(msg) -> Bastion.Test.fail("Expected Ok but got Err: " ++ msg)
     end
   end
 
   test "data-on-click is rejected in Server mode" do
     let result = Islands.validate_server_html("<button data-on-click=\"Inc\">+</button>")
     match result do
-    Ok(_) -> Test.fail("Expected Err for data-on-click in Server mode")
+    Ok(_) -> Bastion.Test.fail("Expected Err for data-on-click in Server mode")
     Err(_) -> ()
     end
   end
@@ -220,7 +220,7 @@ describe "Islands.validate_server_html" do
   test "data-on-input is rejected in Server mode" do
     let result = Islands.validate_server_html("<input data-on-input=\"Search\" />")
     match result do
-    Ok(_) -> Test.fail("Expected Err for data-on-input in Server mode")
+    Ok(_) -> Bastion.Test.fail("Expected Err for data-on-input in Server mode")
     Err(_) -> ()
     end
   end
@@ -228,7 +228,7 @@ describe "Islands.validate_server_html" do
   test "data-on-change is rejected in Server mode" do
     let result = Islands.validate_server_html("<select data-on-change=\"Filter\"></select>")
     match result do
-    Ok(_) -> Test.fail("Expected Err for data-on-change in Server mode")
+    Ok(_) -> Bastion.Test.fail("Expected Err for data-on-change in Server mode")
     Err(_) -> ()
     end
   end
@@ -236,7 +236,7 @@ describe "Islands.validate_server_html" do
   test "data-on-submit is rejected in Server mode" do
     let result = Islands.validate_server_html("<form data-on-submit=\"Save\"></form>")
     match result do
-    Ok(_) -> Test.fail("Expected Err for data-on-submit in Server mode")
+    Ok(_) -> Bastion.Test.fail("Expected Err for data-on-submit in Server mode")
     Err(_) -> ()
     end
   end
@@ -244,7 +244,7 @@ describe "Islands.validate_server_html" do
   test "data-msg attribute is also rejected (legacy)" do
     let result = Islands.validate_server_html("<button data-msg=\"Click\">go</button>")
     match result do
-    Ok(_) -> Test.fail("Expected Err for data-msg in Server mode")
+    Ok(_) -> Bastion.Test.fail("Expected Err for data-msg in Server mode")
     Err(_) -> ()
     end
   end
@@ -252,7 +252,7 @@ describe "Islands.validate_server_html" do
   test "error message names the offending attribute" do
     let result = Islands.validate_server_html("<button data-on-click=\"Inc\">+</button>")
     match result do
-    Ok(_) -> Test.fail("Expected Err")
+    Ok(_) -> Bastion.Test.fail("Expected Err")
     Err(msg) -> assert_contains(msg, "data-on-click", "error mentions attribute")
     end
   end
@@ -353,7 +353,7 @@ describe "IslandSocket dataflow-aware registration" do
       let df = IslandSocket.handler_dataflow(h)
       assert (df == "server")
     end
-    None -> Test.fail("Handler not found after register_with_dataflow")
+    None -> Bastion.Test.fail("Handler not found after register_with_dataflow")
     end
   end
 
@@ -365,7 +365,7 @@ describe "IslandSocket dataflow-aware registration" do
       let df = IslandSocket.handler_dataflow(h)
       assert (df == "client")
     end
-    None -> Test.fail("Handler not found")
+    None -> Bastion.Test.fail("Handler not found")
     end
   end
 
@@ -391,7 +391,7 @@ describe "Server island HTML validation integration" do
     let render_fn = fn s -> "<div data-on-click=\"Bad\">" ++ s ++ "</div>"
     let result = Islands.validate_server_island(render_fn, "{\"x\":1}")
     match result do
-    Ok(_) -> Test.fail("Expected validation to reject data-on-click in Server island render")
+    Ok(_) -> Bastion.Test.fail("Expected validation to reject data-on-click in Server island render")
     Err(msg) -> assert_contains(msg, "data-on-click", "error names attribute")
     end
   end
@@ -401,7 +401,7 @@ describe "Server island HTML validation integration" do
     let result = Islands.validate_server_island(render_fn, "{\"x\":1}")
     match result do
     Ok(_) -> ()
-    Err(msg) -> Test.fail("Expected Ok but got: " ++ msg)
+    Err(msg) -> Bastion.Test.fail("Expected Ok but got: " ++ msg)
     end
   end
 end

@@ -42,7 +42,7 @@ mod ErrorView do
     "  <div class=\"error\">\n" ++
     "    <h1>" ++ int_to_string(status) ++ "</h1>\n" ++
     "    <h2>" ++ status_text(status) ++ "</h2>\n" ++
-    "    <p>" ++ Html.escape(message) ++ "</p>\n" ++
+    "    <p>" ++ Bastion.Html.escape(message) ++ "</p>\n" ++
     "    <p><a href=\"/\">Back to home</a></p>\n" ++
     "  </div>\n" ++
     "</body>\n" ++

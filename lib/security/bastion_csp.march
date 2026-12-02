@@ -136,7 +136,7 @@ the Conn under the key "csp_nonce".  Returns the updated Conn.
 fn assign_nonce(conn) do
   -- generate_token(16) produces 16 random bytes rendered as a URL-safe
   -- base64 string (~22 chars) — safe to use directly as a nonce value.
-  let nonce_val = Crypto.generate_token(16)
+  let nonce_val = Bastion.Crypto.generate_token(16)
   HttpServer.assign(conn, "csp_nonce", nonce_val)
 end
 

@@ -136,8 +136,8 @@ mod Flash do
   """
   fn render_one(key : String, message : String) : String do
     let role = flash_role(key)
-    "<div class=\"flash flash-" ++ Html.escape(key) ++ "\" role=\"" ++ role ++ "\">" ++
-    Html.escape(message) ++
+    "<div class=\"flash flash-" ++ Bastion.Html.escape(key) ++ "\" role=\"" ++ role ++ "\">" ++
+    Bastion.Html.escape(message) ++
     "</div>"
   end
 

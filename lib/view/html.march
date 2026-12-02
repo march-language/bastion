@@ -14,7 +14,7 @@
 -- the expression to have type IOList or Html.Safe — the compiler rejects
 -- plain String to make unsafety visible at the call site.
 
-mod Html do
+mod Bastion.Html do
 
   -- A string that has already been HTML-escaped or is trusted markup.
   -- Wrapping in Safe skips auto-escaping during template interpolation.
@@ -26,7 +26,7 @@ mod Html do
   Escapes &, <, >, ", and ' so the string is safe to embed in HTML
   element content or attribute values.
 
-      Html.escape("<script>alert('xss')</script>")
+      Bastion.Html.escape("<script>alert('xss')</script>")
       -- "&lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;"
   """
   fn escape(s : String) : String do
@@ -45,7 +45,7 @@ mod Html do
   template.  Use only for content you trust — e.g., output from a
   Markdown renderer you control.
 
-      Html.safe("<em>already escaped</em>")
+      Bastion.Html.safe("<em>already escaped</em>")
   """
   fn safe(s : String) : Safe do
     Safe(s)
@@ -54,7 +54,7 @@ mod Html do
   doc """
   Extract the inner string from a Safe value.
 
-      Html.to_string(Html.safe("<b>hi</b>"))  -- "<b>hi</b>"
+      Bastion.Html.to_string(Bastion.Html.safe("<b>hi</b>"))  -- "<b>hi</b>"
   """
   fn to_string(s : Safe) : String do
     match s do

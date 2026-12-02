@@ -5,28 +5,28 @@ mod TestHtmlCss do
 
   import Css
 
--- ── Html.escape ──────────────────────────────────────────────────────────────
+-- ── Bastion.Html.escape ──────────────────────────────────────────────────────────────
 
-describe "Html.escape" do
+describe "Bastion.Html.escape" do
   test "escapes ampersand" do
-    assert (Html.escape("a & b") == "a &amp; b")
+    assert (Bastion.Html.escape("a & b") == "a &amp; b")
   end
 
   test "escapes less-than" do
-    assert (Html.escape("<script>") == "&lt;script&gt;")
+    assert (Bastion.Html.escape("<script>") == "&lt;script&gt;")
   end
 
   test "escapes double quote" do
-    assert (Html.escape("say \"hi\"") == "say &quot;hi&quot;")
+    assert (Bastion.Html.escape("say \"hi\"") == "say &quot;hi&quot;")
   end
 
   test "escapes single quote" do
-    assert (Html.escape("it's") == "it&#39;s")
+    assert (Bastion.Html.escape("it's") == "it&#39;s")
   end
 
   test "escapes all five characters together" do
     let input  = "<div class=\"x\" data-v='a&b'>"
-    let result = Html.escape(input)
+    let result = Bastion.Html.escape(input)
     assert (string_contains(result, "&lt;"))
     assert (string_contains(result, "&gt;"))
     assert (string_contains(result, "&quot;"))
@@ -35,11 +35,11 @@ describe "Html.escape" do
   end
 
   test "returns safe strings unchanged" do
-    assert (Html.escape("Hello World") == "Hello World")
+    assert (Bastion.Html.escape("Hello World") == "Hello World")
   end
 
   test "handles empty string" do
-    assert (Html.escape("") == "")
+    assert (Bastion.Html.escape("") == "")
   end
 end
 
@@ -47,41 +47,41 @@ end
 
 describe "Html.Safe" do
   test "safe wraps a string" do
-    let s = Html.safe("<b>bold</b>")
-    assert (Html.to_string(s) == "<b>bold</b>")
+    let s = Bastion.Html.safe("<b>bold</b>")
+    assert (Bastion.Html.to_string(s) == "<b>bold</b>")
   end
 
   test "is_empty returns true for empty safe" do
-    assert (Html.is_empty(Html.safe("")))
+    assert (Bastion.Html.is_empty(Bastion.Html.safe("")))
   end
 
   test "is_empty returns false for non-empty safe" do
-    assert (!Html.is_empty(Html.safe("x")))
+    assert (!Bastion.Html.is_empty(Bastion.Html.safe("x")))
   end
 end
 
--- ── Html.html_auto_escape_* ──────────────────────────────────────────────────
+-- ── Bastion.Html.html_auto_escape_* ──────────────────────────────────────────────────
 
-describe "Html.html_auto_escape" do
+describe "Bastion.Html.html_auto_escape" do
   test "auto_escape_string escapes HTML entities" do
-    assert (Html.html_auto_escape_string("<b>") == "&lt;b&gt;")
+    assert (Bastion.Html.html_auto_escape_string("<b>") == "&lt;b&gt;")
   end
 
   test "auto_escape_int converts to string" do
-    assert (Html.html_auto_escape_int(42) == "42")
+    assert (Bastion.Html.html_auto_escape_int(42) == "42")
   end
 
   test "auto_escape_bool converts true" do
-    assert (Html.html_auto_escape_bool(true) == "true")
+    assert (Bastion.Html.html_auto_escape_bool(true) == "true")
   end
 
   test "auto_escape_bool converts false" do
-    assert (Html.html_auto_escape_bool(false) == "false")
+    assert (Bastion.Html.html_auto_escape_bool(false) == "false")
   end
 
   test "auto_escape_safe returns raw content" do
-    let s = Html.safe("<em>trusted</em>")
-    assert (Html.html_auto_escape_safe(s) == "<em>trusted</em>")
+    let s = Bastion.Html.safe("<em>trusted</em>")
+    assert (Bastion.Html.html_auto_escape_safe(s) == "<em>trusted</em>")
   end
 end
 

@@ -71,7 +71,7 @@ mod Middleware do
     let existing = HttpServer.get_req_header(conn, "x-request-id")
     let id = match existing do
       Some(v) -> v
-      None    -> Crypto.random_hex(16)
+      None    -> Bastion.Crypto.random_hex(16)
       end
     conn
     |> HttpServer.assign("request_id", id)

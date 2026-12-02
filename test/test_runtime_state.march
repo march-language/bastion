@@ -12,28 +12,28 @@ needs IO.Clock
 
 describe "Crypto" do
   test "random_bytes returns n bytes" do
-    assert (Bytes.length(Crypto.random_bytes(0)) == 0)
-    assert (Bytes.length(Crypto.random_bytes(1)) == 1)
-    assert (Bytes.length(Crypto.random_bytes(16)) == 16)
-    assert (Bytes.length(Crypto.random_bytes(45)) == 45)
+    assert (Bytes.length(Bastion.Crypto.random_bytes(0)) == 0)
+    assert (Bytes.length(Bastion.Crypto.random_bytes(1)) == 1)
+    assert (Bytes.length(Bastion.Crypto.random_bytes(16)) == 16)
+    assert (Bytes.length(Bastion.Crypto.random_bytes(45)) == 45)
   end
 
   test "random_hex returns 2n lowercase hex digits" do
-    let h = Crypto.random_hex(20)
+    let h = Bastion.Crypto.random_hex(20)
     assert (String.byte_size(h) == 40)
     assert (String.to_lowercase(h) == h)
   end
 
   test "random values differ between calls" do
-    assert (Crypto.random_hex(16) != Crypto.random_hex(16))
-    assert (Crypto.generate_token(16) != Crypto.generate_token(16))
+    assert (Bastion.Crypto.random_hex(16) != Bastion.Crypto.random_hex(16))
+    assert (Bastion.Crypto.generate_token(16) != Bastion.Crypto.generate_token(16))
   end
 
   test "hash_password output verifies" do
-    let h = Crypto.hash_password("correct horse")
+    let h = Bastion.Crypto.hash_password("correct horse")
     assert (String.starts_with(h, "pbkdf2:sha256:"))
-    assert (Crypto.verify_password("correct horse", h))
-    assert (!Crypto.verify_password("wrong", h))
+    assert (Bastion.Crypto.verify_password("correct horse", h))
+    assert (!Bastion.Crypto.verify_password("wrong", h))
   end
 end
 
