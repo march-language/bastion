@@ -211,7 +211,7 @@ mod TypedMiddleware do
   the halted redirect conn directly if not.  The handler is only ever
   called with a genuinely authenticated conn.
   """
-  fn authenticated(tc : TypedConn(WithSession), handler) : Conn do
+  fn authenticated(tc : TypedConn(WithSession), handler : TypedConn(Authenticated) -> Conn needs c) : (Conn needs c) needs c do
     match require_auth(tc) do
     Ok(authed)     -> handler(authed)
     Err(halted)  -> halted

@@ -416,7 +416,7 @@ pfn repo_source(pascal, name) do
   ++ "  needs IO.Spawn\n"
   ++ "\n"
   ++ "  doc \"Where " ++ pascal ++ ".Application.start keeps the connection pool.\"\n"
-  ++ "  fn pool_table() : Vault(Pid(PoolState)) do\n"
+  ++ "  fn pool_table() : (Vault(Pid(PoolState)) needs IO) do\n"
   ++ "    Authority.must(Vault.open(\"" ++ name ++ ":db_pool\"))\n"
   ++ "  end\n"
   ++ "\n"

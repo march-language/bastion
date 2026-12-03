@@ -54,7 +54,7 @@ mod Static do
   Example:
     HttpServer.plug(server, Static.serve("priv/static"))
   """
-  fn serve(root : String) : Conn -> Conn do
+  fn serve(root : String) : ((Conn needs ()) -> (Conn needs ()) needs IO.FileRead) do
     serve_with_config(StaticConfig(root, ""))
   end
 
@@ -65,12 +65,12 @@ mod Static do
     Static.serve_with_prefix("priv/static", "/static")
     -- A request for /static/app.css serves priv/static/app.css
   """
-  fn serve_with_prefix(root : String, prefix : String) : Conn -> Conn do
+  fn serve_with_prefix(root : String, prefix : String) : ((Conn needs ()) -> (Conn needs ()) needs IO.FileRead) do
     serve_with_config(StaticConfig(root, prefix))
   end
 
   doc "Return a plug that serves static files using the given StaticConfig."
-  fn serve_with_config(cfg : StaticConfig) : Conn -> Conn do
+  fn serve_with_config(cfg : StaticConfig) : ((Conn needs ()) -> (Conn needs ()) needs IO.FileRead) do
     fn conn -> handle(cfg, conn)
   end
 

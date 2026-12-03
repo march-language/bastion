@@ -102,7 +102,7 @@ mod Bastion.Telemetry do
       Bastion.Telemetry.attach("my_metrics", [["bastion", "request", "stop"]], fn (ev, m, d) ->
         update_counter(Option.unwrap_or(Bastion.Telemetry.measurement(m, "status"), 0)))
   """
-  fn attach(handler_id : String, event_names : List(List(String)), handler_fn : List(String) -> List((String, Int)) -> List((String, String)) -> ()) do
+  fn attach(handler_id : String, event_names : List(List(String)), handler_fn : List(String) -> List((String, Int)) -> List((String, String)) -> () needs c) do
     Vault.set(fn_table(), handler_id, handler_fn)
     Vault.set(subs_table(), handler_id, event_names)
   end
