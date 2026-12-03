@@ -235,7 +235,7 @@ mod Bastion.Cmd do
   end
 
   doc "Map over the message type of a Cmd."
-  fn map(cmd : Cmd(a), f : a -> b) : Cmd(b) do
+  fn map(cmd : Cmd(a), f : a -> b needs c) : (Cmd(b) needs (c, IO)) needs c do
     fn go(c : Cmd(a)) : Cmd(b) do
       match c do
       CmdNone                       -> CmdNone

@@ -21,7 +21,7 @@ mod Response do
   Example:
     Response.html(conn, 200, \"<h1>Hello</h1>\")
   """
-  fn html(conn : Conn, status : Int, body : String) : Conn do
+  fn html(conn : Conn needs c, status : Int, body : String) : (Conn needs c) needs c do
     HttpServer.html(conn, status, body)
   end
 
@@ -35,7 +35,7 @@ mod Response do
   Example:
     Response.json(conn, 200, Json.encode(my_map))
   """
-  fn json(conn : Conn, status : Int, body : String) : Conn do
+  fn json(conn : Conn needs c, status : Int, body : String) : (Conn needs c) needs c do
     HttpServer.json(conn, status, body)
   end
 
@@ -44,7 +44,7 @@ mod Response do
 
   Sets content-type to \"text/plain; charset=utf-8\", writes body, halts conn.
   """
-  fn text(conn : Conn, status : Int, body : String) : Conn do
+  fn text(conn : Conn needs c, status : Int, body : String) : (Conn needs c) needs c do
     HttpServer.text(conn, status, body)
   end
 
@@ -54,7 +54,7 @@ mod Response do
   Useful when the content-type has already been set via put_resp_header, or
   for responses with no body (e.g. 204 No Content).
   """
-  fn raw(conn : Conn, status : Int, body : String) : Conn do
+  fn raw(conn : Conn needs c, status : Int, body : String) : (Conn needs c) needs c do
     HttpServer.send_resp(conn, status, body)
   end
 
@@ -66,7 +66,7 @@ mod Response do
   Example:
     Response.redirect(conn, \"/login\")
   """
-  fn redirect(conn : Conn, url : String) : Conn do
+  fn redirect(conn : Conn needs c, url : String) : (Conn needs c) needs c do
     HttpServer.redirect(conn, url)
   end
 
@@ -74,7 +74,7 @@ mod Response do
   Send a 301 Moved Permanently redirect to the given URL.
   Use for permanent URL changes (canonicalisation, HTTPS upgrades, etc.).
   """
-  fn redirect_permanent(conn : Conn, url : String) : Conn do
+  fn redirect_permanent(conn : Conn needs c, url : String) : (Conn needs c) needs c do
     conn
     |> HttpServer.put_resp_header("location", url)
     |> HttpServer.send_resp(301, "")
@@ -83,72 +83,72 @@ mod Response do
   -- ── Common status shortcuts ────────────────────────────────────────
 
   doc "Send 200 OK with a plain-text body."
-  fn ok(conn : Conn, body : String) : Conn do
+  fn ok(conn : Conn needs c, body : String) : (Conn needs c) needs c do
     HttpServer.text(conn, 200, body)
   end
 
   doc "Send 201 Created with a plain-text body."
-  fn created(conn : Conn, body : String) : Conn do
+  fn created(conn : Conn needs c, body : String) : (Conn needs c) needs c do
     HttpServer.text(conn, 201, body)
   end
 
   doc "Send 204 No Content (empty body)."
-  fn no_content(conn : Conn) : Conn do
+  fn no_content(conn : Conn needs c) : (Conn needs c) needs c do
     HttpServer.send_resp(conn, 204, "")
   end
 
   doc "Send 400 Bad Request with a descriptive message."
-  fn bad_request(conn : Conn, message : String) : Conn do
+  fn bad_request(conn : Conn needs c, message : String) : (Conn needs c) needs c do
     HttpServer.text(conn, 400, message)
   end
 
   doc "Send 401 Unauthorized with the given message."
-  fn unauthorized(conn : Conn, message : String) : Conn do
+  fn unauthorized(conn : Conn needs c, message : String) : (Conn needs c) needs c do
     HttpServer.text(conn, 401, message)
   end
 
   doc "Send 403 Forbidden with the given message."
-  fn forbidden(conn : Conn, message : String) : Conn do
+  fn forbidden(conn : Conn needs c, message : String) : (Conn needs c) needs c do
     HttpServer.text(conn, 403, message)
   end
 
   doc "Send 404 Not Found with the given message."
-  fn not_found(conn : Conn, message : String) : Conn do
+  fn not_found(conn : Conn needs c, message : String) : (Conn needs c) needs c do
     HttpServer.text(conn, 404, message)
   end
 
   doc "Send 404 Not Found with the default body \"Not Found\"."
-  fn not_found_(conn : Conn) : Conn do
+  fn not_found_(conn : Conn needs c) : (Conn needs c) needs c do
     HttpServer.text(conn, 404, "Not Found")
   end
 
   doc "Send 405 Method Not Allowed."
-  fn method_not_allowed(conn : Conn) : Conn do
+  fn method_not_allowed(conn : Conn needs c) : (Conn needs c) needs c do
     HttpServer.text(conn, 405, "Method Not Allowed")
   end
 
   doc "Send 422 Unprocessable Entity with the given message."
-  fn unprocessable(conn : Conn, message : String) : Conn do
+  fn unprocessable(conn : Conn needs c, message : String) : (Conn needs c) needs c do
     HttpServer.text(conn, 422, message)
   end
 
   doc "Send 500 Internal Server Error with the given message."
-  fn internal_error(conn : Conn, message : String) : Conn do
+  fn internal_error(conn : Conn needs c, message : String) : (Conn needs c) needs c do
     HttpServer.text(conn, 500, message)
   end
 
   doc "Send 500 Internal Server Error with the default body \"Internal Server Error\"."
-  fn internal_error_(conn : Conn) : Conn do
+  fn internal_error_(conn : Conn needs c) : (Conn needs c) needs c do
     HttpServer.text(conn, 500, "Internal Server Error")
   end
 
   doc "Alias for internal_error_."
-  fn internal_server_error_(conn : Conn) : Conn do
+  fn internal_server_error_(conn : Conn needs c) : (Conn needs c) needs c do
     internal_error_(conn)
   end
 
   doc "Send 503 Service Unavailable."
-  fn service_unavailable(conn : Conn) : Conn do
+  fn service_unavailable(conn : Conn needs c) : (Conn needs c) needs c do
     HttpServer.text(conn, 503, "Service Unavailable")
   end
 

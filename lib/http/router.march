@@ -173,7 +173,7 @@ mod Router do
   the handler. If no route matches, the router's fallback is invoked with
   a 404 error — so the fallback acts as the last arm of the match.
   """
-  fn dispatch(router : Router, conn : Conn) : Conn do
+  fn dispatch(router : Router, conn : Conn needs c) : (Conn needs c) needs c do
     match router do
     Router(routes, fb) -> do
       let meth      = HttpServer.method(conn)
@@ -187,7 +187,7 @@ mod Router do
   Convert a Router into a plug function (Conn -> Conn).
   Pass the result to HttpServer.plug/2 or Bastion.start/2.
   """
-  fn to_plug(router : Router) : Conn -> Conn do
+  fn to_plug(router : Router) : ((Conn needs c) -> (Conn needs c) needs c) do
     fn conn -> dispatch(router, conn)
   end
 

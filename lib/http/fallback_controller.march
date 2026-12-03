@@ -35,7 +35,7 @@ mod FallbackController do
   Example:
     FallbackController.call(conn, my_action(conn))
   """
-  fn call(conn : Conn, result : ActionResult) : Conn do
+  fn call(conn : Conn needs c, result : ActionResult) : (Conn needs c) needs c do
     match result do
     ActionOk(c) -> c
     ActionError(status, message) ->
@@ -51,7 +51,7 @@ mod FallbackController do
   Example:
     FallbackController.call_json(conn, my_action(conn))
   """
-  fn call_json(conn : Conn, result : ActionResult) : Conn do
+  fn call_json(conn : Conn needs c, result : ActionResult) : (Conn needs c) needs c do
     match result do
     ActionOk(c) -> c
     ActionError(status, message) -> do

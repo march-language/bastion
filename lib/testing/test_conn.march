@@ -71,7 +71,7 @@ mod Bastion.Test.Conn do
       conn |> put_req_header("accept", "application/json")
       conn |> put_req_header("Authorization", "Bearer abc123")
   """
-  fn put_req_header(conn : Conn, key : String, value : String) : Conn do
+  fn put_req_header(conn : Conn needs c, key : String, value : String) : (Conn needs c) needs c do
     let lower_key = String.to_lowercase(key)
     match conn do
     HttpServer.Conn(fd, m, p, pi, qs, rh, rb, s, rhs, rbody, h, a, u) ->
@@ -86,7 +86,7 @@ mod Bastion.Test.Conn do
 
       conn |> put_req_body("{\"name\":\"Alice\"}")
   """
-  fn put_req_body(conn : Conn, body : String) : Conn do
+  fn put_req_body(conn : Conn needs c, body : String) : (Conn needs c) needs c do
     let with_body = match conn do
       HttpServer.Conn(fd, m, p, pi, qs, rh, _, s, rhs, rbody, h, a, u) ->
         HttpServer.Conn(fd, m, p, pi, qs, rh, body, s, rhs, rbody, h, a, u)
@@ -101,7 +101,7 @@ mod Bastion.Test.Conn do
       conn |> put_req_cookie("session_id", "abc123")
       conn |> put_req_cookie("remember_me", "1")
   """
-  fn put_req_cookie(conn : Conn, name : String, value : String) : Conn do
+  fn put_req_cookie(conn : Conn needs c, name : String, value : String) : (Conn needs c) needs c do
     let cookie_pair = name ++ "=" ++ value
     let cookie_value = match HttpServer.get_req_header(conn, "cookie") do
       None       -> cookie_pair
@@ -118,7 +118,7 @@ mod Bastion.Test.Conn do
 
       conn |> put_query_params([("page", "2"), ("limit", "20")])
   """
-  fn put_query_params(conn : Conn, params : List((String, String))) : Conn do
+  fn put_query_params(conn : Conn needs c, params : List((String, String))) : (Conn needs c) needs c do
     let qs = encode_query_params(params)
     match conn do
     HttpServer.Conn(fd, m, p, pi, _, rh, rb, s, rhs, rbody, h, a, u) ->
@@ -134,7 +134,7 @@ mod Bastion.Test.Conn do
       assert_status(conn, 200)
       assert_status(conn, 404)
   """
-  fn assert_status(conn : Conn, expected : Int) : Conn do
+  fn assert_status(conn : Conn needs c, expected : Int) : (Conn needs c) needs c do
     let actual = HttpServer.status(conn)
     if actual != expected do
       todo(
@@ -153,7 +153,7 @@ mod Bastion.Test.Conn do
       assert_header(conn, "content-type", "application/json")
       assert_header(conn, "location", "/users/1")
   """
-  fn assert_header(conn : Conn, key : String, value : String) : Conn do
+  fn assert_header(conn : Conn needs c, key : String, value : String) : (Conn needs c) needs c do
     match HttpServer.get_resp_header(conn, key) do
     None ->
       todo(
@@ -178,7 +178,7 @@ mod Bastion.Test.Conn do
       assert_html_contains(conn, "Welcome")
       assert_html_contains(conn, "<h1>Hello</h1>")
   """
-  fn assert_html_contains(conn : Conn, text : String) : Conn do
+  fn assert_html_contains(conn : Conn needs c, text : String) : (Conn needs c) needs c do
     let body = HttpServer.resp_body(conn)
     if !(String.contains(body, text)) do
       todo("assert_html_contains failed: response body does not contain \"" ++ text ++ "\"")
@@ -192,7 +192,7 @@ mod Bastion.Test.Conn do
       assert_redirected_to(conn, "/login")
       assert_redirected_to(conn, "/users/1")
   """
-  fn assert_redirected_to(conn : Conn, path : String) : Conn do
+  fn assert_redirected_to(conn : Conn needs c, path : String) : (Conn needs c) needs c do
     let status = HttpServer.status(conn)
     let is_redirect =
       status == 301 || status == 302 || status == 303
@@ -225,7 +225,7 @@ mod Bastion.Test.Conn do
 
       assert_json(conn, "{\"status\":\"ok\"}")
   """
-  fn assert_json(conn : Conn, expected_json : String) : Conn do
+  fn assert_json(conn : Conn needs c, expected_json : String) : (Conn needs c) needs c do
     let _ = match HttpServer.get_resp_header(conn, "content-type") do
       None ->
         todo("assert_json failed: no content-type header in response")
@@ -246,22 +246,22 @@ mod Bastion.Test.Conn do
   -- ── Response introspection ────────────────────────────────────────────────
 
   doc "Return the value of a response header (case-insensitive), or None if absent."
-  fn get_resp_header(conn : Conn, key : String) : Option(String) do
+  fn get_resp_header(conn : Conn needs c, key : String) : Option(String) do
     HttpServer.get_resp_header(conn, key)
   end
 
   doc "Return the response status code."
-  fn resp_status(conn : Conn) : Int do
+  fn resp_status(conn : Conn needs c) : Int do
     HttpServer.status(conn)
   end
 
   doc "Return the response body string."
-  fn resp_body(conn : Conn) : String do
+  fn resp_body(conn : Conn needs c) : String do
     HttpServer.resp_body(conn)
   end
 
   doc "Return true if the response has been sent (status is non-zero)."
-  fn responded(conn : Conn) : Bool do
+  fn responded(conn : Conn needs c) : Bool do
     HttpServer.status(conn) != 0
   end
 
@@ -282,7 +282,7 @@ mod Bastion.Test.Conn do
 
       conn |> with_api_token("my-api-token-abc")
   """
-  fn with_api_token(conn : Conn, token : String) : Conn do
+  fn with_api_token(conn : Conn needs c, token : String) : (Conn needs c) needs c do
     put_req_header(conn, "authorization", "Bearer " ++ token)
   end
 

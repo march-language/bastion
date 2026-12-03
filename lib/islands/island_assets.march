@@ -74,7 +74,7 @@ mod IslandAssets do
 
   Non-matching requests pass through unchanged.
   """
-  fn plug(cfg : AssetConfig) : Conn -> Conn do
+  fn plug(cfg : AssetConfig) : ((Conn needs c) -> (Conn needs c) needs (c, IO.FileRead, IO.Process)) do
     let base          = config_base_path(cfg)
     let js_path       = base ++ "/islands.js"
     let ws_js_path    = base ++ "/islands-ws.js"
@@ -109,7 +109,7 @@ mod IslandAssets do
   them as a single response. Each comes from the app's priv/js/ if the file is
   there, and otherwise from the copy compiled into Bastion.
   """
-  fn serve_js(conn : Conn) : Conn do
+  fn serve_js(conn : Conn needs c) : (Conn needs c) do
     conn
     |> HttpServer.put_resp_header("content-type", "application/javascript")
     |> HttpServer.put_resp_header("cache-control", "public, max-age=3600")
@@ -117,7 +117,7 @@ mod IslandAssets do
   end
 
   doc "Serve the WebSocket connection JS."
-  fn serve_ws_js(conn : Conn) : Conn do
+  fn serve_ws_js(conn : Conn needs c) : (Conn needs c) do
     conn
     |> HttpServer.put_resp_header("content-type", "application/javascript")
     |> HttpServer.put_resp_header("cache-control", "public, max-age=3600")
@@ -132,7 +132,7 @@ mod IslandAssets do
   deploys quickly, while individual .wasm files get immutable caching.
   Returns 200 with an empty JSON object if the manifest file is not found.
   """
-  fn serve_manifest(conn : Conn) : Conn do
+  fn serve_manifest(conn : Conn needs c) : (Conn needs c) do
     let manifest_file = "priv/static/islands/manifest.json"
     let body = match Bastion.Fs.read(manifest_file) do
       Ok(content) -> content
@@ -152,7 +152,7 @@ mod IslandAssets do
   are served with immutable Cache-Control; unhashed files get a short cache.
   Returns 404 if the WASM file is not present.
   """
-  fn serve_wasm_file(conn : Conn, filename : String) : Conn do
+  fn serve_wasm_file(conn : Conn needs c, filename : String) : (Conn needs c) do
     if is_unsafe_filename(filename) do
       HttpServer.send_resp(conn, 404, "Not Found")
     else

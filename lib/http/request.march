@@ -20,7 +20,7 @@ mod Request do
     Request.query_params(conn)
     -- => [("q", "hello"), ("page", "1")]
   """
-  fn query_params(conn : Conn) : List((String, String)) do
+  fn query_params(conn : Conn needs c) : List((String, String)) do
     let qs = HttpServer.query_string(conn)
     match String.is_empty(qs) do
     true  -> Nil
@@ -29,7 +29,7 @@ mod Request do
   end
 
   doc "Look up a single query parameter by name. Returns None if absent."
-  fn get_query_param(conn : Conn, key : String) : Option(String) do
+  fn get_query_param(conn : Conn needs c, key : String) : Option(String) do
     let params = query_params(conn)
     lookup(params, key)
   end
@@ -45,48 +45,48 @@ mod Request do
     -- Route: "/users/:id"
     Request.get_path_param(conn, "id")  -- => Some("42")
   """
-  fn get_path_param(conn : Conn, name : String) : Option(String) do
+  fn get_path_param(conn : Conn needs c, name : String) : Option(String) do
     HttpServer.get_assign(conn, name)
   end
 
   doc "Alias for get_path_param. Returns the named path parameter captured by the router."
-  fn path_param(conn : Conn, name : String) : Option(String) do
+  fn path_param(conn : Conn needs c, name : String) : Option(String) do
     get_path_param(conn, name)
   end
 
   -- ── Assigns ───────────────────────────────────────────────────────
 
   doc "Look up a value stored in conn assigns by key."
-  fn get_assign(conn : Conn, key : String) : Option(String) do
+  fn get_assign(conn : Conn needs c, key : String) : Option(String) do
     HttpServer.get_assign(conn, key)
   end
 
   -- ── Headers ───────────────────────────────────────────────────────
 
   doc "Look up a request header by name (case-insensitive)."
-  fn get_header(conn : Conn, name : String) : Option(String) do
+  fn get_header(conn : Conn needs c, name : String) : Option(String) do
     HttpServer.get_req_header(conn, name)
   end
 
   doc "Returns the Content-Type request header value, if present."
-  fn content_type(conn : Conn) : Option(String) do
+  fn content_type(conn : Conn needs c) : Option(String) do
     HttpServer.get_req_header(conn, "content-type")
   end
 
   doc "Returns the Authorization header value, if present."
-  fn authorization(conn : Conn) : Option(String) do
+  fn authorization(conn : Conn needs c) : Option(String) do
     HttpServer.get_req_header(conn, "authorization")
   end
 
   doc "Returns the User-Agent header value, if present."
-  fn user_agent(conn : Conn) : Option(String) do
+  fn user_agent(conn : Conn needs c) : Option(String) do
     HttpServer.get_req_header(conn, "user-agent")
   end
 
   -- ── Body ─────────────────────────────────────────────────────────
 
   doc "Returns the raw request body string."
-  fn body(conn : Conn) : String do
+  fn body(conn : Conn needs c) : String do
     HttpServer.req_body(conn)
   end
 
@@ -99,7 +99,7 @@ mod Request do
     -- POST body: "title=Hello&body=World"
     Request.body_params(conn)  -- => [("title","Hello"), ("body","World")]
   """
-  fn body_params(conn : Conn) : List((String, String)) do
+  fn body_params(conn : Conn needs c) : List((String, String)) do
     let raw = HttpServer.req_body(conn)
     match String.is_empty(raw) do
     true  -> Nil
@@ -108,7 +108,7 @@ mod Request do
   end
 
   doc "Parse the request body as JSON. Returns Ok or Err."
-  fn json_body(conn : Conn) : Result(JsonValue, String) do
+  fn json_body(conn : Conn needs c) : Result(JsonValue, String) do
     let raw = HttpServer.req_body(conn)
     Json.parse(raw)
   end
