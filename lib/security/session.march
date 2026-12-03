@@ -78,7 +78,7 @@ mod Bastion.Session do
 
       conn |> Session.load(secret_key_base)
   """
-  fn load(conn : Conn, secret_key_base : String) : Conn do
+  fn load(conn : Conn needs c, secret_key_base : String) : (Conn needs c) needs c do
     let raw = Conn.get_req_cookie(conn, cookie_name)
     let data = match raw do
       None    -> ""
@@ -97,7 +97,7 @@ mod Bastion.Session do
 
       Session.get(conn, "user_id")   -- Some("42") or None
   """
-  fn get(conn : Conn, key : String) : Option(String) do
+  fn get(conn : Conn needs c, key : String) : Option(String) do
     let data = session_data(conn)
     find_session_key(String.split(data, ";"), key)
   end
@@ -111,7 +111,7 @@ mod Bastion.Session do
 
       Session.put(conn, "user_id", user_id)
   """
-  fn put(conn : Conn, key : String, value : String) : Conn do
+  fn put(conn : Conn needs c, key : String, value : String) : (Conn needs c) needs c do
     let data    = session_data(conn)
     let entries = parse_session(data)
     let updated = upsert_entry(entries, key, value)
@@ -125,7 +125,7 @@ mod Bastion.Session do
 
       Session.delete(conn, "user_id")
   """
-  fn delete(conn : Conn, key : String) : Conn do
+  fn delete(conn : Conn needs c, key : String) : (Conn needs c) needs c do
     let data    = session_data(conn)
     let entries = parse_session(data)
     let updated = List.filter(entries, fn pair -> match pair do (k, _) -> k != key end)
@@ -139,7 +139,7 @@ mod Bastion.Session do
 
       Session.clear(conn)
   """
-  fn clear(conn : Conn) : Conn do
+  fn clear(conn : Conn needs c) : (Conn needs c) needs c do
     conn
     |> HttpServer.assign(data_assign, "")
     |> mark_dirty()
@@ -156,7 +156,7 @@ mod Bastion.Session do
 
       conn |> Session.commit(secret_key_base)
   """
-  fn commit(conn : Conn, secret_key_base : String) : Conn do
+  fn commit(conn : Conn needs c, secret_key_base : String) : (Conn needs c) needs c do
     match HttpServer.get_assign(conn, dirty_assign) do
     None    -> conn   -- session not modified; skip Set-Cookie
     Some(_) -> do
@@ -190,7 +190,7 @@ mod Bastion.Session do
   Used by BastionServer's after-send hook dispatch — it has only the
   conn and looks up the secret from assigns.
   """
-  fn commit_from_conn(conn : Conn) : Conn do
+  fn commit_from_conn(conn : Conn needs c) : (Conn needs c) needs c do
     match HttpServer.get_assign(conn, secret_assign) do
     None        -> conn   -- Session.load was never called; no-op
     Some(secret) -> commit(conn, secret)
@@ -204,7 +204,7 @@ mod Bastion.Session do
 
       Session.persist(conn, 60 * 60 * 24 * 60)   -- 60 days
   """
-  fn persist(conn : Conn, seconds : Int) : Conn do
+  fn persist(conn : Conn needs c, seconds : Int) : (Conn needs c) needs c do
     HttpServer.assign(conn, "_session_max_age", int_to_string(seconds))
   end
 

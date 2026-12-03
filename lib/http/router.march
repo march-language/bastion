@@ -187,7 +187,7 @@ mod Router do
   Convert a Router into a plug function (Conn -> Conn).
   Pass the result to HttpServer.plug/2 or Bastion.start/2.
   """
-  fn to_plug(router : Router) : ((Conn needs c) -> Conn) do
+  fn to_plug(router : Router) : ((Conn needs c) -> (Conn needs c) needs c) do
     fn conn -> dispatch(router, conn)
   end
 

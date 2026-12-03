@@ -372,7 +372,7 @@ mod IslandSocket do
   browsers do not enforce the same-origin policy on WebSocket connections,
   so the server must validate the Origin itself.
   """
-  fn plug(cfg : SocketConfig, registry : Registry) : ((Conn needs ()) -> Conn needs IO) do
+  fn plug(cfg : SocketConfig, registry : Registry) : ((Conn needs c) -> (Conn needs (c, IO)) needs (c, IO)) do
     let socket_path = config_path(cfg)
     let allowed     = config_allowed_origins(cfg)
     fn conn -> do

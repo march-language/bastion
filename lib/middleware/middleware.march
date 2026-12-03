@@ -14,7 +14,7 @@ mod Middleware do
   Example:
     let conn = Middleware.pipeline([logger, auth, my_handler], conn)
   """
-  fn pipeline(plugs : List(Conn -> Conn), conn : Conn) : Conn do
+  fn pipeline(plugs : List(Conn -> Conn), conn : Conn needs c) : (Conn needs c) needs c do
     HttpServer.run_pipeline(conn, plugs)
   end
 
@@ -23,7 +23,7 @@ mod Middleware do
 
   Calls a(conn), then b on the result only if the conn is not halted.
   """
-  fn compose(a : Conn -> Conn, b : Conn -> Conn) : Conn -> Conn do
+  fn compose(a : (Conn needs c) -> (Conn needs c) needs c, b : (Conn needs c) -> (Conn needs c) needs c) : ((Conn needs c) -> (Conn needs c) needs c) do
     fn conn ->
       let c = a(conn)
       match HttpServer.halted(c) do
@@ -45,7 +45,7 @@ mod Middleware do
   not yet known when this middleware runs. For full request/response logging
   use the Logger.info_conn helper in your handler or after-send hook.
   """
-  fn logger(conn : Conn) : Conn do
+  fn logger(conn : Conn needs c) : (Conn needs c) needs c do
     let method_str = HttpServer.method_to_string(HttpServer.method(conn))
     let path_str   = HttpServer.path(conn)
     let rid        = match HttpServer.get_assign(conn, "request_id") do
@@ -67,7 +67,7 @@ mod Middleware do
   "request_id" key and echoes it back as an x-request-id response header so
   clients and proxies can correlate log entries.
   """
-  fn request_id(conn : Conn) : Conn do
+  fn request_id(conn : Conn needs c) : (Conn needs c) needs c do
     let existing = HttpServer.get_req_header(conn, "x-request-id")
     let id = match existing do
       Some(v) -> v
@@ -79,7 +79,7 @@ mod Middleware do
   end
 
   doc "Sets a default content-type response header of text/html if none has been set."
-  fn default_content_type(conn : Conn) : Conn do
+  fn default_content_type(conn : Conn needs c) : (Conn needs c) needs c do
     HttpServer.put_resp_header(conn, "content-type", "text/html; charset=utf-8")
   end
 
@@ -98,7 +98,7 @@ mod Middleware do
   Example:
     let cors = Middleware.cors(["https://app.example.com", "https://admin.example.com"])
   """
-  fn cors(allowed_origins : List(String)) : Conn -> Conn do
+  fn cors(allowed_origins : List(String)) : ((Conn needs c) -> (Conn needs c) needs c) do
     fn conn -> do
       let with_common = conn
         |> HttpServer.put_resp_header("access-control-allow-methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
@@ -122,7 +122,7 @@ mod Middleware do
   Example:
     let only_get = Middleware.allow_methods([Get])
   """
-  fn allow_methods(allowed : List(Atom)) : Conn -> Conn do
+  fn allow_methods(allowed : List(Atom)) : ((Conn needs c) -> (Conn needs c) needs c) do
     fn conn -> do
       let m = HttpServer.method(conn)
       match List.any(allowed, fn a -> a == m) do
@@ -157,7 +157,7 @@ mod Middleware do
     let counter = Middleware.start_id_counter()
     let pipe = Middleware.pipeline([Middleware.request_id_counter(counter), ...], conn)
   """
-  fn request_id_counter(counter) : Conn -> Conn do
+  fn request_id_counter(counter) : ((Conn needs c) -> (Conn needs c) needs c) do
     fn conn -> do
       let existing = HttpServer.get_req_header(conn, "x-request-id")
       let id = match existing do

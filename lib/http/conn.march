@@ -16,37 +16,37 @@ mod Conn do
   -- ── Request accessors ──────────────────────────────────────────────
 
   doc "Returns the HTTP method of the request (Get, Post, Put, …)."
-  fn method(conn : Conn) : Atom do
+  fn method(conn : Conn needs c) : Atom do
     HttpServer.method(conn)
   end
 
   doc "Returns the raw request path string, e.g. \"/users/42\"."
-  fn path(conn : Conn) : String do
+  fn path(conn : Conn needs c) : String do
     HttpServer.path(conn)
   end
 
   doc "Returns the path split on '/', empty segments filtered out."
-  fn path_info(conn : Conn) : List(String) do
+  fn path_info(conn : Conn needs c) : List(String) do
     HttpServer.path_info(conn)
   end
 
   doc "Returns the raw query string, e.g. \"page=1&limit=10\". Empty string if none."
-  fn query_string(conn : Conn) : String do
+  fn query_string(conn : Conn needs c) : String do
     HttpServer.query_string(conn)
   end
 
   doc "Returns all request headers as a list of Header(name, value) values."
-  fn req_headers(conn : Conn) : List(Header) do
+  fn req_headers(conn : Conn needs c) : List(Header) do
     HttpServer.req_headers(conn)
   end
 
   doc "Returns the raw request body as a string."
-  fn req_body(conn : Conn) : String do
+  fn req_body(conn : Conn needs c) : String do
     HttpServer.req_body(conn)
   end
 
   doc "Look up a request header by name (case-insensitive). Returns None if missing."
-  fn get_req_header(conn : Conn, name : String) : Option(String) do
+  fn get_req_header(conn : Conn needs c, name : String) : Option(String) do
     HttpServer.get_req_header(conn, name)
   end
 
@@ -54,14 +54,14 @@ mod Conn do
   Returns the value of the Content-Type request header, if present.
   Equivalent to get_req_header(conn, \"content-type\").
   """
-  fn content_type(conn : Conn) : Option(String) do
+  fn content_type(conn : Conn needs c) : Option(String) do
     HttpServer.get_req_header(conn, "content-type")
   end
 
   doc """
   Returns the value of the Accept request header, if present.
   """
-  fn accept(conn : Conn) : Option(String) do
+  fn accept(conn : Conn needs c) : Option(String) do
     HttpServer.get_req_header(conn, "accept")
   end
 
@@ -72,41 +72,41 @@ mod Conn do
   Assigns are set by middleware or router param extraction.
   Returns None if the key is not present.
   """
-  fn get_assign(conn : Conn, key : String) : Option(String) do
+  fn get_assign(conn : Conn needs c, key : String) : Option(String) do
     HttpServer.get_assign(conn, key)
   end
 
   doc "Store a key/value pair in the conn's assigns map. Returns updated conn."
-  fn assign(conn : Conn, key : String, value : String) : Conn do
+  fn assign(conn : Conn needs c, key : String, value : String) : (Conn needs c) needs c do
     HttpServer.assign(conn, key, value)
   end
 
   -- ── Response state ────────────────────────────────────────────────
 
   doc "Returns the current response status code (0 means not yet set)."
-  fn status(conn : Conn) : Int do
+  fn status(conn : Conn needs c) : Int do
     HttpServer.status(conn)
   end
 
   doc "Returns all response headers accumulated so far."
-  fn resp_headers(conn : Conn) : List(Header) do
+  fn resp_headers(conn : Conn needs c) : List(Header) do
     HttpServer.resp_headers(conn)
   end
 
   doc "Returns the response body string accumulated so far."
-  fn resp_body(conn : Conn) : String do
+  fn resp_body(conn : Conn needs c) : String do
     HttpServer.resp_body(conn)
   end
 
   doc "Returns true if the response has been sent (conn is halted)."
-  fn halted(conn : Conn) : Bool do
+  fn halted(conn : Conn needs c) : Bool do
     HttpServer.halted(conn)
   end
 
   -- ── Response mutations ────────────────────────────────────────────
 
   doc "Add a response header. Returns updated conn."
-  fn put_resp_header(conn : Conn, name : String, value : String) : Conn do
+  fn put_resp_header(conn : Conn needs c, name : String, value : String) : (Conn needs c) needs c do
     HttpServer.put_resp_header(conn, name, value)
   end
 
@@ -114,12 +114,12 @@ mod Conn do
   Set the response status and body, and mark the conn as halted.
   After send_resp the pipeline stops processing further plugs.
   """
-  fn send_resp(conn : Conn, status : Int, body : String) : Conn do
+  fn send_resp(conn : Conn needs c, status : Int, body : String) : (Conn needs c) needs c do
     HttpServer.send_resp(conn, status, body)
   end
 
   doc "Halt the conn without setting a response (used by auth middleware to short-circuit)."
-  fn halt(conn : Conn) : Conn do
+  fn halt(conn : Conn needs c) : (Conn needs c) needs c do
     HttpServer.halt(conn)
   end
 
@@ -132,7 +132,7 @@ mod Conn do
 
       Conn.get_req_cookie(conn, "_session")  -- Some("...") or None
   """
-  fn get_req_cookie(conn : Conn, name : String) : Option(String) do
+  fn get_req_cookie(conn : Conn needs c, name : String) : Option(String) do
     match HttpServer.get_req_header(conn, "cookie") do
     None    -> None
     Some(v) -> find_cookie(String.split(v, "; "), name)
@@ -150,7 +150,7 @@ mod Conn do
     Conn.put_resp_cookie(conn, "_session", signed_value,
       [("Path", "/"), ("HttpOnly", ""), ("SameSite", "Lax"), ("Max-Age", "604800")])
   """
-  fn put_resp_cookie(conn : Conn, name : String, value : String, opts : List((String, String))) : Conn do
+  fn put_resp_cookie(conn : Conn needs c, name : String, value : String, opts : List((String, String))) : (Conn needs c) needs c do
     let cookie = build_cookie(name, value, opts)
     HttpServer.put_resp_header(conn, "set-cookie", cookie)
   end
@@ -160,7 +160,7 @@ mod Conn do
 
       Conn.delete_resp_cookie(conn, "_session")
   """
-  fn delete_resp_cookie(conn : Conn, name : String) : Conn do
+  fn delete_resp_cookie(conn : Conn needs c, name : String) : (Conn needs c) needs c do
     put_resp_cookie(conn, name, "", [("Path", "/"), ("Max-Age", "0"), ("HttpOnly", ""), ("SameSite", "Lax")])
   end
 
@@ -182,7 +182,7 @@ mod Conn do
 
       Conn.register_after_send(conn, "session_commit")
   """
-  fn register_after_send(conn : Conn, hook_key : String) : Conn do
+  fn register_after_send(conn : Conn needs c, hook_key : String) : (Conn needs c) needs c do
     let current = match HttpServer.get_assign(conn, "_after_send_hooks") do
       Some(v) -> v
       None    -> ""
@@ -198,7 +198,7 @@ mod Conn do
 
   Called by BastionServer after send_resp to dispatch the hooks.
   """
-  fn after_send_hooks(conn : Conn) : List(String) do
+  fn after_send_hooks(conn : Conn needs c) : List(String) do
     match HttpServer.get_assign(conn, "_after_send_hooks") do
     None    -> []
     Some(v) ->
@@ -218,7 +218,7 @@ mod Conn do
 
       Conn.get_form_param(conn, "email")  -- Some("me@example.com") or None
   """
-  fn get_form_param(conn : Conn, key : String) : Option(String) do
+  fn get_form_param(conn : Conn needs c, key : String) : Option(String) do
     let body = HttpServer.req_body(conn)
     find_param(String.split(body, "&"), key)
   end

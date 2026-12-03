@@ -38,7 +38,7 @@ mod Form do
 
       Form.form_tag(conn, "/register", "post", "", content)
   """
-  fn form_tag(conn : Conn, action : String, method : String, class : String, content : String) : String do
+  fn form_tag(conn : Conn needs c, action : String, method : String, class : String, content : String) : String do
     let csrf_input = CSRF.tag_string(conn)
     let class_attr = if String.is_empty(class) do "" else " class=\"" ++ Bastion.Html.escape(class) ++ "\"" end
     "<form action=\"" ++ Bastion.Html.escape(action) ++ "\" method=\"" ++ Bastion.Html.escape(method) ++ "\"" ++ class_attr ++ ">" ++
@@ -179,7 +179,7 @@ mod Form do
     -- the trailing argument against the first default's type), and this
     -- ordering keeps the natural `Form.render(conn, action, fn -> ...)` call
     -- working while still allowing the optional attributes.
-    fn render(conn : Conn, action : String,
+    fn render(conn : Conn needs c, action : String,
               render_inner,
               method  : String \\ "post",
               class   : String \\ "",

@@ -50,7 +50,7 @@ mod Flash do
       conn |> Flash.put("info", "Profile updated.")
       conn |> Flash.put("error", "Something went wrong.")
   """
-  fn put(conn : Conn, key : String, message : String) : Conn do
+  fn put(conn : Conn needs c, key : String, message : String) : (Conn needs c) needs c do
     let current = load_raw(conn)
     let entries = parse_entries(current)
     let updated = upsert_entry(entries, key, message)
@@ -67,7 +67,7 @@ mod Flash do
 
       Flash.get(conn, "info")   -- Some("Profile updated.") or None
   """
-  fn get(conn : Conn, key : String) : Option(String) do
+  fn get(conn : Conn needs c, key : String) : Option(String) do
     let entries = parse_entries(load_raw(conn))
     lookup_entry(entries, key)
   end
@@ -78,7 +78,7 @@ mod Flash do
   Does not consume the flash — call clear/1 explicitly if needed,
   or use Form.FlashGroup which renders and clears in one step.
   """
-  fn loaded_flashes(conn : Conn) : List((String, String)) do
+  fn loaded_flashes(conn : Conn needs c) : List((String, String)) do
     parse_entries(load_raw(conn))
   end
 
@@ -88,14 +88,14 @@ mod Flash do
   Called automatically after Form.FlashGroup renders so messages
   are not shown again on the next page.
   """
-  fn clear(conn : Conn) : Conn do
+  fn clear(conn : Conn needs c) : (Conn needs c) needs c do
     Session.put(conn, session_key, "")
   end
 
   doc """
   Remove the flash message for a single key.
   """
-  fn delete(conn : Conn, key : String) : Conn do
+  fn delete(conn : Conn needs c, key : String) : (Conn needs c) needs c do
     let current = load_raw(conn)
     let entries = parse_entries(current)
     let updated = List.filter(entries, fn pair -> match pair do (k, _) -> k != key end)
@@ -117,7 +117,7 @@ mod Flash do
 
       <.Form.FlashGroup conn={conn} />
     """
-    fn render(conn : Conn) : IOList do
+    fn render(conn : Conn needs c) : IOList needs c do
       let messages = Flash.loaded_flashes(conn)
       if List.is_empty(messages) do IOList.from_string("")
       else

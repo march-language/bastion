@@ -74,7 +74,7 @@ mod IslandAssets do
 
   Non-matching requests pass through unchanged.
   """
-  fn plug(cfg : AssetConfig) : ((Conn needs ()) -> (Conn needs ()) needs (IO.FileRead, IO.Process)) do
+  fn plug(cfg : AssetConfig) : ((Conn needs c) -> (Conn needs c) needs (c, IO.FileRead, IO.Process)) do
     let base          = config_base_path(cfg)
     let js_path       = base ++ "/islands.js"
     let ws_js_path    = base ++ "/islands-ws.js"

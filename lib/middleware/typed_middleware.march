@@ -51,7 +51,7 @@ mod TypedMiddleware do
   Enter the typed middleware pipeline.  Tags a raw HttpServer.Conn with
   the initial `Raw` state so it can flow through the typed stages.
   """
-  fn wrap(conn : Conn) : TypedConn(Raw) do
+  fn wrap(conn : Conn needs c) : (TypedConn(Raw) needs c) needs c do
     TypedConn(conn)
   end
 
@@ -75,7 +75,7 @@ mod TypedMiddleware do
 
   Enforced type: TypedConn(Raw) -> TypedConn(Parsed)
   """
-  fn parse_body(tc : TypedConn(Raw)) : TypedConn(Parsed) do
+  fn parse_body(tc : TypedConn(Raw) needs c) : (TypedConn(Parsed) needs c) needs c do
     let conn = unwrap(tc)
     TypedConn(parse_body_raw(conn))
   end
@@ -106,7 +106,7 @@ mod TypedMiddleware do
 
   Enforced type: TypedConn(Parsed) -> TypedConn(WithSession)
   """
-  fn load_session(tc : TypedConn(Parsed), secret_key_base : String) : TypedConn(WithSession) do
+  fn load_session(tc : TypedConn(Parsed) needs c, secret_key_base : String) : (TypedConn(WithSession) needs c) needs c do
     let conn = unwrap(tc)
     TypedConn(load_session_raw(conn, secret_key_base))
   end
@@ -163,7 +163,7 @@ mod TypedMiddleware do
   This belongs in the pipeline.  For a hard auth gate (halt on failure),
   call require_auth/1 inside the route handler after the pipeline runs.
   """
-  fn load_current_user(tc : TypedConn(WithSession), loader) : TypedConn(WithSession) do
+  fn load_current_user(tc : TypedConn(WithSession) needs c, loader) : (TypedConn(WithSession) needs c) needs c do
     let conn = unwrap(tc)
     let conn2 = match HttpServer.get_assign(conn, "current_user_id") do
       None     -> conn
@@ -193,7 +193,7 @@ mod TypedMiddleware do
       Error(conn) -> conn
     end
   """
-  fn require_auth(tc : TypedConn(WithSession)) : Result(TypedConn(Authenticated), Conn) do
+  fn require_auth(tc : TypedConn(WithSession) needs c) : (Result(TypedConn(Authenticated), Conn) needs c) needs c do
     let raw = unwrap(tc)
     -- Only grant access when load_current_user successfully loaded a user.
     -- Checking "current_user_id" alone would grant access even if the loader
@@ -211,7 +211,7 @@ mod TypedMiddleware do
   the halted redirect conn directly if not.  The handler is only ever
   called with a genuinely authenticated conn.
   """
-  fn authenticated(tc : TypedConn(WithSession), handler : TypedConn(Authenticated) -> Conn needs c) : (Conn needs c) needs c do
+  fn authenticated(tc : TypedConn(WithSession) needs c, handler : TypedConn(Authenticated) -> Conn needs c) : (Conn needs c) needs c do
     match require_auth(tc) do
     Ok(authed)     -> handler(authed)
     Err(halted)  -> halted
