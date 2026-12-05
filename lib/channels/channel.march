@@ -53,7 +53,7 @@ mod Bastion.Channel do
   Build a new ChannelConn.  Called by Bastion.ChannelServer when a join is
   accepted; user code does not normally need to call this directly.
   """
-  fn new_conn(topic : String, conn_id : String, push_fn : String -> String -> ()) : ChannelConn do
+  fn new_conn(topic : String, conn_id : String, push_fn : String -> String -> () needs c) : (ChannelConn needs c) do
     { assigns: [], topic: topic, conn_id: conn_id, push_fn: push_fn }
   end
 
@@ -67,7 +67,7 @@ mod Bastion.Channel do
       conn |> Channel.assign("room_id", "42")
            |> Channel.assign("role", "moderator")
   """
-  fn assign(cc : ChannelConn, key : String, value : String) : ChannelConn do
+  fn assign(cc : ChannelConn needs c, key : String, value : String) : (ChannelConn needs c) do
     let pruned = List.filter(cc.assigns, fn pair ->
       let (k, _) = pair
       k != key
@@ -80,7 +80,7 @@ mod Bastion.Channel do
 
       Channel.get_assign(conn, "room_id")   -- Some("42") or None
   """
-  fn get_assign(cc : ChannelConn, key : String) : Option(String) do
+  fn get_assign(cc : ChannelConn needs c, key : String) : Option(String) do
     find_assign(cc.assigns, key)
   end
 
@@ -102,7 +102,7 @@ mod Bastion.Channel do
 
       conn |> Channel.push("error", "{\"code\":\"not_found\"}")
   """
-  fn push(cc : ChannelConn, event : String, payload_json : String) do
+  fn push(cc : ChannelConn needs c, event : String, payload_json : String) do
     let _ = cc.push_fn(event, payload_json)
     cc
   end
@@ -116,7 +116,7 @@ mod Bastion.Channel do
 
       conn |> Channel.broadcast_from("room:42", "typing:start", "{}")
   """
-  fn broadcast_from(cc : ChannelConn, topic_ : String, event : String, payload_json : String) do
+  fn broadcast_from(cc : ChannelConn needs c, topic_ : String, event : String, payload_json : String) do
     Bastion.PubSub.broadcast_from(sub_id_for(cc, topic_), topic_, event, payload_json)
     cc
   end
@@ -127,7 +127,7 @@ mod Bastion.Channel do
   Return the subscription ID used when registering with PubSub for a topic.
   Format: "conn:<conn_id>:<topic>"
   """
-  fn sub_id(cc : ChannelConn, topic_ : String) : String do
+  fn sub_id(cc : ChannelConn needs c, topic_ : String) : String do
     sub_id_for(cc, topic_)
   end
 

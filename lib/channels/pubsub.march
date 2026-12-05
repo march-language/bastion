@@ -45,7 +45,7 @@ mod Bastion.PubSub do
 
   If sub_id is already subscribed, the old send_fn is replaced.
   """
-  fn subscribe(topic : String, sub_id : String, send_fn : String -> String -> ()) do
+  fn subscribe(topic : String, sub_id : String, send_fn : String -> String -> () needs c) do
     let table = subs_table()
     Vault.set(table, topic ++ ":" ++ sub_id, send_fn)
   end

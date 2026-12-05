@@ -163,7 +163,7 @@ mod IslandSocket do
   Example:
     IslandSocket.register(registry, "Counter", counter_update, counter_render)
   """
-  fn register(reg : Registry, name : String, update_fn : (String, String) -> String, render_fn : String -> String) : Registry do
+  fn register(reg : Registry needs c, name : String, update_fn : (String, String) -> String needs c, render_fn : String -> String needs c) : (Registry needs c) do
     match reg do
     Registry(handlers) ->
       Registry(Cons(IslandHandler(name, "client", update_fn, render_fn, None, None), handlers))
@@ -176,7 +176,7 @@ mod IslandSocket do
   Use "server" for display-only islands that receive state exclusively
   via the channel. Use "client" (the default) for interactive islands.
   """
-  fn register_with_dataflow(reg : Registry, name : String, update_fn : (String, String) -> String, render_fn : String -> String, mode : String) : Registry do
+  fn register_with_dataflow(reg : Registry needs c, name : String, update_fn : (String, String) -> String needs c, render_fn : String -> String needs c, mode : String) : (Registry needs c) do
     match reg do
     Registry(handlers) ->
       Registry(Cons(IslandHandler(name, mode, update_fn, render_fn, None, None), handlers))
@@ -188,7 +188,7 @@ mod IslandSocket do
 
   merge_fn takes (local_state_json, remote_state_json) and returns merged state_json.
   """
-  fn register_with_merge(reg : Registry, name : String, update_fn : (String, String) -> String, render_fn : String -> String, merge_fn : (String, String) -> String) : Registry do
+  fn register_with_merge(reg : Registry needs c, name : String, update_fn : (String, String) -> String needs c, render_fn : String -> String needs c, merge_fn : (String, String) -> String needs c) : (Registry needs c) do
     match reg do
     Registry(handlers) ->
       Registry(Cons(IslandHandler(name, "client", update_fn, render_fn, Some(merge_fn), None), handlers))
@@ -202,7 +202,7 @@ mod IslandSocket do
   parent state_json. This is called when a child island dispatches an event
   upward via the runtime's parent-child tree-walk.
   """
-  fn register_with_child_handler(reg : Registry, name : String, update_fn : (String, String) -> String, render_fn : String -> String, child_fn : (String, String, String) -> String) : Registry do
+  fn register_with_child_handler(reg : Registry needs c, name : String, update_fn : (String, String) -> String needs c, render_fn : String -> String needs c, child_fn : (String, String, String) -> String needs c) : (Registry needs c) do
     match reg do
     Registry(handlers) ->
       Registry(Cons(IslandHandler(name, "client", update_fn, render_fn, None, Some(child_fn)), handlers))
@@ -215,7 +215,7 @@ mod IslandSocket do
   Used when the parent island needs to receive events dispatched upward by
   child islands. child_fn receives (state_json, event_name, payload_json).
   """
-  fn register_with_event_handler(reg : Registry, name : String, update_fn : (String, String) -> String, render_fn : String -> String, child_fn : (String, String, String) -> String) : Registry do
+  fn register_with_event_handler(reg : Registry needs c, name : String, update_fn : (String, String) -> String needs c, render_fn : String -> String needs c, child_fn : (String, String, String) -> String needs c) : (Registry needs c) do
     match reg do
     Registry(handlers) ->
       Registry(Cons(IslandHandler(name, "client", update_fn, render_fn, None, Some(child_fn)), handlers))
@@ -225,7 +225,7 @@ mod IslandSocket do
   doc """
   Register an island module with both a merge function and a handle_child_event function.
   """
-  fn register_full(reg : Registry, name : String, update_fn : (String, String) -> String, render_fn : String -> String, merge_fn : (String, String) -> String, child_fn : (String, String, String) -> String) : Registry do
+  fn register_full(reg : Registry needs c, name : String, update_fn : (String, String) -> String needs c, render_fn : String -> String needs c, merge_fn : (String, String) -> String needs c, child_fn : (String, String, String) -> String needs c) : (Registry needs c) do
     match reg do
     Registry(handlers) ->
       Registry(Cons(IslandHandler(name, "client", update_fn, render_fn, Some(merge_fn), Some(child_fn)), handlers))
@@ -233,7 +233,7 @@ mod IslandSocket do
   end
 
   doc "Look up a handler by module name. Returns Some(handler) or None."
-  fn find_handler(reg : Registry, name : String) : Option(IslandHandler) do
+  fn find_handler(reg : Registry needs c, name : String) : (Option(IslandHandler) needs c) do
     match reg do
     Registry(handlers) -> find_in_list(handlers, name)
     end
@@ -247,7 +247,7 @@ mod IslandSocket do
   end
 
   doc "Return true if the registry has a child event handler registered for the given island."
-  fn has_event_handler(reg : Registry, name : String) : Bool do
+  fn has_event_handler(reg : Registry needs c, name : String) : Bool do
     match find_handler(reg, name) do
     Some(h) ->
       match h do
@@ -372,7 +372,7 @@ mod IslandSocket do
   browsers do not enforce the same-origin policy on WebSocket connections,
   so the server must validate the Origin itself.
   """
-  fn plug(cfg : SocketConfig, registry : Registry) : ((Conn needs c) -> (Conn needs (c, IO)) needs (c, IO)) do
+  fn plug(cfg : SocketConfig, registry : Registry needs c) : ((Conn needs c) -> (Conn needs (c, IO)) needs (c, IO)) do
     let socket_path = config_path(cfg)
     let allowed     = config_allowed_origins(cfg)
     fn conn -> do
@@ -683,7 +683,7 @@ mod IslandSocket do
     let (store2, responses) = IslandSocket.process_msg_for_test(init, store, reg)
     -- responses contains render + state JSON strings
   """
-  fn process_msg_for_test(text : String, store : IslandState, registry : Registry) : (IslandState, List(String)) do
+  fn process_msg_for_test(text : String, store : IslandState, registry : Registry needs c) : (IslandState, List(String)) needs c do
     dispatch_text(text, store, registry)
   end
 

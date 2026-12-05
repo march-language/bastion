@@ -1,0 +1,77 @@
+-- ci/callback_captures.march: copied into the app ci/check_new_app.sh
+-- generates, so its `forge check` holds these calls to bastion's written
+-- signatures (test modules are not held to them, so a test cannot).
+--
+-- Every callback here reaches IO.Console through `logged`. A callback
+-- parameter written bare (`handler : Conn -> Conn`) captures nothing since
+-- March 0.9.0 and rejects it with `capture_into_pure`; the parameters take a
+-- capture variable instead (`handler : Conn -> Conn needs c`).
+mod CiApp.CallbackCaptures do
+  needs IO.Console
+
+  pfn logged(s : String) : String do
+    let _ = if String.is_empty(s) do println("unreachable") else Ok(()) end
+    s
+  end
+
+  pfn logged_conn(conn) do
+    let _ = logged("conn")
+    conn
+  end
+
+  fn routes(conn) do
+    let r = Router.new()
+      |> Router.get("/", fn c -> logged_conn(c))
+      |> Router.post("/p", fn c -> logged_conn(c))
+      |> Router.put("/p", fn c -> logged_conn(c))
+      |> Router.patch("/p", fn c -> logged_conn(c))
+      |> Router.delete("/p", fn c -> logged_conn(c))
+      |> Router.action(:get, "/a", fn c -> Controller.ActionOk(logged_conn(c)))
+      |> Router.fallback(fn c -> fn ar -> logged_conn(c))
+    let sub = Router.new() |> Router.get("/s", fn c -> logged_conn(c))
+    let plug = Router.to_plug(Router.scope(r, "/api", sub))
+    plug(conn)
+  end
+
+  fn serve() do
+    BastionServer.start_plug(fn c -> logged_conn(c), Bastion.default_opts(4000))
+  end
+
+  fn health(conn) do
+    let chk = Bastion.Health.check("db", fn _ -> match logged("p") do _ -> Ok(()) end)
+    Bastion.Health.plug_with_checks(conn, [chk])
+  end
+
+  fn islands(conn) do
+    let reg =
+      IslandSocket.new_registry()
+      |> IslandSocket.register("A", fn t -> logged("u"), fn s -> logged(s))
+      |> IslandSocket.register_with_dataflow("B", fn t -> logged("u"), fn s -> logged(s), "server")
+      |> IslandSocket.register_with_merge("C", fn t -> logged("u"), fn s -> logged(s), fn t -> logged("m"))
+      |> IslandSocket.register_with_child_handler("D", fn t -> logged("u"), fn s -> logged(s), fn t -> logged("c"))
+      |> IslandSocket.register_full("E", fn t -> logged("u"), fn s -> logged(s), fn t -> logged("m"), fn t -> logged("c"))
+    let p = IslandSocket.plug(IslandSocket.SocketConfig("/ws", Nil), reg)
+    p(conn)
+  end
+
+  fn validate() do
+    Islands.validate_server_island(fn s -> logged(s), "{}")
+  end
+
+  fn idempotent(conn) do
+    Bastion.Idempotency.protect(conn, fn () -> logged_conn(conn))
+  end
+
+  fn pubsub() do
+    Bastion.PubSub.subscribe("t", "s", fn a -> fn b -> match logged(a ++ b) do _ -> () end)
+  end
+
+  fn channel() do
+    let cc = Bastion.Channel.new_conn("t", "c", fn a -> fn b -> match logged(a ++ b) do _ -> () end)
+    Bastion.Channel.topic(Bastion.Channel.assign(cc, "k", "v"))
+  end
+
+  fn cmd() do
+    Bastion.Cmd.http_get("/x", fn b -> logged(b))
+  end
+end

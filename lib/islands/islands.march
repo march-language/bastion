@@ -411,7 +411,7 @@ mod Islands do
   Calls render_fn(state_json) and runs validate_server_html on the result.
   Returns Ok(html) or Err(message).
   """
-  fn validate_server_island(render_fn : String -> String, state_json : String) : Result(String, String) do
+  fn validate_server_island(render_fn : String -> String needs c, state_json : String) : Result(String, String) needs c do
     let html = render_fn(state_json)
     validate_server_html(html)
   end

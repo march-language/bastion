@@ -64,7 +64,7 @@ mod Bastion.Idempotency do
 
       let c = Bastion.Idempotency.protect(conn, fn () -> router_plug(conn) end)
   """
-  fn protect(conn, handler_fn : () -> Conn) do
+  fn protect(conn, handler_fn : () -> Conn needs c) needs c do
     protect_with(conn, handler_fn, default_opts())
   end
 
@@ -78,7 +78,7 @@ mod Bastion.Idempotency do
       let c = Bastion.Idempotency.protect_with(conn, fn () -> router(conn) end,
                 Bastion.Idempotency.opts(3600, scope_key))
   """
-  fn protect_with(conn, handler_fn : () -> Conn, opts : IdempotencyOpts) do
+  fn protect_with(conn, handler_fn : () -> Conn needs c, opts : IdempotencyOpts) needs c do
     -- Only apply to POST and PUT
     let method = HttpServer.method(conn)
     if method != :post && method != :put do
