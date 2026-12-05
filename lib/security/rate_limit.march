@@ -140,26 +140,53 @@ mod RateLimit do
   -- (the transport peer address) was never high-cardinality behind a single
   -- reverse proxy/tunnel, which is presumably why this went unnoticed.
   --
-  -- Fix: an LRU ring of the MAX_TRACKED_KEYS most-recently-touched keys,
-  -- stored under a fixed sentinel key in the SAME table (a single reused
-  -- key, not itself a leak risk). Touching a key moves it to the front;
-  -- evicting the least-recently-used key past the cap issues an explicit
-  -- `Vault.drop` so its bucket entry is actually freed. Bounded cost per
-  -- call (O(MAX_TRACKED_KEYS) list work, not O(total requests ever)).
-  pfn rl_lru_sentinel() do "__rl_lru_keys__" end
+  -- Fix: an LRU list of the MAX_TRACKED_KEYS most-recently-touched keys per
+  -- counter table. Touching a key moves it to the front; evicting the
+  -- least-recently-used key past the cap issues an explicit `Vault.drop` so
+  -- its bucket entry is actually freed. Bounded cost per call
+  -- (O(MAX_TRACKED_KEYS) list work, not O(total requests ever)).
+  --
+  -- The LRU list lives in its own `Vault(List(String))` table, NOT under a
+  -- sentinel key in the counter table. The counter table is a
+  -- `Vault(List(Int))`, and Vault keys are polymorphic: storing the
+  -- `List(String)` of keys in it unified the key type with Int, so compiled
+  -- code encoded every key by its pointer value. A key string built fresh
+  -- per request (every real header value, anything made with `++`) then
+  -- landed in a new bucket each time and the limiter never counted; only
+  -- literals and reused string objects worked. The counter table holds one
+  -- extra entry, `rl_table_id_key()` → `[id]`, which names that table's LRU
+  -- list in the shared LRU table.
+  pfn rl_table_id_key() do "__rl_table_id__" end
   pfn rl_max_tracked_keys() do 2000 end
 
-  pfn touch_lru(table, k) do
-    let sentinel  = rl_lru_sentinel()
-    let current   = match Vault.get(table, sentinel) do Some(ks) -> ks | None -> [] end
+  -- The counter table's id, minted on first use from a shared counter.
+  -- `put_new` makes the first writer win if two requests race to mint one.
+  pfn rl_table_id(table : Vault(List(Int))) : Int do
+    match Vault.get(table, rl_table_id_key()) do
+    Some(Cons(id, _)) -> id
+    _ ->
+      let ids : Vault(Int) = Authority.must(Vault.open("bastion:rate_limit_table_ids"))
+      let minted = Vault.incr(ids, "next", 1)
+      let _ = Vault.put_new(table, rl_table_id_key(), [minted])
+      match Vault.get(table, rl_table_id_key()) do
+      Some(Cons(id, _)) -> id
+      _                 -> minted
+      end
+    end
+  end
+
+  pfn touch_lru(table : Vault(List(Int)), k : String) do
+    let lru : Vault(List(String)) = Authority.must(Vault.open("bastion:rate_limit_lru"))
+    let slot      = "t" ++ int_to_string(rl_table_id(table))
+    let current   = match Vault.get(lru, slot) do Some(ks) -> ks | None -> [] end
     let without_k = List.filter(current, fn x -> x != k)
     let touched   = Cons(k, without_k)
     if List.length(touched) > rl_max_tracked_keys() do
       let evicted = List.last(touched)
       let _ = Vault.drop(table, evicted)
-      Vault.set(table, sentinel, List.drop_last(touched))
+      Vault.set(lru, slot, List.drop_last(touched))
     else
-      Vault.set(table, sentinel, touched)
+      Vault.set(lru, slot, touched)
     end
   end
 
@@ -182,7 +209,7 @@ mod RateLimit do
       end
   """
   fn check(conn, table, key_fn, limit : Int, window_secs : Int) do
-    let k          = key_fn(conn)
+    let k : String = key_fn(conn)
     let now_ms     = Authority.must(System.now_ms())
     let window_ms  = window_secs * 1000
     let cutoff     = now_ms - window_ms
