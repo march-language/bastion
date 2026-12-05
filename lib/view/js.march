@@ -244,7 +244,7 @@ mod Bastion.JS do
         CustomEvent(JS.to_string(JS.event_detail(ev)) |> Option.unwrap_or(""))
       end)
   """
-  fn add_event_listener(el : JsElement, event_name : String, handler : JsEvent -> a) do
+  fn add_event_listener(el : JsElement, event_name : String, handler : JsEvent -> a needs c) needs c do
     let (JsElement(el_ref)) = el
     let _ = _js_add_event_listener(el_ref, event_name, handler)
     ()

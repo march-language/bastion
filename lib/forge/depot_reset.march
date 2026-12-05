@@ -14,8 +14,11 @@ mod Forge.DepotReset do
 
   needs IO.Console
   needs IO.Process
+  needs IO.Clock
+  needs IO.FileRead
+  needs IO.FileWrite
 
-  fn main() needs IO.Console, IO.Process do
+  fn main() needs IO.Console, IO.Process, IO.Clock, IO.FileRead, IO.FileWrite do
     match CmdDepot.reset() do
     Ok(_)    -> ()
     Err(msg) -> do

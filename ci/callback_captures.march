@@ -74,4 +74,31 @@ mod CiApp.CallbackCaptures do
   fn cmd() do
     Bastion.Cmd.http_get("/x", fn b -> logged(b))
   end
+
+  fn controller(conn) do
+    let c1 = Controller.action(conn, fn c -> Controller.ActionOk(logged_conn(c)))
+    let c2 = Controller.render(c1, 200, fn c -> logged("page"))
+    let c3 = Controller.render_ok(c2, fn c -> logged("page"))
+    let c4 = Controller.render_iolist(c3, 200, fn c -> IOList.from_string(logged("page")))
+    Controller.render_iolist_ok(c4, fn c -> IOList.from_string(logged("page")))
+  end
+
+  fn middleware(conn) do
+    Middleware.pipeline([fn c -> logged_conn(c)], conn)
+  end
+
+  fn channel_routes() do
+    let routes =
+      Bastion.ChannelServer.new_routes()
+      |> Bastion.ChannelServer.add_route("room:",
+           fn cc -> fn t -> fn p -> match logged(t ++ p) do _ -> Ok(cc) end,
+           fn cc -> fn e -> fn p -> match logged(e ++ p) do _ -> cc end)
+    Bastion.ChannelServer.plug(routes)
+  end
+
+  fn cmd_map() do
+    let c = Bastion.Cmd.http_get("/x", fn b -> logged(b))
+    let m = Bastion.Cmd.map(c, fn s -> logged(s))
+    Bastion.Cmd.is_none(Bastion.Cmd.batch([m, c]))
+  end
 end

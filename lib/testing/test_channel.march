@@ -100,7 +100,7 @@ mod Bastion.Test.Channel do
       TestChannel.assert_broadcast("room:general", "message:new", "{...}")
       stop()
   """
-  fn intercept(topic : String) : () -> () do
+  fn intercept(topic : String) : (() -> () needs IO) do
     let table  = capture_vault()
     let sub_id = "_test_intercept_" ++ topic
     let sub_fn = fn (event, payload_json) ->
