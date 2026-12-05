@@ -1,56 +1,57 @@
-mod RateLimit do
+-- lib/rate_limit.march — Sliding window rate limiter for Bastion.
+--
+-- Protects sensitive endpoints (login, register, password reset) from brute
+-- force and abuse using a sliding window counter stored in a Vault table.
+--
+-- Algorithm:
+--   Each (endpoint_key, client_key) pair maps to a list of timestamps (ms).
+--   On each request:
+--     1. Read the list from Vault; filter out timestamps older than the window.
+--     2. Append the current timestamp.
+--     3. Write back with a TTL of `window_secs + 1`.
+--     4. If length > limit → 429 Too Many Requests.
+--
+-- The filtered list serves as its own cleanup — old hits fall off naturally.
+-- Because the write always updates the TTL, entries for active callers remain
+-- in Vault; entries for quiet callers expire automatically.
+--
+-- ## Usage
+--
+--   -- Open a dedicated table at startup (in your supervisor or app.march):
+--   let rate_table : Vault(List(Int)) = Authority.must(Vault.open("rate_limits"))
+--
+--   -- In a router handler:
+--   match RateLimit.check(conn, rate_table, RateLimit.ip_key, 5, 60) do
+--   Ok(conn)    -> AuthController.login(conn)
+--   Error(conn) -> conn
+--   end
+--
+--   -- Or use the middleware helper for clean pipeline composition:
+--   conn
+--   |> RateLimit.limit(rate_table, RateLimit.ip_key, 5, 60)
+--   |> AuthController.login()
+--
+-- ## Headers set on every response (success and 429)
+--
+--   x-ratelimit-limit     — configured maximum
+--   x-ratelimit-remaining — remaining requests in the current window
+--   x-ratelimit-reset     — Unix timestamp (seconds) when the window resets
+--
+-- On 429 responses, `retry-after` is also set to the number of seconds until
+-- the oldest request in the window expires.
 
-  -- lib/rate_limit.march — Sliding window rate limiter for Bastion.
-  --
-  -- Protects sensitive endpoints (login, register, password reset) from brute
-  -- force and abuse using a sliding window counter stored in a Vault table.
-  --
-  -- Algorithm:
-  --   Each (endpoint_key, client_key) pair maps to a list of timestamps (ms).
-  --   On each request:
-  --     1. Read the list from Vault; filter out timestamps older than the window.
-  --     2. Append the current timestamp.
-  --     3. Write back with a TTL of `window_secs + 1`.
-  --     4. If length > limit → 429 Too Many Requests.
-  --
-  -- The filtered list serves as its own cleanup — old hits fall off naturally.
-  -- Because the write always updates the TTL, entries for active callers remain
-  -- in Vault; entries for quiet callers expire automatically.
-  --
-  -- ## Usage
-  --
-  --   -- Open a dedicated table at startup (in your supervisor or app.march):
-  --   let rate_table : Vault(List(Int)) = Authority.must(Vault.open("rate_limits"))
-  --
-  --   -- In a router handler:
-  --   match RateLimit.check(conn, rate_table, RateLimit.ip_key, 5, 60) do
-  --   Ok(conn)    -> AuthController.login(conn)
-  --   Error(conn) -> conn
-  --   end
-  --
-  --   -- Or use the middleware helper for clean pipeline composition:
-  --   conn
-  --   |> RateLimit.limit(rate_table, RateLimit.ip_key, 5, 60)
-  --   |> AuthController.login()
-  --
-  -- ## Headers set on every response (success and 429)
-  --
-  --   x-ratelimit-limit     — configured maximum
-  --   x-ratelimit-remaining — remaining requests in the current window
-  --   x-ratelimit-reset     — Unix timestamp (seconds) when the window resets
-  --
-  -- On 429 responses, `retry-after` is also set to the number of seconds until
-  -- the oldest request in the window expires.
+mod RateLimit do
   -- march main enforces the capability ceiling at codegen: a module's
   -- emitted code must stay within its own `needs`. Declared here so
   -- downstream projects can `forge build` against a current toolchain.
   needs IO.Mut
+
   needs IO.Clock
   needs IO.NetListen
-
   import Conn
 
   -- ── Key helpers ───────────────────────────────────────────────────────────
+
   doc """
   Built-in key function: use the client IP address as the rate limit key.
 
@@ -87,39 +88,36 @@ mod RateLimit do
     let peer = ip_key(conn)
     match List.member(trusted_proxies, peer) do
     false -> peer
-    true -> do
+    true  ->
       match HttpServer.get_req_header(conn, "x-forwarded-for") do
-      None -> peer
-      Some(v) -> do
-        let hops =
-          List.filter(List.map(String.split(v, ","), fn h -> String.trim(h)), fn h -> !String.is_empty(h))
+      None    -> peer
+      Some(v) ->
+        let hops = List.filter(
+          List.map(String.split(v, ","), fn h -> String.trim(h)),
+          fn h -> not(String.is_empty(h))
+        )
         match hops do
         Nil -> peer
-        Cons(leftmost, _) -> do
+        Cons(leftmost, _) ->
           match first_untrusted(List.reverse(hops), trusted_proxies) do
           Some(client) -> client
-          None -> leftmost
+          None         -> leftmost   -- whole chain is trusted proxies
           end
         end
-        end
       end
-      end
-    end
     end
   end
 
-  -- whole chain is trusted proxies
   -- Walk hops right-to-left (callers pass the reversed XFF list) and return
   -- the first address that is not a trusted proxy.
   pfn first_untrusted(hops_rev : List(String), trusted : List(String)) : Option(String) do
     match hops_rev do
     Nil -> None
-    Cons(h, rest) -> do
+    Cons(h, rest) ->
       match List.member(trusted, h) do
-      true -> first_untrusted(rest, trusted)
+      true  -> first_untrusted(rest, trusted)
       false -> Some(h)
       end
-    end
     end
   end
 
@@ -158,53 +156,42 @@ mod RateLimit do
   -- literals and reused string objects worked. The counter table holds one
   -- extra entry, `rl_table_id_key()` → `[id]`, which names that table's LRU
   -- list in the shared LRU table.
-  pfn rl_table_id_key() do
-    "__rl_table_id__"
-  end
-
-  pfn rl_max_tracked_keys() do
-    2000
-  end
+  pfn rl_table_id_key() do "__rl_table_id__" end
+  pfn rl_max_tracked_keys() do 2000 end
 
   -- The counter table's id, minted on first use from a shared counter.
   -- `put_new` makes the first writer win if two requests race to mint one.
   pfn rl_table_id(table : Vault(List(Int))) : Int do
     match Vault.get(table, rl_table_id_key()) do
     Some(Cons(id, _)) -> id
-    _ -> do
+    _ ->
       let ids : Vault(Int) = Authority.must(Vault.open("bastion:rate_limit_table_ids"))
       let minted = Vault.incr(ids, "next", 1)
       let _ = Vault.put_new(table, rl_table_id_key(), [minted])
       match Vault.get(table, rl_table_id_key()) do
       Some(Cons(id, _)) -> id
-      _ -> minted
+      _                 -> minted
       end
-    end
     end
   end
 
   pfn touch_lru(table : Vault(List(Int)), k : String) do
     let lru : Vault(List(String)) = Authority.must(Vault.open("bastion:rate_limit_lru"))
-    let slot = "t" ++ int_to_string(rl_table_id(table))
-    let current =
-      match Vault.get(lru, slot) do
-      Some(ks) -> ks
-      None -> []
-      end
+    let slot      = "t" ++ int_to_string(rl_table_id(table))
+    let current   = match Vault.get(lru, slot) do Some(ks) -> ks | None -> [] end
     let without_k = List.filter(current, fn x -> x != k)
-    let touched = Cons(k, without_k)
+    let touched   = Cons(k, without_k)
     if List.length(touched) > rl_max_tracked_keys() do
-      do
-        let evicted = List.last(touched)
-        let _ = Vault.drop(table, evicted)
-        Vault.set(lru, slot, List.drop_last(touched))
-      end
+      let evicted = List.last(touched)
+      let _ = Vault.drop(table, evicted)
+      Vault.set(lru, slot, List.drop_last(touched))
     else
       Vault.set(lru, slot, touched)
     end
   end
 
   -- ── Core check ────────────────────────────────────────────────────────────
+
   doc """
   Check whether the request is within the rate limit.
 
@@ -223,56 +210,55 @@ mod RateLimit do
   """
   fn check(conn, table, key_fn, limit : Int, window_secs : Int) do
     let k : String = key_fn(conn)
-    let now_ms = Authority.must(System.now_ms())
-    let window_ms = window_secs * 1000
-    let cutoff = now_ms - window_ms
-    let existing =
-      match Vault.get(table, k) do
+    let now_ms     = Authority.must(System.now_ms())
+    let window_ms  = window_secs * 1000
+    let cutoff     = now_ms - window_ms
+
+    -- KNOWN RACE: this is a get → filter → append → set sequence across three
+    -- separate Vault operations and is not atomic.  Concurrent requests for the
+    -- same key can each read the pre-write list, both pass the limit check, and
+    -- both store a winning value — under high concurrency, up to N concurrent
+    -- requests can each count at most the requests the others haven't written yet.
+    -- The practical impact is slightly lenient limiting under burst load, not a
+    -- security hole.  A true fix needs either an atomic Vault closure primitive
+    -- (Vault.update_or_insert) or a per-bucket counter-based approach.
+    let existing   = match Vault.get(table, k) do
       Some(ts) -> ts
-      None -> []
+      None     -> []
       end
-    let live = List.filter(existing, fn t -> t > cutoff)
-    let updated = List.append(live, [now_ms])
-    let count = List.length(updated)
+    let live       = List.filter(existing, fn t -> t > cutoff)
+    let updated    = List.append(live, [now_ms])
+    let count      = List.length(updated)
+
+    -- Write back with TTL so entries for quiet clients expire automatically
+    -- (in the sense of no longer counting toward the limit — the node itself
+    -- is only actually freed by touch_lru's eviction, see above).
     let _ = touch_lru(table, k)
     Vault.set_ttl(table, k, updated, window_secs + 1)
-    let remaining = if count > limit do 0 else limit - count end
-    let now_secs = now_ms / 1000
-    let reset_secs =
-      match updated do
-      Nil -> now_secs + window_secs
-      Cons(oldest, _) -> oldest / 1000 + window_secs
+
+    let remaining  = if count > limit do 0 else limit - count end
+    let now_secs   = now_ms / 1000
+    let reset_secs = match updated do
+      Nil          -> now_secs + window_secs
+      Cons(oldest, _) -> (oldest / 1000) + window_secs
       end
-    let conn2 =
-      conn
-        |> HttpServer.put_resp_header("x-ratelimit-limit", int_to_string(limit))
-        |> HttpServer.put_resp_header("x-ratelimit-remaining", int_to_string(remaining))
-        |> HttpServer.put_resp_header("x-ratelimit-reset", int_to_string(reset_secs))
-    if count <= limit do
-      Ok(conn2)
+
+    let conn2 = conn
+      |> HttpServer.put_resp_header("x-ratelimit-limit",     int_to_string(limit))
+      |> HttpServer.put_resp_header("x-ratelimit-remaining", int_to_string(remaining))
+      |> HttpServer.put_resp_header("x-ratelimit-reset",     int_to_string(reset_secs))
+
+    if count <= limit do Ok(conn2)
     else
-      do
-        let retry_after = reset_secs - now_secs
-        let halted =
-          HttpServer.put_resp_header(conn2, "retry-after", int_to_string(retry_after))
-            |> HttpServer.send_resp(429, "Too Many Requests")
-            |> HttpServer.halt()
-        Err(halted)
-      end
+      let retry_after = reset_secs - now_secs
+      let halted =
+        HttpServer.put_resp_header(conn2, "retry-after", int_to_string(retry_after))
+        |> HttpServer.send_resp(429, "Too Many Requests")
+        |> HttpServer.halt()
+      Err(halted)
     end
   end
 
-  -- KNOWN RACE: this is a get → filter → append → set sequence across three
-  -- separate Vault operations and is not atomic.  Concurrent requests for the
-  -- same key can each read the pre-write list, both pass the limit check, and
-  -- both store a winning value — under high concurrency, up to N concurrent
-  -- requests can each count at most the requests the others haven't written yet.
-  -- The practical impact is slightly lenient limiting under burst load, not a
-  -- security hole.  A true fix needs either an atomic Vault closure primitive
-  -- (Vault.update_or_insert) or a per-bucket counter-based approach.
-  -- Write back with TTL so entries for quiet clients expire automatically
-  -- (in the sense of no longer counting toward the limit — the node itself
-  -- is only actually freed by touch_lru's eviction, see above).
   doc """
   Middleware variant of `check/5` for use in pipeline composition.
 
@@ -288,7 +274,7 @@ mod RateLimit do
   """
   fn limit(conn, table, key_fn, max_requests : Int, window_secs : Int) do
     match check(conn, table, key_fn, max_requests, window_secs) do
-    Ok(conn2) -> conn2
+    Ok(conn2)    -> conn2
     Err(halted) -> halted
     end
   end
