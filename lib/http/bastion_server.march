@@ -28,7 +28,7 @@ mod BastionServer do
   Example:
     BastionServer.start(router, Bastion.default_opts(4000))
   """
-  fn start(router : Router, opts : Opts) : Unit do
+  fn start(router : Router needs c, opts : Opts) : Unit needs c do
     start_plug(Router.to_plug(router), opts)
   end
 
@@ -43,7 +43,7 @@ mod BastionServer do
       Middleware.pipeline([Middleware.logger, static_plug, Router.to_plug(router)], conn)
     BastionServer.start_plug(pipeline, Bastion.default_opts(4000))
   """
-  fn start_plug(plug : Conn -> Conn, opts : Opts) : Unit do
+  fn start_plug(plug : Conn -> Conn needs c, opts : Opts) : Unit needs c do
     let wrapped = fn conn -> run_after_send(safe_call_plug(plug, conn))
     match opts do
     Opts(port, mc, it) -> do
@@ -63,7 +63,7 @@ mod BastionServer do
   Example:
     BastionServer.start_plug_at("127.0.0.1", pipeline, Bastion.default_opts(4000))
   """
-  fn start_plug_at(host : String, plug : Conn -> Conn, opts : Opts) : Unit do
+  fn start_plug_at(host : String, plug : Conn -> Conn needs c, opts : Opts) : Unit needs c do
     HttpServer.bind_host(host)
     start_plug(plug, opts)
   end
@@ -73,7 +73,7 @@ mod BastionServer do
   Returns an integer handle that can be passed to BastionServer.wait_for/1.
   Useful for integration tests — lets the test drive request count.
   """
-  fn spawn_n(router : Router, opts : Opts, n : Int) : Int do
+  fn spawn_n(router : Router needs c, opts : Opts, n : Int) : Int needs c do
     match opts do
     Opts(port, mc, it) -> do
       let router_plug = Router.to_plug(router)

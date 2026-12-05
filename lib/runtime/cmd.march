@@ -108,7 +108,7 @@ mod Bastion.Cmd do
 
       Cmd.http_get("/api/users", fn body -> GotUsers(body) end)
   """
-  fn http_get(url : String, handler : String -> a) : Cmd(a) do
+  fn http_get(url : String, handler : String -> a needs c) : (Cmd(a) needs c) do
     CmdHttpGet(url, handler)
   end
 
@@ -117,7 +117,7 @@ mod Bastion.Cmd do
 
       Cmd.http_post("/api/items", "{\"name\":\"Alice\"}", fn body -> Created(body) end)
   """
-  fn http_post(url : String, body : String, handler : String -> a) : Cmd(a) do
+  fn http_post(url : String, body : String, handler : String -> a needs c) : (Cmd(a) needs c) do
     CmdHttpPost(url, body, handler)
   end
 
@@ -199,7 +199,7 @@ mod Bastion.Cmd do
 
       Cmd.load_local("theme", fn opt -> LoadedTheme(Option.unwrap_or(opt, "light")) end)
   """
-  fn load_local(key : String, handler : Option(String) -> a) : Cmd(a) do
+  fn load_local(key : String, handler : Option(String) -> a needs c) : (Cmd(a) needs c) do
     CmdLoadLocal(key, handler)
   end
 

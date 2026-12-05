@@ -82,7 +82,7 @@ mod Router do
       end
     )
   """
-  fn fallback(router : Router, handler : Conn -> ActionResult -> Conn) : Router do
+  fn fallback(router : Router needs c, handler : Conn -> ActionResult -> Conn needs c) : (Router needs c) do
     match router do
     Router(routes, _) -> Router(routes, Fallback(handler))
     end
@@ -98,27 +98,27 @@ mod Router do
   Example:
     Router.get(router, "/users/:id", show_user)
   """
-  fn get(router : Router, pattern : String, handler : Conn -> Conn) : Router do
+  fn get(router : Router needs c, pattern : String, handler : Conn -> Conn needs c) : (Router needs c) do
     add_route(router, :get, pattern, handler)
   end
 
   doc "Register a POST handler for the given path pattern."
-  fn post(router : Router, pattern : String, handler : Conn -> Conn) : Router do
+  fn post(router : Router needs c, pattern : String, handler : Conn -> Conn needs c) : (Router needs c) do
     add_route(router, :post, pattern, handler)
   end
 
   doc "Register a PUT handler for the given path pattern."
-  fn put(router : Router, pattern : String, handler : Conn -> Conn) : Router do
+  fn put(router : Router needs c, pattern : String, handler : Conn -> Conn needs c) : (Router needs c) do
     add_route(router, :put, pattern, handler)
   end
 
   doc "Register a PATCH handler for the given path pattern."
-  fn patch(router : Router, pattern : String, handler : Conn -> Conn) : Router do
+  fn patch(router : Router needs c, pattern : String, handler : Conn -> Conn needs c) : (Router needs c) do
     add_route(router, :patch, pattern, handler)
   end
 
   doc "Register a DELETE handler for the given path pattern."
-  fn delete(router : Router, pattern : String, handler : Conn -> Conn) : Router do
+  fn delete(router : Router needs c, pattern : String, handler : Conn -> Conn needs c) : (Router needs c) do
     add_route(router, :delete, pattern, handler)
   end
 
@@ -133,7 +133,7 @@ mod Router do
   Example:
     Router.action(router, Get, "/users/:id", fn conn -> UserController.show(conn))
   """
-  fn action(router : Router, method : Atom, pattern : String, handler : Conn -> ActionResult) : Router do
+  fn action(router : Router needs c, method : Atom, pattern : String, handler : Conn -> ActionResult needs c) : (Router needs c) do
     match router do
     Router(routes, fb) -> do
       let segs = split_path(pattern)
@@ -151,7 +151,7 @@ mod Router do
   Example:
     Router.scope(router, "/api", api_sub_router)
   """
-  fn scope(router : Router, prefix : String, sub_router : Router) : Router do
+  fn scope(router : Router needs c, prefix : String, sub_router : Router needs c) : (Router needs c) do
     let prefix_segs = split_path(prefix)
     match sub_router do
     Router(sub_routes, _) -> do
@@ -173,7 +173,7 @@ mod Router do
   the handler. If no route matches, the router's fallback is invoked with
   a 404 error — so the fallback acts as the last arm of the match.
   """
-  fn dispatch(router : Router, conn : Conn needs c) : (Conn needs c) needs c do
+  fn dispatch(router : Router needs c, conn : Conn needs c) : (Conn needs c) needs c do
     match router do
     Router(routes, fb) -> do
       let meth      = HttpServer.method(conn)
@@ -187,7 +187,7 @@ mod Router do
   Convert a Router into a plug function (Conn -> Conn).
   Pass the result to HttpServer.plug/2 or Bastion.start/2.
   """
-  fn to_plug(router : Router) : ((Conn needs c) -> (Conn needs c) needs c) do
+  fn to_plug(router : Router needs c) : ((Conn needs c) -> (Conn needs c) needs c) do
     fn conn -> dispatch(router, conn)
   end
 

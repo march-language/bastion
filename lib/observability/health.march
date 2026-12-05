@@ -82,7 +82,7 @@ mod Bastion.Health do
         end
       end)
   """
-  fn check(name : String, probe : () -> Result((), String)) : Check do
+  fn check(name : String, probe : () -> Result((), String) needs c) : (Check needs c) do
     Check(name, probe)
   end
 
@@ -105,7 +105,7 @@ mod Bastion.Health do
   returns 200.  If any check fails, returns 503 {"status":"unhealthy"}.  If
   draining, returns 503 {"status":"draining"} (checks are skipped).
   """
-  fn plug_with_checks(conn, checks : List(Check)) do
+  fn plug_with_checks(conn, checks : List(Check) needs c) needs c do
     if HttpServer.path(conn) == "/health" do
       if draining() do
         health_respond(conn, 503, "draining", [])

@@ -18,6 +18,8 @@ grep -qx "bastion = \"$version\"" forge.toml || {
 
 sed -i.bak "s|^bastion = .*|bastion = { path = \"$root\" }|" forge.toml
 cp "$root/.march-version" .
+# Calls that hand bastion capturing callbacks: see the file.
+cp "$root/ci/callback_captures.march" lib/
 forge deps
 forge check
 forge build

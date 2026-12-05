@@ -80,7 +80,7 @@ mod FallbackController do
     -- Later, in a handler:
     my_fallback(conn, some_action(conn))
   """
-  fn new(handler : Conn -> ActionResult -> Conn) : Conn -> ActionResult -> Conn do
+  fn new(handler : Conn -> ActionResult -> Conn needs c) : (Conn -> ActionResult -> Conn needs c) do
     handler
   end
 
