@@ -23,6 +23,8 @@ import Static
 import IslandCss
 import IslandAssets
 import Islands
+import RateLimit
+import Vault
 import Bastion.Test
 alias Bastion.Session as BSession
 
@@ -486,6 +488,51 @@ end
   end
 
   -- ── ErrorView ─────────────────────────────────────────────────────
+
+-- ── RateLimit ──
+--
+-- Every request in production brings a NEW key string (a header value, or a
+-- key built with `++`), so these tests mint a fresh string per call. Literal
+-- keys hid a bug where the counter table's LRU sentinel typed keys as Int and
+-- compiled code keyed buckets by pointer: fresh strings never accumulated.
+
+pfn rl_conn_for(ip : String) do
+  make_conn(:get, "/", "", Cons(Http.Header("x-client", ip), Nil), "")
+end
+
+pfn rl_hit(table_name : String, i : Int) do
+  let table : Vault(List(Int)) = Authority.must(Vault.open(table_name))
+  let ip = "10.0.0." ++ int_to_string(7 + i * 0)
+  RateLimit.limit(rl_conn_for(ip), table, fn c -> Option.unwrap_or(HttpServer.get_req_header(c, "x-client"), "none"), 5, 60)
+end
+
+pfn rl_remaining(c) : String do
+  Option.unwrap_or(HttpServer.get_resp_header(c, "x-ratelimit-remaining"), "none")
+end
+
+describe "RateLimit with a fresh key string per request" do
+  test "counts down and returns 429 on the 6th request" do
+    let outs = List.map(List.range(0, 6), fn i -> rl_hit("bastion_test:rl_fresh", i))
+    let rem  = String.join(List.map(outs, fn c -> rl_remaining(c)), ",")
+    Bastion.Test.assert_true(rem == "4,3,2,1,0,0", "remaining was " ++ rem)
+    Bastion.Test.assert_true(HttpServer.status(List.last(outs)) == 429, "6th request is 429")
+  end
+
+  test "keys in one table don't share a bucket" do
+    let table : Vault(List(Int)) = Authority.must(Vault.open("bastion_test:rl_two_keys"))
+    let key_fn = fn c -> Option.unwrap_or(HttpServer.get_req_header(c, "x-client"), "none")
+    let a = RateLimit.limit(rl_conn_for("a" ++ int_to_string(1)), table, key_fn, 5, 60)
+    let b = RateLimit.limit(rl_conn_for("b" ++ int_to_string(1)), table, key_fn, 5, 60)
+    Bastion.Test.assert_true(rl_remaining(a) == "4" && rl_remaining(b) == "4", "a=" ++ rl_remaining(a) ++ " b=" ++ rl_remaining(b))
+  end
+
+  test "two tables counting the same key stay separate" do
+    let _ = rl_hit("bastion_test:rl_sep_a", 0)
+    let _ = rl_hit("bastion_test:rl_sep_a", 1)
+    let b = rl_hit("bastion_test:rl_sep_b", 0)
+    Bastion.Test.assert_true(rl_remaining(b) == "4", "table b remaining " ++ rl_remaining(b))
+  end
+end
 
 describe "ErrorView.status_text" do
   test "400 returns Bad Request" do
