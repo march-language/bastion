@@ -82,11 +82,11 @@ mod Bastion.ChannelServer do
       |> ChannelServer.add_route("system:", MyApp.SysChannel.join,  MyApp.SysChannel.handle_in)
   """
   fn add_route(
-    routes : ChannelRoutes(cc),
+    routes : ChannelRoutes(cc) needs c,
     prefix : String,
-    join_fn : cc -> String -> String -> Result(cc, String),
-    handle_in_fn : cc -> String -> String -> cc
-  ) : ChannelRoutes(cc) do
+    join_fn : cc -> String -> String -> Result(cc, String) needs c,
+    handle_in_fn : cc -> String -> String -> cc needs c
+  ) : (ChannelRoutes(cc) needs c) do
     match routes do
     ChannelRoutes(rs) ->
       ChannelRoutes(List.append(rs, [ChannelRoute(prefix, join_fn, handle_in_fn)]))
@@ -101,7 +101,7 @@ mod Bastion.ChannelServer do
 
   Requests to any other path pass through unchanged.
   """
-  fn plug(routes : ChannelRoutes(Channel.ChannelConn)) do
+  fn plug(routes : ChannelRoutes(Channel.ChannelConn) needs c) do
     plug_at("/_bastion/channel", routes)
   end
 
@@ -110,7 +110,7 @@ mod Bastion.ChannelServer do
 
       HttpServer.plug(ChannelServer.plug_at("/socket/websocket", routes))
   """
-  fn plug_at(path : String, routes : ChannelRoutes(Channel.ChannelConn)) do
+  fn plug_at(path : String, routes : ChannelRoutes(Channel.ChannelConn) needs c) do
     fn conn -> do
       if HttpServer.path(conn) == path do
         WebSocket.upgrade(conn, fn ws_sock ->

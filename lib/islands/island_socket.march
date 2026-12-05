@@ -240,7 +240,7 @@ mod IslandSocket do
   end
 
   doc "Return the dataflow mode string from an island handler."
-  fn handler_dataflow(h : IslandHandler) : String do
+  fn handler_dataflow(h : IslandHandler needs c) : String do
     match h do
     IslandHandler(_, mode, _, _, _, _) -> mode
     end

@@ -12,8 +12,11 @@ mod Forge.DepotRollback do
 
   needs IO.Console
   needs IO.Process
+  needs IO.Clock
+  needs IO.FileRead
+  needs IO.FileWrite
 
-  fn main() needs IO.Console, IO.Process do
+  fn main() needs IO.Console, IO.Process, IO.Clock, IO.FileRead, IO.FileWrite do
     let raw  = Authority.must(Env.get("FORGE_TASK_ARGS", ""))
     let step = match raw do
       "" -> 1

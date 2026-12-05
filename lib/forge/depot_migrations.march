@@ -12,8 +12,9 @@ mod Forge.DepotMigrations do
 
   needs IO.Console
   needs IO.Process
+  needs IO.FileRead
 
-  fn main() needs IO.Console, IO.Process do
+  fn main() needs IO.Console, IO.Process, IO.FileRead do
     match CmdDepot.migrations() do
     Ok(_)    -> ()
     Err(msg) -> do

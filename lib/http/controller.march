@@ -43,7 +43,7 @@ mod Controller do
   Example:
     Controller.action(conn, fn c -> my_action(c))
   """
-  fn action(conn : Conn needs c, handler : Conn -> ActionResult) : (Conn needs c) needs c do
+  fn action(conn : Conn needs c, handler : (Conn needs c) -> (ActionResult needs c) needs c2) : (Conn needs c) needs c, c2 do
     let result = handler(conn)
     match result do
     ActionOk(c) -> c
@@ -59,7 +59,7 @@ mod Controller do
   Example:
     Controller.render(conn, 200, fn c -> home_template(c))
   """
-  fn render(conn : Conn needs c, status : Int, template : Conn -> String) : (Conn needs c) needs c do
+  fn render(conn : Conn needs c, status : Int, template : (Conn needs ()) -> String needs c2) : (Conn needs c) needs c, c2 do
     let html = template(conn)
     Response.html(conn, status, html)
   end
@@ -89,7 +89,7 @@ mod Controller do
   Example:
     Controller.render_ok(conn, fn c -> home_template(c))
   """
-  fn render_ok(conn : Conn needs c, template : Conn -> String) : (Conn needs c) needs c do
+  fn render_ok(conn : Conn needs c, template : (Conn needs ()) -> String needs c2) : (Conn needs c) needs c, c2 do
     render(conn, 200, template)
   end
 
@@ -100,7 +100,7 @@ mod Controller do
   Example:
     Controller.render_iolist(conn, 200, fn c -> ~H"<h1>Hello</h1>")
   """
-  fn render_iolist(conn : Conn needs c, status : Int, template : Conn -> IOList) : (Conn needs c) needs c do
+  fn render_iolist(conn : Conn needs c, status : Int, template : (Conn needs ()) -> IOList needs c2) : (Conn needs c) needs c, c2 do
     let iol = template(conn)
     let html = IOList.to_string(iol)
     Response.html(conn, status, html)
@@ -109,7 +109,7 @@ mod Controller do
   doc """
   Convenience: render an IOList template with 200 OK status.
   """
-  fn render_iolist_ok(conn : Conn needs c, template : Conn -> IOList) : (Conn needs c) needs c do
+  fn render_iolist_ok(conn : Conn needs c, template : (Conn needs ()) -> IOList needs c2) : (Conn needs c) needs c, c2 do
     render_iolist(conn, 200, template)
   end
 

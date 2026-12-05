@@ -14,7 +14,7 @@ mod Middleware do
   Example:
     let conn = Middleware.pipeline([logger, auth, my_handler], conn)
   """
-  fn pipeline(plugs : List(Conn -> Conn), conn : Conn needs c) : (Conn needs c) needs c do
+  fn pipeline(plugs : List((Conn needs c) -> (Conn needs c) needs c), conn : Conn needs c) : (Conn needs c) needs c do
     HttpServer.run_pipeline(conn, plugs)
   end
 

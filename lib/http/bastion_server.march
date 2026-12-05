@@ -64,7 +64,7 @@ mod BastionServer do
     BastionServer.start_plug_at("127.0.0.1", pipeline, Bastion.default_opts(4000))
   """
   fn start_plug_at(host : String, plug : Conn -> Conn needs c, opts : Opts) : Unit needs c do
-    HttpServer.bind_host(host)
+    Authority.must(HttpServer.bind_host(host))
     start_plug(plug, opts)
   end
 
