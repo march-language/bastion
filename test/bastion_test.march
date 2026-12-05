@@ -1,5 +1,4 @@
 mod BastionTest do
-
   needs IO.FileRead
   needs IO.FileWrite
   needs IO.NetListen
@@ -8,118 +7,129 @@ mod BastionTest do
   -- cover what every test module reaches.
   needs IO.Clock
   needs IO.Mut
-  needs IO.Process, IO.Random
 
-  import Router
-  import Middleware
-  import TypedMiddleware
-  import ConnStates
-  import Request
-  import Response
-  import FallbackController
-  import ErrorView
-  import Controller
-  import Static
-  import IslandCss
-  import IslandAssets
-  import Islands
-  import RateLimit
-  import Vault
-  import Bastion.Test
-  alias Bastion.Session, as: BSession
+needs IO.Process, IO.Random
 
-  -- ── Conn construction helpers (for Router / Middleware / etc. tests) ──
-  --
-  -- Tests build HttpServer.Conn values directly, without a live TCP socket.
-  pfn make_conn(meth, path_, qs, req_hdrs, req_body) do
-    let target = if String.is_empty(qs) do path_ else path_ ++ "?" ++ qs end
-    HttpServer.test_conn(meth, target, req_hdrs, req_body)
+import Router
+import Middleware
+import TypedMiddleware
+import ConnStates
+import Request
+import Response
+import FallbackController
+import ErrorView
+import Controller
+import Static
+import IslandCss
+import IslandAssets
+import Islands
+import RateLimit
+import Vault
+import Bastion.Test
+alias Bastion.Session as BSession
+
+-- ── Conn construction helpers (for Router / Middleware / etc. tests) ──
+--
+-- Tests build HttpServer.Conn values directly, without a live TCP socket.
+
+pfn make_conn(meth, path_, qs, req_hdrs, req_body) do
+  let target = if String.is_empty(qs) do path_ else path_ ++ "?" ++ qs end
+  HttpServer.test_conn(meth, target, req_hdrs, req_body)
+end
+
+pfn make_get(path_) do
+  make_conn(:get, path_, "", Nil, "")
+end
+
+pfn make_get_qs(path_, qs) do
+  make_conn(:get, path_, qs, Nil, "")
+end
+
+pfn make_post(path_, body) do
+  make_conn(:post, path_, "",
+    Cons(Http.Header("content-type", "application/json"), Nil),
+    body)
+end
+
+pfn make_post_form(path_, body) do
+  make_conn(:post, path_, "",
+    Cons(Http.Header("content-type", "application/x-www-form-urlencoded"), Nil),
+    body)
+end
+
+pfn make_method(meth, path_) do
+  make_conn(meth, path_, "", Nil, "")
+end
+
+-- Helper: check that an Option(String) is Some with a specific value.
+pfn opt_eq(opt : Option(String), v : String) : Bool do
+  match opt do
+  Some(s) -> s == v
+  None    -> false
   end
+end
 
-  pfn make_get(path_) do
-    make_conn(:get, path_, "", [], "")
+-- Helper: check that an Option(String) is None.
+pfn opt_none(opt : Option(String)) : Bool do
+  match opt do
+  None    -> true
+  Some(_) -> false
   end
+end
 
-  pfn make_get_qs(path_, qs) do
-    make_conn(:get, path_, qs, [], "")
+-- Helper: extract a Conn from Result(TypedConn(Authenticated), Conn).
+-- Used to inspect the conn returned by require_auth regardless of branch.
+pfn auth_result_conn(result) do
+  match result do
+  Ok(tc) -> TypedMiddleware.unwrap(tc)
+  Err(c) -> c
   end
+end
 
-  pfn make_post(path_, body) do
-    make_conn(:post, path_, "", [Http.Header("content-type", "application/json")], body)
-  end
+-- ── Static.mime_type ──────────────────────────────────────────────
 
-  pfn make_post_form(path_, body) do
-    make_conn(:post, path_, "", [Http.Header("content-type", "application/x-www-form-urlencoded")], body)
-  end
-
-  pfn make_method(meth, path_) do
-    make_conn(meth, path_, "", [], "")
-  end
-
-  -- Helper: check that an Option(String) is Some with a specific value.
-  pfn opt_eq(opt : Option(String), v : String) : Bool do
-    match opt do
-    Some(s) -> s == v
-    None -> false
-    end
-  end
-
-  -- Helper: check that an Option(String) is None.
-  pfn opt_none(opt : Option(String)) : Bool do
-    match opt do
-    None -> true
-    Some(_) -> false
-    end
-  end
-
-  -- Helper: extract a Conn from Result(TypedConn(Authenticated), Conn).
-  -- Used to inspect the conn returned by require_auth regardless of branch.
-  pfn auth_result_conn(result) do
-    match result do
-    Ok(tc) -> TypedMiddleware.unwrap(tc)
-    Err(c) -> c
-    end
-  end
-
-  -- ── Static.mime_type ──────────────────────────────────────────────
   fn test_mime_html() : Unit do
-    Bastion.Test.assert_eq_str(Static.mime_type("index.html"), "text/html; charset=utf-8", "html")
+    Bastion.Test.assert_eq_str(
+      Static.mime_type("index.html"),
+      "text/html; charset=utf-8",
+      "html"
+    )
   end
 
   fn test_mime_css() : Unit do
-    Bastion.Test.assert_eq_str(Static.mime_type("app.css"), "text/css", "css")
+    Bastion.Test.assert_eq_str(Static.mime_type("app.css"),  "text/css",             "css")
   end
 
   fn test_mime_js() : Unit do
-    Bastion.Test.assert_eq_str(Static.mime_type("app.js"), "application/javascript", "js")
+    Bastion.Test.assert_eq_str(Static.mime_type("app.js"),   "application/javascript", "js")
   end
 
   fn test_mime_mjs() : Unit do
-    Bastion.Test.assert_eq_str(Static.mime_type("app.mjs"), "application/javascript", "mjs")
+    Bastion.Test.assert_eq_str(Static.mime_type("app.mjs"),  "application/javascript", "mjs")
   end
 
   fn test_mime_json() : Unit do
-    Bastion.Test.assert_eq_str(Static.mime_type("data.json"), "application/json", "json")
+    Bastion.Test.assert_eq_str(Static.mime_type("data.json"), "application/json",    "json")
   end
 
   fn test_mime_png() : Unit do
-    Bastion.Test.assert_eq_str(Static.mime_type("logo.png"), "image/png", "png")
+    Bastion.Test.assert_eq_str(Static.mime_type("logo.png"),  "image/png",           "png")
   end
 
   fn test_mime_jpg() : Unit do
-    Bastion.Test.assert_eq_str(Static.mime_type("photo.jpg"), "image/jpeg", "jpg")
+    Bastion.Test.assert_eq_str(Static.mime_type("photo.jpg"), "image/jpeg",          "jpg")
   end
 
   fn test_mime_jpeg() : Unit do
-    Bastion.Test.assert_eq_str(Static.mime_type("photo.jpeg"), "image/jpeg", "jpeg")
+    Bastion.Test.assert_eq_str(Static.mime_type("photo.jpeg"), "image/jpeg",         "jpeg")
   end
 
   fn test_mime_svg() : Unit do
-    Bastion.Test.assert_eq_str(Static.mime_type("icon.svg"), "image/svg+xml", "svg")
+    Bastion.Test.assert_eq_str(Static.mime_type("icon.svg"),  "image/svg+xml",       "svg")
   end
 
   fn test_mime_ico() : Unit do
-    Bastion.Test.assert_eq_str(Static.mime_type("favicon.ico"), "image/x-icon", "ico")
+    Bastion.Test.assert_eq_str(Static.mime_type("favicon.ico"), "image/x-icon",      "ico")
   end
 
   fn test_mime_wasm() : Unit do
@@ -127,156 +137,263 @@ mod BastionTest do
   end
 
   fn test_mime_woff2() : Unit do
-    Bastion.Test.assert_eq_str(Static.mime_type("font.woff2"), "font/woff2", "woff2")
+    Bastion.Test.assert_eq_str(Static.mime_type("font.woff2"), "font/woff2",         "woff2")
   end
 
   fn test_mime_gif() : Unit do
-    Bastion.Test.assert_eq_str(Static.mime_type("anim.gif"), "image/gif", "gif")
+    Bastion.Test.assert_eq_str(Static.mime_type("anim.gif"), "image/gif",            "gif")
   end
 
   fn test_mime_webp() : Unit do
-    Bastion.Test.assert_eq_str(Static.mime_type("photo.webp"), "image/webp", "webp")
+    Bastion.Test.assert_eq_str(Static.mime_type("photo.webp"), "image/webp",         "webp")
   end
 
   fn test_mime_unknown() : Unit do
-    Bastion.Test.assert_eq_str(Static.mime_type("archive.tar.gz"), "application/octet-stream", "unknown extension")
+    Bastion.Test.assert_eq_str(
+      Static.mime_type("archive.tar.gz"),
+      "application/octet-stream",
+      "unknown extension"
+    )
   end
 
   fn test_mime_full_path() : Unit do
-    Bastion.Test.assert_eq_str(Static.mime_type("priv/static/css/app.css"), "text/css", "full path")
+    -- Extension detection works on full paths, not just filenames.
+    Bastion.Test.assert_eq_str(
+      Static.mime_type("priv/static/css/app.css"),
+      "text/css",
+      "full path"
+    )
   end
 
-  -- Extension detection works on full paths, not just filenames.
   -- ── Static.looks_fingerprinted ────────────────────────────────────
+
   fn test_fingerprinted_8char_hash() : Unit do
-    Bastion.Test.assert_true(Static.looks_fingerprinted("app-a1b2c3d4.css"), "8-char hash should be fingerprinted")
+    Bastion.Test.assert_true(
+      Static.looks_fingerprinted("app-a1b2c3d4.css"),
+      "8-char hash should be fingerprinted"
+    )
   end
 
   fn test_fingerprinted_wasm() : Unit do
-    Bastion.Test.assert_true(Static.looks_fingerprinted("counter-ab12cd34.wasm"), "wasm with 8-char hash")
+    Bastion.Test.assert_true(
+      Static.looks_fingerprinted("counter-ab12cd34.wasm"),
+      "wasm with 8-char hash"
+    )
   end
 
   fn test_fingerprinted_component_name() : Unit do
-    Bastion.Test.assert_true(Static.looks_fingerprinted("search-bar-e5f6g7h8.css"), "multi-word name with 8-char hash")
+    Bastion.Test.assert_true(
+      Static.looks_fingerprinted("search-bar-e5f6g7h8.css"),
+      "multi-word name with 8-char hash"
+    )
   end
 
   fn test_not_fingerprinted_no_hyphen() : Unit do
-    Bastion.Test.assert_false(Static.looks_fingerprinted("app.css"), "no hyphen — not fingerprinted")
+    Bastion.Test.assert_false(
+      Static.looks_fingerprinted("app.css"),
+      "no hyphen — not fingerprinted"
+    )
   end
 
   fn test_not_fingerprinted_short_hash() : Unit do
-    Bastion.Test.assert_false(Static.looks_fingerprinted("march-islands.js"), "7-char suffix is not a Forge content hash")
+    -- "islands" is 7 chars — not 8.
+    Bastion.Test.assert_false(
+      Static.looks_fingerprinted("march-islands.js"),
+      "7-char suffix is not a Forge content hash"
+    )
   end
 
-  -- "islands" is 7 chars — not 8.
   fn test_not_fingerprinted_long_hash() : Unit do
-    Bastion.Test.assert_false(Static.looks_fingerprinted("app-a1b2c3d4e5.css"), "10-char suffix is not a Forge content hash")
+    Bastion.Test.assert_false(
+      Static.looks_fingerprinted("app-a1b2c3d4e5.css"),
+      "10-char suffix is not a Forge content hash"
+    )
   end
 
   fn test_not_fingerprinted_no_extension() : Unit do
-    Bastion.Test.assert_false(Static.looks_fingerprinted("app-a1b2c3d4"), "no extension — no hash detection")
+    Bastion.Test.assert_false(
+      Static.looks_fingerprinted("app-a1b2c3d4"),
+      "no extension — no hash detection"
+    )
   end
 
   -- ── Static.path ───────────────────────────────────────────────────
+
   fn test_path_fallback_no_manifest() : Unit do
-    Bastion.Test.assert_eq_str(Static.path("css/app.css"), "/static/css/app.css", "fallback when manifest absent")
+    -- No manifest exists in test environment → fallback to /static/{filename}
+    Bastion.Test.assert_eq_str(
+      Static.path("css/app.css"),
+      "/static/css/app.css",
+      "fallback when manifest absent"
+    )
   end
 
-  -- No manifest exists in test environment → fallback to /static/{filename}
   fn test_path_fallback_missing_key() : Unit do
-    Bastion.Test.assert_eq_str(Static.path("favicon.ico"), "/static/favicon.ico", "fallback for unlisted key")
+    Bastion.Test.assert_eq_str(
+      Static.path("favicon.ico"),
+      "/static/favicon.ico",
+      "fallback for unlisted key"
+    )
   end
 
   -- ── Static.css_tag ────────────────────────────────────────────────
+
   fn test_css_tag_produces_link() : Unit do
     let tag = Static.css_tag("css/app.css")
-    Bastion.Test.assert_true(String.starts_with(tag, "<link rel=\"stylesheet\" href=\""), "css_tag starts with link element")
-    Bastion.Test.assert_true(String.ends_with(tag, "\" />"), "css_tag self-closes")
-    Bastion.Test.assert_true(String.contains(tag, "css/app.css"), "css_tag contains the filename")
+    Bastion.Test.assert_true(
+      String.starts_with(tag, "<link rel=\"stylesheet\" href=\""),
+      "css_tag starts with link element"
+    )
+    Bastion.Test.assert_true(
+      String.ends_with(tag, "\" />"),
+      "css_tag self-closes"
+    )
+    Bastion.Test.assert_true(
+      String.contains(tag, "css/app.css"),
+      "css_tag contains the filename"
+    )
   end
 
   -- ── Static.js_tag ─────────────────────────────────────────────────
+
   fn test_js_tag_produces_script() : Unit do
     let tag = Static.js_tag("bastion.js")
-    Bastion.Test.assert_true(String.starts_with(tag, "<script src=\""), "js_tag starts with script element")
-    Bastion.Test.assert_true(String.ends_with(tag, "\"></script>"), "js_tag closes script")
-    Bastion.Test.assert_true(String.contains(tag, "bastion.js"), "js_tag contains the filename")
+    Bastion.Test.assert_true(
+      String.starts_with(tag, "<script src=\""),
+      "js_tag starts with script element"
+    )
+    Bastion.Test.assert_true(
+      String.ends_with(tag, "\"></script>"),
+      "js_tag closes script"
+    )
+    Bastion.Test.assert_true(
+      String.contains(tag, "bastion.js"),
+      "js_tag contains the filename"
+    )
   end
 
   -- ── IslandCss.to_kebab ────────────────────────────────────────────
+
   fn test_kebab_single_word() : Unit do
-    Bastion.Test.assert_eq_str(IslandCss.to_kebab("Counter"), "counter", "single word")
+    Bastion.Test.assert_eq_str(IslandCss.to_kebab("Counter"),         "counter",            "single word")
   end
 
   fn test_kebab_two_words() : Unit do
-    Bastion.Test.assert_eq_str(IslandCss.to_kebab("SearchBar"), "search-bar", "two words")
+    Bastion.Test.assert_eq_str(IslandCss.to_kebab("SearchBar"),       "search-bar",         "two words")
   end
 
   fn test_kebab_three_words() : Unit do
-    Bastion.Test.assert_eq_str(IslandCss.to_kebab("UserProfileCard"), "user-profile-card", "three words")
+    Bastion.Test.assert_eq_str(IslandCss.to_kebab("UserProfileCard"), "user-profile-card",  "three words")
   end
 
   fn test_kebab_my_island() : Unit do
-    Bastion.Test.assert_eq_str(IslandCss.to_kebab("MyIsland"), "my-island", "My prefix")
+    Bastion.Test.assert_eq_str(IslandCss.to_kebab("MyIsland"),        "my-island",          "My prefix")
   end
 
   fn test_kebab_already_lowercase() : Unit do
-    Bastion.Test.assert_eq_str(IslandCss.to_kebab("counter"), "counter", "already lowercase")
+    Bastion.Test.assert_eq_str(IslandCss.to_kebab("counter"),         "counter",            "already lowercase")
   end
 
   fn test_kebab_chat_widget() : Unit do
-    Bastion.Test.assert_eq_str(IslandCss.to_kebab("ChatWidget"), "chat-widget", "ChatWidget")
+    Bastion.Test.assert_eq_str(IslandCss.to_kebab("ChatWidget"),      "chat-widget",        "ChatWidget")
   end
 
   -- ── IslandCss.attribute_for ───────────────────────────────────────
+
   fn test_attribute_for_counter() : Unit do
-    Bastion.Test.assert_eq_str(IslandCss.attribute_for("Counter"), "[data-b-counter]", "Counter → [data-b-counter]")
+    Bastion.Test.assert_eq_str(
+      IslandCss.attribute_for("Counter"),
+      "[data-b-counter]",
+      "Counter → [data-b-counter]"
+    )
   end
 
   fn test_attribute_for_search_bar() : Unit do
-    Bastion.Test.assert_eq_str(IslandCss.attribute_for("SearchBar"), "[data-b-search-bar]", "SearchBar → [data-b-search-bar]")
+    Bastion.Test.assert_eq_str(
+      IslandCss.attribute_for("SearchBar"),
+      "[data-b-search-bar]",
+      "SearchBar → [data-b-search-bar]"
+    )
   end
 
   fn test_attr_name_no_brackets() : Unit do
-    Bastion.Test.assert_eq_str(IslandCss.attr_name("ChatWidget"), "data-b-chat-widget", "attr_name returns name without brackets")
+    Bastion.Test.assert_eq_str(
+      IslandCss.attr_name("ChatWidget"),
+      "data-b-chat-widget",
+      "attr_name returns name without brackets"
+    )
   end
 
   -- ── IslandCss.scope_css ───────────────────────────────────────────
+
   fn test_scope_simple_class() : Unit do
     let scoped = IslandCss.scope_css(".btn { color: red; }", "Counter")
-    Bastion.Test.assert_true(String.contains(scoped, "[data-b-counter]"), "scoped CSS contains attribute selector")
-    Bastion.Test.assert_true(String.contains(scoped, ".btn"), "original class selector preserved")
-    Bastion.Test.assert_true(String.contains(scoped, "color: red"), "CSS body preserved")
+    Bastion.Test.assert_true(
+      String.contains(scoped, "[data-b-counter]"),
+      "scoped CSS contains attribute selector"
+    )
+    Bastion.Test.assert_true(
+      String.contains(scoped, ".btn"),
+      "original class selector preserved"
+    )
+    Bastion.Test.assert_true(
+      String.contains(scoped, "color: red"),
+      "CSS body preserved"
+    )
   end
 
   fn test_scope_two_rules() : Unit do
-    let css = ".a { margin: 0; } .b { padding: 0; }"
+    let css    = ".a { margin: 0; } .b { padding: 0; }"
     let scoped = IslandCss.scope_css(css, "Card")
-    Bastion.Test.assert_true(String.contains(scoped, "[data-b-card] .a"), "first rule scoped")
-    Bastion.Test.assert_true(String.contains(scoped, "[data-b-card] .b"), "second rule scoped")
+    Bastion.Test.assert_true(
+      String.contains(scoped, "[data-b-card] .a"),
+      "first rule scoped"
+    )
+    Bastion.Test.assert_true(
+      String.contains(scoped, "[data-b-card] .b"),
+      "second rule scoped"
+    )
   end
 
   fn test_scope_at_rule_passthrough() : Unit do
-    let css = "@media (max-width: 600px) { .x { display: none; } }"
+    let css    = "@media (max-width: 600px) { .x { display: none; } }"
     let scoped = IslandCss.scope_css(css, "Widget")
-    Bastion.Test.assert_true(String.contains(scoped, "@media"), "@ rule text preserved")
-    Bastion.Test.assert_false(String.contains(scoped, "[data-b-widget] @media"), "@ rule not attribute-prefixed")
+    Bastion.Test.assert_true(
+      String.contains(scoped, "@media"),
+      "@ rule text preserved"
+    )
+    Bastion.Test.assert_false(
+      String.contains(scoped, "[data-b-widget] @media"),
+      "@ rule not attribute-prefixed"
+    )
   end
 
   fn test_scope_root_passthrough() : Unit do
     let scoped = IslandCss.scope_css(":root { --color: blue; }", "Theme")
-    Bastion.Test.assert_false(String.contains(scoped, "[data-b-theme] :root"), ":root selector not scoped")
+    Bastion.Test.assert_false(
+      String.contains(scoped, "[data-b-theme] :root"),
+      ":root selector not scoped"
+    )
   end
 
   fn test_scope_body_passthrough() : Unit do
     let scoped = IslandCss.scope_css("body { margin: 0; }", "Layout")
-    Bastion.Test.assert_false(String.contains(scoped, "[data-b-layout] body"), "body selector not scoped")
+    Bastion.Test.assert_false(
+      String.contains(scoped, "[data-b-layout] body"),
+      "body selector not scoped"
+    )
   end
 
   fn test_scope_comma_selector() : Unit do
     let scoped = IslandCss.scope_css(".a, .b { color: red; }", "Counter")
-    Bastion.Test.assert_true(String.contains(scoped, "[data-b-counter] .a"), "comma-selector part 1 scoped")
-    Bastion.Test.assert_true(String.contains(scoped, "[data-b-counter] .b"), "comma-selector part 2 scoped")
+    Bastion.Test.assert_true(
+      String.contains(scoped, "[data-b-counter] .a"),
+      "comma-selector part 1 scoped"
+    )
+    Bastion.Test.assert_true(
+      String.contains(scoped, "[data-b-counter] .b"),
+      "comma-selector part 2 scoped"
+    )
   end
 
   fn test_scope_empty_css() : Unit do
@@ -286,1320 +403,1347 @@ mod BastionTest do
 
   fn test_scope_whitespace_only() : Unit do
     let scoped = IslandCss.scope_css("   ", "Counter")
-    Bastion.Test.assert_false(String.contains(scoped, "[data-b-counter]"), "whitespace-only CSS has no selectors to scope")
+    -- Whitespace-only string has no rules to scope; result should not contain selector.
+    Bastion.Test.assert_false(
+      String.contains(scoped, "[data-b-counter]"),
+      "whitespace-only CSS has no selectors to scope"
+    )
   end
 
-  -- Whitespace-only string has no rules to scope; result should not contain selector.
   -- ── Islands.wrap_with_css ─────────────────────────────────────────
+
   fn test_wrap_with_css_has_data_attr() : Unit do
-    let html =
-      Islands.wrap_with_css("Counter", Eager, "{\"count\":0}", ".counter { display: flex; }", "<span>0</span>")
-    Bastion.Test.assert_true(String.contains(html, "data-march-island-css="), "wrap_with_css embeds CSS attribute")
-    Bastion.Test.assert_true(String.contains(html, "data-march-island=\"Counter\""), "island name preserved")
-    Bastion.Test.assert_true(String.contains(html, "data-march-hydrate=\"eager\""), "hydration strategy preserved")
-    Bastion.Test.assert_true(String.contains(html, "<span>0</span>"), "inner HTML preserved")
+    let html = Islands.wrap_with_css(
+      "Counter",
+      Eager,
+      "{\"count\":0}",
+      ".counter { display: flex; }",
+      "<span>0</span>"
+    )
+    Bastion.Test.assert_true(
+      String.contains(html, "data-march-island-css="),
+      "wrap_with_css embeds CSS attribute"
+    )
+    Bastion.Test.assert_true(
+      String.contains(html, "data-march-island=\"Counter\""),
+      "island name preserved"
+    )
+    Bastion.Test.assert_true(
+      String.contains(html, "data-march-hydrate=\"eager\""),
+      "hydration strategy preserved"
+    )
+    Bastion.Test.assert_true(
+      String.contains(html, "<span>0</span>"),
+      "inner HTML preserved"
+    )
   end
 
   fn test_wrap_with_css_escapes_double_quotes() : Unit do
-    let css = ".x { content: \"hello\"; }"
+    let css  = ".x { content: \"hello\"; }"
     let html = Islands.wrap_with_css("A", Eager, "{}", css, "")
-    Bastion.Test.assert_true(String.contains(html, "&quot;"), "double quotes in CSS are HTML-escaped in the attribute")
+    Bastion.Test.assert_true(
+      String.contains(html, "&quot;"),
+      "double quotes in CSS are HTML-escaped in the attribute"
+    )
   end
 
   fn test_wrap_eager_with_css_convenience() : Unit do
-    let html =
-      Islands.wrap_eager_with_css("SearchBar", "{}", ".sb { flex: 1; }", "<input />")
-    Bastion.Test.assert_true(String.contains(html, "data-march-hydrate=\"eager\""), "wrap_eager_with_css uses eager strategy")
-    Bastion.Test.assert_true(String.contains(html, "data-march-island=\"SearchBar\""), "wrap_eager_with_css sets island name")
+    let html = Islands.wrap_eager_with_css(
+      "SearchBar", "{}", ".sb { flex: 1; }", "<input />"
+    )
+    Bastion.Test.assert_true(
+      String.contains(html, "data-march-hydrate=\"eager\""),
+      "wrap_eager_with_css uses eager strategy"
+    )
+    Bastion.Test.assert_true(
+      String.contains(html, "data-march-island=\"SearchBar\""),
+      "wrap_eager_with_css sets island name"
+    )
   end
 
   -- ── IslandAssets.wasm_cache_control ───────────────────────────────
+
   fn test_wasm_immutable_for_8char_hash() : Unit do
-    Bastion.Test.assert_eq_str(IslandAssets.wasm_cache_control("counter-a1b2c3d4.wasm"), "public, max-age=31536000, immutable", "8-char hash → immutable")
+    Bastion.Test.assert_eq_str(
+      IslandAssets.wasm_cache_control("counter-a1b2c3d4.wasm"),
+      "public, max-age=31536000, immutable",
+      "8-char hash → immutable"
+    )
   end
 
   fn test_wasm_short_for_unhashed() : Unit do
-    Bastion.Test.assert_eq_str(IslandAssets.wasm_cache_control("counter.wasm"), "public, max-age=60", "no hash → short cache (dev)")
+    Bastion.Test.assert_eq_str(
+      IslandAssets.wasm_cache_control("counter.wasm"),
+      "public, max-age=60",
+      "no hash → short cache (dev)"
+    )
   end
 
   fn test_wasm_short_for_dev_short_hash() : Unit do
-    Bastion.Test.assert_eq_str(IslandAssets.wasm_cache_control("search-bar-v1.wasm"), "public, max-age=60", "short non-hash suffix → short cache")
+    Bastion.Test.assert_eq_str(
+      IslandAssets.wasm_cache_control("search-bar-v1.wasm"),
+      "public, max-age=60",
+      "short non-hash suffix → short cache"
+    )
   end
 
   -- ── ErrorView ─────────────────────────────────────────────────────
-  -- ── RateLimit ──
-  --
-  -- Every request in production brings a NEW key string (a header value, or a
-  -- key built with `++`), so these tests mint a fresh string per call. Literal
-  -- keys hid a bug where the counter table's LRU sentinel typed keys as Int and
-  -- compiled code keyed buckets by pointer: fresh strings never accumulated.
-  pfn rl_conn_for(ip : String) do
-    make_conn(:get, "/", "", [Http.Header("x-client", ip)], "")
+
+-- ── RateLimit ──
+--
+-- Every request in production brings a NEW key string (a header value, or a
+-- key built with `++`), so these tests mint a fresh string per call. Literal
+-- keys hid a bug where the counter table's LRU sentinel typed keys as Int and
+-- compiled code keyed buckets by pointer: fresh strings never accumulated.
+
+pfn rl_conn_for(ip : String) do
+  make_conn(:get, "/", "", Cons(Http.Header("x-client", ip), Nil), "")
+end
+
+pfn rl_hit(table_name : String, i : Int) do
+  let table : Vault(List(Int)) = Authority.must(Vault.open(table_name))
+  let ip = "10.0.0." ++ int_to_string(7 + i * 0)
+  RateLimit.limit(rl_conn_for(ip), table, fn c -> Option.unwrap_or(HttpServer.get_req_header(c, "x-client"), "none"), 5, 60)
+end
+
+pfn rl_remaining(c) : String do
+  Option.unwrap_or(HttpServer.get_resp_header(c, "x-ratelimit-remaining"), "none")
+end
+
+describe "RateLimit with a fresh key string per request" do
+  test "counts down and returns 429 on the 6th request" do
+    let outs = List.map(List.range(0, 6), fn i -> rl_hit("bastion_test:rl_fresh", i))
+    let rem  = String.join(List.map(outs, fn c -> rl_remaining(c)), ",")
+    Bastion.Test.assert_true(rem == "4,3,2,1,0,0", "remaining was " ++ rem)
+    Bastion.Test.assert_true(HttpServer.status(List.last(outs)) == 429, "6th request is 429")
   end
 
-  pfn rl_hit(table_name : String, i : Int) do
-    let table : Vault(List(Int)) = Authority.must(Vault.open(table_name))
-    let ip = "10.0.0." ++ int_to_string(7 + i * 0)
-    RateLimit.limit(rl_conn_for(ip), table, fn c -> Option.unwrap_or(HttpServer.get_req_header(c, "x-client"), "none"), 5, 60)
+  test "keys in one table don't share a bucket" do
+    let table : Vault(List(Int)) = Authority.must(Vault.open("bastion_test:rl_two_keys"))
+    let key_fn = fn c -> Option.unwrap_or(HttpServer.get_req_header(c, "x-client"), "none")
+    let a = RateLimit.limit(rl_conn_for("a" ++ int_to_string(1)), table, key_fn, 5, 60)
+    let b = RateLimit.limit(rl_conn_for("b" ++ int_to_string(1)), table, key_fn, 5, 60)
+    Bastion.Test.assert_true(rl_remaining(a) == "4" && rl_remaining(b) == "4", "a=" ++ rl_remaining(a) ++ " b=" ++ rl_remaining(b))
   end
 
-  pfn rl_remaining(c) : String do
-    Option.unwrap_or(HttpServer.get_resp_header(c, "x-ratelimit-remaining"), "none")
+  test "two tables counting the same key stay separate" do
+    let _ = rl_hit("bastion_test:rl_sep_a", 0)
+    let _ = rl_hit("bastion_test:rl_sep_a", 1)
+    let b = rl_hit("bastion_test:rl_sep_b", 0)
+    Bastion.Test.assert_true(rl_remaining(b) == "4", "table b remaining " ++ rl_remaining(b))
   end
+end
 
-  describe "RateLimit with a fresh key string per request" do
-    test "counts down and returns 429 on the 6th request" do
-      let outs = List.map(List.range(0, 6), fn i -> rl_hit("bastion_test:rl_fresh", i))
-      let rem = String.join(List.map(outs, fn c -> rl_remaining(c)), ",")
-      Bastion.Test.assert_true(rem == "4,3,2,1,0,0", "remaining was " ++ rem)
-      Bastion.Test.assert_true(HttpServer.status(List.last(outs)) == 429, "6th request is 429")
-    end
-    test "keys in one table don't share a bucket" do
-      let table : Vault(List(Int)) = Authority.must(Vault.open("bastion_test:rl_two_keys"))
-      let key_fn =
-        fn c -> Option.unwrap_or(HttpServer.get_req_header(c, "x-client"), "none")
-      let a =
-        RateLimit.limit(rl_conn_for("a" ++ int_to_string(1)), table, key_fn, 5, 60)
-      let b =
-        RateLimit.limit(rl_conn_for("b" ++ int_to_string(1)), table, key_fn, 5, 60)
-      Bastion.Test.assert_true(rl_remaining(a) == "4" && rl_remaining(b) == "4", "a=" ++ rl_remaining(a) ++ " b=" ++ rl_remaining(b))
-    end
-    test "two tables counting the same key stay separate" do
-      let _ = rl_hit("bastion_test:rl_sep_a", 0)
-      let _ = rl_hit("bastion_test:rl_sep_a", 1)
-      let b = rl_hit("bastion_test:rl_sep_b", 0)
-      Bastion.Test.assert_true(rl_remaining(b) == "4", "table b remaining " ++ rl_remaining(b))
-    end
+describe "ErrorView.status_text" do
+  test "400 returns Bad Request" do
+    assert (ErrorView.status_text(400) == "Bad Request")
   end
-
-  describe "ErrorView.status_text" do
-    test "400 returns Bad Request" do
-      assert ErrorView.status_text(400) == "Bad Request"
-    end
-    test "401 returns Unauthorized" do
-      assert ErrorView.status_text(401) == "Unauthorized"
-    end
-    test "403 returns Forbidden" do
-      assert ErrorView.status_text(403) == "Forbidden"
-    end
-    test "404 returns Not Found" do
-      assert ErrorView.status_text(404) == "Not Found"
-    end
-    test "405 returns Method Not Allowed" do
-      assert ErrorView.status_text(405) == "Method Not Allowed"
-    end
-    test "422 returns Unprocessable Entity" do
-      assert ErrorView.status_text(422) == "Unprocessable Entity"
-    end
-    test "500 returns Internal Server Error" do
-      assert ErrorView.status_text(500) == "Internal Server Error"
-    end
-    test "503 returns Service Unavailable" do
-      assert ErrorView.status_text(503) == "Service Unavailable"
-    end
-    test "unknown code returns Error" do
-      assert ErrorView.status_text(999) == "Error"
-    end
+  test "401 returns Unauthorized" do
+    assert (ErrorView.status_text(401) == "Unauthorized")
   end
-
-  describe "ErrorView.render" do
-    test "includes status code" do
-      let html = ErrorView.render(404, "Not Found")
-      assert String.contains(html, "404")
-    end
-    test "includes user message" do
-      let html = ErrorView.render(500, "Something broke")
-      assert String.contains(html, "Something broke")
-    end
-    test "is a complete HTML document" do
-      let html = ErrorView.render(404, "Gone")
-      assert String.contains(html, "<!DOCTYPE html>")
-      assert String.contains(html, "<html")
-      assert String.contains(html, "</html>")
-    end
-    test "includes status text in title" do
-      let html = ErrorView.render(404, "x")
-      assert String.contains(html, "Not Found")
-    end
-    test "render_default 404 contains Not Found" do
-      let html = ErrorView.render_default(404)
-      assert String.contains(html, "404")
-      assert String.contains(html, "Not Found")
-    end
-    test "default_message is non-empty for all common codes" do
-      assert !String.is_empty(ErrorView.default_message(404))
-      assert !String.is_empty(ErrorView.default_message(500))
-      assert !String.is_empty(ErrorView.default_message(999))
-    end
+  test "403 returns Forbidden" do
+    assert (ErrorView.status_text(403) == "Forbidden")
   end
-
-  -- ── FallbackController ────────────────────────────────────────────
-  describe "FallbackController.call" do
-    test "Ok result returns conn unchanged" do
-      let conn = make_get("/")
-      let sent = HttpServer.send_resp(conn, 200, "body text")
-      let out = FallbackController.call(conn, ActionOk(sent))
-      assert HttpServer.status(out) == 200
-      assert HttpServer.resp_body(out) == "body text"
-    end
-    test "Error result renders HTML error page with correct status" do
-      let conn = make_get("/")
-      let out = FallbackController.call(conn, ActionError(404, "Not Found"))
-      assert HttpServer.status(out) == 404
-      assert HttpServer.halted(out)
-      assert String.contains(HttpServer.resp_body(out), "404")
-    end
-    test "Error 500 renders 500 page" do
-      let conn = make_get("/")
-      let out = FallbackController.call(conn, ActionError(500, "crash"))
-      assert HttpServer.status(out) == 500
-      assert HttpServer.halted(out)
-    end
+  test "404 returns Not Found" do
+    assert (ErrorView.status_text(404) == "Not Found")
   end
-
-  describe "FallbackController.call_json" do
-    test "Ok result returns conn unchanged" do
-      let conn = make_get("/")
-      let out_conn = HttpServer.json(conn, 200, "{\"ok\":true}")
-      let out = FallbackController.call_json(conn, ActionOk(out_conn))
-      assert HttpServer.status(out) == 200
-    end
-    test "Error result renders JSON with correct status" do
-      let conn = make_get("/")
-      let out = FallbackController.call_json(conn, ActionError(422, "invalid"))
-      assert HttpServer.status(out) == 422
-      assert HttpServer.halted(out)
-      assert String.contains(HttpServer.resp_body(out), "422")
-      assert String.contains(HttpServer.resp_body(out), "error")
-    end
-    test "JSON error body contains the message" do
-      let conn = make_get("/")
-      let out = FallbackController.call_json(conn, ActionError(400, "bad input"))
-      assert String.contains(HttpServer.resp_body(out), "bad input")
-    end
+  test "405 returns Method Not Allowed" do
+    assert (ErrorView.status_text(405) == "Method Not Allowed")
   end
-
-  describe "FallbackController.new" do
-    test "custom fallback receives conn and result on Error" do
-      let my_fallback =
-        FallbackController.new(fn c ->
-          fn result ->
-            match result do
-            ActionOk(c2) -> c2
-            ActionError(status, msg) -> HttpServer.text(c, status, "ERR:" ++ msg)
-            end
-        )
-      let conn = make_get("/")
-      let apply = my_fallback(conn)
-      let out = apply(ActionError(403, "nope"))
-      assert HttpServer.status(out) == 403
-      assert HttpServer.resp_body(out) == "ERR:nope"
-    end
-    test "custom fallback passes through Ok" do
-      let my_fallback =
-        FallbackController.new(fn c ->
-          fn result ->
-            match result do
-            ActionOk(c2) -> c2
-            ActionError(s, m) -> HttpServer.text(c, s, m)
-            end
-        )
-      let conn = make_get("/")
-      let ok_conn = HttpServer.send_resp(conn, 201, "created")
-      let apply = my_fallback(conn)
-      let out = apply(ActionOk(ok_conn))
-      assert HttpServer.status(out) == 201
-      assert HttpServer.resp_body(out) == "created"
-    end
+  test "422 returns Unprocessable Entity" do
+    assert (ErrorView.status_text(422) == "Unprocessable Entity")
   end
-
-  -- ── Controller ────────────────────────────────────────────────────
-  describe "Controller.action" do
-    test "Ok result returns the conn" do
-      let conn = make_get("/")
-      let out =
-        Controller.action(conn, fn c -> ActionOk(HttpServer.text(c, 200, "hello")))
-      assert HttpServer.status(out) == 200
-      assert HttpServer.resp_body(out) == "hello"
-    end
-    test "Error result renders HTML error" do
-      let conn = make_get("/")
-      let out = Controller.action(conn, fn _c -> ActionError(404, "missing"))
-      assert HttpServer.status(out) == 404
-      assert HttpServer.halted(out)
-      assert String.contains(HttpServer.resp_body(out), "404")
-    end
+  test "500 returns Internal Server Error" do
+    assert (ErrorView.status_text(500) == "Internal Server Error")
   end
-
-  describe "Controller response helpers" do
-    test "json sends JSON with correct status and body" do
-      let conn = make_get("/")
-      let out = Controller.json(conn, 200, "{\"id\":1}")
-      assert HttpServer.status(out) == 200
-      assert HttpServer.resp_body(out) == "{\"id\":1}"
-      assert HttpServer.halted(out)
-    end
-    test "text sends plain text" do
-      let conn = make_get("/")
-      let out = Controller.text(conn, 200, "plain")
-      assert HttpServer.status(out) == 200
-      assert HttpServer.resp_body(out) == "plain"
-    end
-    test "render calls template and sends HTML" do
-      let conn = make_get("/")
-      let out = Controller.render(conn, 200, fn _c -> "<p>hello</p>")
-      assert HttpServer.status(out) == 200
-      assert HttpServer.resp_body(out) == "<p>hello</p>"
-      assert HttpServer.halted(out)
-    end
-    test "render_ok uses 200 status" do
-      let conn = make_get("/")
-      let out = Controller.render_ok(conn, fn _c -> "<p>ok</p>")
-      assert HttpServer.status(out) == 200
-    end
-    test "redirect sends 302 and halts" do
-      let conn = make_get("/old")
-      let out = Controller.redirect(conn, "/new")
-      assert HttpServer.status(out) == 302
-      assert HttpServer.halted(out)
-    end
-    test "render_iolist renders IOList template" do
-      let conn = make_get("/")
-      let out =
-        Controller.render_iolist(conn, 200, fn _c -> IOList.from_string("<h1>hi</h1>"))
-      assert HttpServer.status(out) == 200
-      assert HttpServer.resp_body(out) == "<h1>hi</h1>"
-    end
+  test "503 returns Service Unavailable" do
+    assert (ErrorView.status_text(503) == "Service Unavailable")
   end
-
-  -- ── Response ──────────────────────────────────────────────────────
-  describe "Response content-type helpers" do
-    test "html sets status, body, and halts" do
-      let conn = make_get("/")
-      let out = Response.html(conn, 200, "<h1>Hi</h1>")
-      assert HttpServer.status(out) == 200
-      assert HttpServer.resp_body(out) == "<h1>Hi</h1>"
-      assert HttpServer.halted(out)
-    end
-    test "json sets status, body, and halts" do
-      let conn = make_get("/")
-      let out = Response.json(conn, 201, "{\"ok\":true}")
-      assert HttpServer.status(out) == 201
-      assert HttpServer.resp_body(out) == "{\"ok\":true}"
-      assert HttpServer.halted(out)
-    end
-    test "text sets status, body, and halts" do
-      let conn = make_get("/")
-      let out = Response.text(conn, 200, "hello")
-      assert HttpServer.status(out) == 200
-      assert HttpServer.resp_body(out) == "hello"
-      assert HttpServer.halted(out)
-    end
-    test "redirect sends 302 and halts" do
-      let conn = make_get("/old")
-      let out = Response.redirect(conn, "/new")
-      assert HttpServer.status(out) == 302
-      assert HttpServer.halted(out)
-    end
-    test "redirect_permanent sends 301 and halts" do
-      let conn = make_get("/old")
-      let out = Response.redirect_permanent(conn, "/new")
-      assert HttpServer.status(out) == 301
-      assert HttpServer.halted(out)
-    end
+  test "unknown code returns Error" do
+    assert (ErrorView.status_text(999) == "Error")
   end
+end
 
-  describe "Response status shortcuts" do
-    test "ok sends 200" do
-      let conn = make_get("/")
-      assert HttpServer.status(Response.ok(conn, "done")) == 200
-    end
-    test "created sends 201" do
-      let conn = make_get("/")
-      assert HttpServer.status(Response.created(conn, "made")) == 201
-    end
-    test "no_content sends 204 with empty body" do
-      let conn = make_get("/")
-      let out = Response.no_content(conn)
-      assert HttpServer.status(out) == 204
-      assert HttpServer.resp_body(out) == ""
-    end
-    test "bad_request sends 400" do
-      let conn = make_get("/")
-      assert HttpServer.status(Response.bad_request(conn, "bad")) == 400
-    end
-    test "unauthorized sends 401" do
-      let conn = make_get("/")
-      assert HttpServer.status(Response.unauthorized(conn, "no")) == 401
-    end
-    test "forbidden sends 403" do
-      let conn = make_get("/")
-      assert HttpServer.status(Response.forbidden(conn, "no")) == 403
-    end
-    test "not_found sends 404" do
-      let conn = make_get("/")
-      assert HttpServer.status(Response.not_found(conn, "gone")) == 404
-    end
-    test "not_found_ sends 404 with Not Found body" do
-      let conn = make_get("/")
-      let out = Response.not_found_(conn)
-      assert HttpServer.status(out) == 404
-      assert HttpServer.resp_body(out) == "Not Found"
-    end
-    test "method_not_allowed sends 405" do
-      let conn = make_get("/")
-      assert HttpServer.status(Response.method_not_allowed(conn)) == 405
-    end
-    test "unprocessable sends 422" do
-      let conn = make_get("/")
-      assert HttpServer.status(Response.unprocessable(conn, "bad")) == 422
-    end
-    test "internal_error sends 500" do
-      let conn = make_get("/")
-      assert HttpServer.status(Response.internal_error(conn, "oops")) == 500
-    end
-    test "internal_error_ sends 500 with Internal Server Error body" do
-      let conn = make_get("/")
-      let out = Response.internal_error_(conn)
-      assert HttpServer.status(out) == 500
-      assert HttpServer.resp_body(out) == "Internal Server Error"
-    end
-    test "service_unavailable sends 503" do
-      let conn = make_get("/")
-      assert HttpServer.status(Response.service_unavailable(conn)) == 503
-    end
+describe "ErrorView.render" do
+  test "includes status code" do
+    let html = ErrorView.render(404, "Not Found")
+    assert (String.contains(html, "404"))
   end
-
-  -- ── Request ───────────────────────────────────────────────────────
-  describe "Request.query_params" do
-    test "empty list when no query string" do
-      let conn = make_get("/users")
-      assert is_nil(query_params(conn))
-    end
-    test "parses single param" do
-      let conn = make_get_qs("/search", "q=hello")
-      let p = query_params(conn)
-      assert !is_nil(p)
-      assert List.length(p) == 1
-    end
-    test "parses multiple params" do
-      let conn = make_get_qs("/s", "q=hello&page=2&limit=10")
-      assert List.length(query_params(conn)) == 3
-    end
+  test "includes user message" do
+    let html = ErrorView.render(500, "Something broke")
+    assert (String.contains(html, "Something broke"))
   end
-
-  describe "Request.get_query_param" do
-    test "returns Some for existing param" do
-      let conn = make_get_qs("/", "q=hello")
-      assert opt_eq(get_query_param(conn, "q"), "hello")
-    end
-    test "returns None for missing param" do
-      let conn = make_get_qs("/", "q=hello")
-      assert opt_none(get_query_param(conn, "missing"))
-    end
-    test "returns second param correctly" do
-      let conn = make_get_qs("/", "a=1&b=2")
-      assert opt_eq(get_query_param(conn, "b"), "2")
-    end
-    test "param with no value returns empty string" do
-      let conn = make_get_qs("/", "flag")
-      assert opt_eq(get_query_param(conn, "flag"), "")
-    end
+  test "is a complete HTML document" do
+    let html = ErrorView.render(404, "Gone")
+    assert (String.contains(html, "<!DOCTYPE html>"))
+    assert (String.contains(html, "<html"))
+    assert (String.contains(html, "</html>"))
   end
-
-  describe "Request.path_param" do
-    test "returns None when no param set" do
-      let conn = make_get("/users")
-      assert opt_none(path_param(conn, "id"))
-    end
-    test "returns Some when param set in assigns" do
-      let conn = make_get("/users/42")
-      let conn2 = HttpServer.assign(conn, "id", "42")
-      assert opt_eq(path_param(conn2, "id"), "42")
-    end
+  test "includes status text in title" do
+    let html = ErrorView.render(404, "x")
+    assert (String.contains(html, "Not Found"))
   end
-
-  describe "Request.body" do
-    test "returns raw request body" do
-      let conn = make_post("/", "{\"foo\":1}")
-      assert body(conn) == "{\"foo\":1}"
-    end
-    test "returns empty string for GET" do
-      let conn = make_get("/")
-      assert body(conn) == ""
-    end
+  test "render_default 404 contains Not Found" do
+    let html = ErrorView.render_default(404)
+    assert (String.contains(html, "404"))
+    assert (String.contains(html, "Not Found"))
   end
-
-  describe "Request.body_params" do
-    test "returns empty list for empty body" do
-      let conn = make_get("/")
-      assert is_nil(body_params(conn))
-    end
-    test "parses multiple form fields" do
-      let conn = make_post_form("/", "a=1&b=2&c=3")
-      assert List.length(body_params(conn)) == 3
-    end
+  test "default_message is non-empty for all common codes" do
+    assert (!(String.is_empty(ErrorView.default_message(404))))
+    assert (!(String.is_empty(ErrorView.default_message(500))))
+    assert (!(String.is_empty(ErrorView.default_message(999))))
   end
+end
 
-  describe "Request header helpers" do
-    test "get_header finds content-type" do
-      let conn = make_post("/", "{}")
-      assert !opt_none(get_header(conn, "content-type"))
-    end
-    test "get_header returns None for missing header" do
-      let conn = make_get("/")
-      assert opt_none(get_header(conn, "authorization"))
-    end
-    test "authorization returns None when not set" do
-      let conn = make_get("/")
-      assert opt_none(authorization(conn))
-    end
-    test "user_agent returns None when not set" do
-      let conn = make_get("/")
-      assert opt_none(user_agent(conn))
-    end
+-- ── FallbackController ────────────────────────────────────────────
+
+describe "FallbackController.call" do
+  test "Ok result returns conn unchanged" do
+    let conn = make_get("/")
+    let sent = HttpServer.send_resp(conn, 200, "body text")
+    let out  = FallbackController.call(conn, ActionOk(sent))
+    assert (HttpServer.status(out)    == 200)
+    assert (HttpServer.resp_body(out) == "body text")
   end
-
-  -- ── Middleware ────────────────────────────────────────────────────
-  describe "Middleware.pipeline" do
-    test "empty pipeline leaves conn unchanged" do
-      let conn = make_get("/test")
-      let out = pipeline([], conn)
-      assert HttpServer.path(out) == "/test"
-      assert !HttpServer.halted(out)
-    end
-    test "single plug is applied" do
-      let conn = make_get("/")
-      let plug = fn c -> HttpServer.assign(c, "ran", "yes")
-      let out = pipeline([plug], conn)
-      assert opt_eq(HttpServer.get_assign(out, "ran"), "yes")
-    end
-    test "multiple plugs run in order" do
-      let conn = make_get("/")
-      let p1 = fn c -> HttpServer.assign(c, "step", "1")
-      let p2 = fn c -> HttpServer.assign(c, "done", "true")
-      let out = pipeline([p1, p2], conn)
-      assert opt_eq(HttpServer.get_assign(out, "step"), "1")
-      assert opt_eq(HttpServer.get_assign(out, "done"), "true")
-    end
-    test "pipeline stops when conn is halted" do
-      let conn = make_get("/")
-      let halt_plug = fn c -> HttpServer.halt(c)
-      let bad_plug = fn c -> HttpServer.assign(c, "after_halt", "oops")
-      let out = pipeline([halt_plug, bad_plug], conn)
-      assert HttpServer.halted(out)
-      assert opt_none(HttpServer.get_assign(out, "after_halt"))
-    end
-    test "pipeline stops after send_resp" do
-      let conn = make_get("/")
-      let send_plug = fn c -> HttpServer.send_resp(c, 200, "done")
-      let bad_plug = fn c -> HttpServer.assign(c, "after_send", "oops")
-      let out = pipeline([send_plug, bad_plug], conn)
-      assert HttpServer.halted(out)
-      assert HttpServer.status(out) == 200
-      assert opt_none(HttpServer.get_assign(out, "after_send"))
-    end
+  test "Error result renders HTML error page with correct status" do
+    let conn = make_get("/")
+    let out  = FallbackController.call(conn, ActionError(404, "Not Found"))
+    assert (HttpServer.status(out) == 404)
+    assert (HttpServer.halted(out))
+    assert (String.contains(HttpServer.resp_body(out), "404"))
   end
-
-  describe "Middleware.compose" do
-    test "chains two plugs left-to-right" do
-      let conn = make_get("/")
-      let a = fn c -> HttpServer.assign(c, "a", "1")
-      let b = fn c -> HttpServer.assign(c, "b", "2")
-      let composed = Middleware.compose(a, b)
-      let out = composed(conn)
-      assert opt_eq(HttpServer.get_assign(out, "a"), "1")
-      assert opt_eq(HttpServer.get_assign(out, "b"), "2")
-    end
-    test "stops when first plug halts" do
-      let conn = make_get("/")
-      let a = fn c -> HttpServer.halt(c)
-      let b = fn c -> HttpServer.assign(c, "b", "bad")
-      let composed = Middleware.compose(a, b)
-      let out = composed(conn)
-      assert HttpServer.halted(out)
-      assert opt_none(HttpServer.get_assign(out, "b"))
-    end
+  test "Error 500 renders 500 page" do
+    let conn = make_get("/")
+    let out  = FallbackController.call(conn, ActionError(500, "crash"))
+    assert (HttpServer.status(out) == 500)
+    assert (HttpServer.halted(out))
   end
+end
 
-  describe "Middleware.logger" do
-    test "passes conn through with path intact" do
-      let conn = make_get("/the/path")
-      let out = logger(conn)
-      assert HttpServer.path(out) == "/the/path"
-      assert !HttpServer.halted(out)
-    end
+describe "FallbackController.call_json" do
+  test "Ok result returns conn unchanged" do
+    let conn    = make_get("/")
+    let out_conn = HttpServer.json(conn, 200, "{\"ok\":true}")
+    let out     = FallbackController.call_json(conn, ActionOk(out_conn))
+    assert (HttpServer.status(out) == 200)
   end
-
-  describe "Middleware.cors" do
-    test "echoes Origin back when on the allowlist" do
-      let plug = cors(["https://app.example.com"])
-      let conn =
-        make_conn(:get, "/", "", [Http.Header("origin", "https://app.example.com")], "")
-      let out = plug(conn)
-      let hdrs = HttpServer.resp_headers(out)
-      let ok =
-        List.any(hdrs, fn h ->
-          match h do
-          Http.Header(n, v) -> do
-            String.to_lowercase(n) == "access-control-allow-origin" && v == "https://app.example.com"
-          end
-          end
-        )
-      assert ok
-    end
-    test "omits Access-Control-Allow-Origin when Origin is not allowlisted" do
-      let plug = cors(["https://app.example.com"])
-      let conn =
-        make_conn(:get, "/", "", [Http.Header("origin", "https://evil.example.com")], "")
-      let out = plug(conn)
-      let hdrs = HttpServer.resp_headers(out)
-      let has_ao =
-        List.any(hdrs, fn h ->
-          match h do
-          Http.Header(n, _) -> String.to_lowercase(n) == "access-control-allow-origin"
-          end
-        )
-      assert !has_ao
-    end
-    test "never emits wildcard Access-Control-Allow-Origin" do
-      let plug = cors(["https://a.example.com"])
-      let conn =
-        make_conn(:get, "/", "", [Http.Header("origin", "https://a.example.com")], "")
-      let out = plug(conn)
-      let hdrs = HttpServer.resp_headers(out)
-      let has_star =
-        List.any(hdrs, fn h ->
-          match h do
-          Http.Header(n, v) -> String.to_lowercase(n) == "access-control-allow-origin" && v == "*"
-          end
-        )
-      assert !has_star
-    end
-    test "adds Access-Control-Allow-Methods header" do
-      let plug = cors(["https://app.example.com"])
-      let conn = make_get("/")
-      let out = plug(conn)
-      let hdrs = HttpServer.resp_headers(out)
-      let ok =
-        List.any(hdrs, fn h ->
-          match h do
-          Http.Header(n, _) -> String.to_lowercase(n) == "access-control-allow-methods"
-          end
-        )
-      assert ok
-    end
-    test "adds Vary: Origin" do
-      let plug = cors(["https://app.example.com"])
-      let conn = make_get("/")
-      let out = plug(conn)
-      let hdrs = HttpServer.resp_headers(out)
-      let ok =
-        List.any(hdrs, fn h ->
-          match h do
-          Http.Header(n, v) -> String.to_lowercase(n) == "vary" && v == "Origin"
-          end
-        )
-      assert ok
-    end
-    test "does not halt the conn" do
-      let plug = cors(["https://app.example.com"])
-      let conn = make_get("/")
-      assert !HttpServer.halted(plug(conn))
-    end
+  test "Error result renders JSON with correct status" do
+    let conn = make_get("/")
+    let out  = FallbackController.call_json(conn, ActionError(422, "invalid"))
+    assert (HttpServer.status(out) == 422)
+    assert (HttpServer.halted(out))
+    assert (String.contains(HttpServer.resp_body(out), "422"))
+    assert (String.contains(HttpServer.resp_body(out), "error"))
   end
+  test "JSON error body contains the message" do
+    let conn = make_get("/")
+    let out  = FallbackController.call_json(conn, ActionError(400, "bad input"))
+    assert (String.contains(HttpServer.resp_body(out), "bad input"))
+  end
+end
 
-  describe "Middleware.allow_methods" do
-    test "passes request with allowed method" do
-      let conn = make_get("/")
-      let plug = allow_methods([:get])
-      assert !HttpServer.halted(plug(conn))
-    end
-    test "blocks disallowed method with 405" do
-      let conn = make_post("/", "")
-      let plug = allow_methods([:get])
-      let out = plug(conn)
-      assert HttpServer.halted(out)
-      assert HttpServer.status(out) == 405
-    end
-    test "allows any method in a multi-method list" do
-      let conn = make_method(:put, "/")
-      let plug = allow_methods([:get, :post, :put])
-      assert !HttpServer.halted(plug(conn))
-    end
-    test "blocks method not in multi-method list" do
-      let conn = make_method(:delete, "/")
-      let plug = allow_methods([:get, :post])
-      let out = plug(conn)
-      assert HttpServer.halted(out)
-      assert HttpServer.status(out) == 405
+describe "FallbackController.new" do
+  test "custom fallback receives conn and result on Error" do
+    let my_fallback = FallbackController.new(fn c -> fn result ->
+      match result do
+      ActionOk(c2) -> c2
+      ActionError(status, msg) ->
+        HttpServer.text(c, status, "ERR:" ++ msg)
+      end)
+    let conn    = make_get("/")
+    let apply   = my_fallback(conn)
+    let out     = apply(ActionError(403, "nope"))
+    assert (HttpServer.status(out)    == 403)
+    assert (HttpServer.resp_body(out) == "ERR:nope")
+  end
+  test "custom fallback passes through Ok" do
+    let my_fallback = FallbackController.new(fn c -> fn result ->
+      match result do
+      ActionOk(c2)           -> c2
+      ActionError(s, m)      -> HttpServer.text(c, s, m)
+      end)
+    let conn    = make_get("/")
+    let ok_conn = HttpServer.send_resp(conn, 201, "created")
+    let apply   = my_fallback(conn)
+    let out     = apply(ActionOk(ok_conn))
+    assert (HttpServer.status(out)    == 201)
+    assert (HttpServer.resp_body(out) == "created")
+  end
+end
+
+-- ── Controller ────────────────────────────────────────────────────
+
+describe "Controller.action" do
+  test "Ok result returns the conn" do
+    let conn = make_get("/")
+    let out  = Controller.action(conn, fn c ->
+      ActionOk(HttpServer.text(c, 200, "hello")))
+    assert (HttpServer.status(out)    == 200)
+    assert (HttpServer.resp_body(out) == "hello")
+  end
+  test "Error result renders HTML error" do
+    let conn = make_get("/")
+    let out  = Controller.action(conn, fn _c -> ActionError(404, "missing"))
+    assert (HttpServer.status(out) == 404)
+    assert (HttpServer.halted(out))
+    assert (String.contains(HttpServer.resp_body(out), "404"))
+  end
+end
+
+describe "Controller response helpers" do
+  test "json sends JSON with correct status and body" do
+    let conn = make_get("/")
+    let out  = Controller.json(conn, 200, "{\"id\":1}")
+    assert (HttpServer.status(out)    == 200)
+    assert (HttpServer.resp_body(out) == "{\"id\":1}")
+    assert (HttpServer.halted(out))
+  end
+  test "text sends plain text" do
+    let conn = make_get("/")
+    let out  = Controller.text(conn, 200, "plain")
+    assert (HttpServer.status(out)    == 200)
+    assert (HttpServer.resp_body(out) == "plain")
+  end
+  test "render calls template and sends HTML" do
+    let conn = make_get("/")
+    let out  = Controller.render(conn, 200, fn _c -> "<p>hello</p>")
+    assert (HttpServer.status(out)    == 200)
+    assert (HttpServer.resp_body(out) == "<p>hello</p>")
+    assert (HttpServer.halted(out))
+  end
+  test "render_ok uses 200 status" do
+    let conn = make_get("/")
+    let out  = Controller.render_ok(conn, fn _c -> "<p>ok</p>")
+    assert (HttpServer.status(out) == 200)
+  end
+  test "redirect sends 302 and halts" do
+    let conn = make_get("/old")
+    let out  = Controller.redirect(conn, "/new")
+    assert (HttpServer.status(out) == 302)
+    assert (HttpServer.halted(out))
+  end
+  test "render_iolist renders IOList template" do
+    let conn = make_get("/")
+    let out  = Controller.render_iolist(conn, 200,
+      fn _c -> IOList.from_string("<h1>hi</h1>"))
+    assert (HttpServer.status(out)    == 200)
+    assert (HttpServer.resp_body(out) == "<h1>hi</h1>")
+  end
+end
+
+-- ── Response ──────────────────────────────────────────────────────
+
+describe "Response content-type helpers" do
+  test "html sets status, body, and halts" do
+    let conn = make_get("/")
+    let out  = Response.html(conn, 200, "<h1>Hi</h1>")
+    assert (HttpServer.status(out)    == 200)
+    assert (HttpServer.resp_body(out) == "<h1>Hi</h1>")
+    assert (HttpServer.halted(out))
+  end
+  test "json sets status, body, and halts" do
+    let conn = make_get("/")
+    let out  = Response.json(conn, 201, "{\"ok\":true}")
+    assert (HttpServer.status(out)    == 201)
+    assert (HttpServer.resp_body(out) == "{\"ok\":true}")
+    assert (HttpServer.halted(out))
+  end
+  test "text sets status, body, and halts" do
+    let conn = make_get("/")
+    let out  = Response.text(conn, 200, "hello")
+    assert (HttpServer.status(out)    == 200)
+    assert (HttpServer.resp_body(out) == "hello")
+    assert (HttpServer.halted(out))
+  end
+  test "redirect sends 302 and halts" do
+    let conn = make_get("/old")
+    let out  = Response.redirect(conn, "/new")
+    assert (HttpServer.status(out) == 302)
+    assert (HttpServer.halted(out))
+  end
+  test "redirect_permanent sends 301 and halts" do
+    let conn = make_get("/old")
+    let out  = Response.redirect_permanent(conn, "/new")
+    assert (HttpServer.status(out) == 301)
+    assert (HttpServer.halted(out))
+  end
+end
+
+describe "Response status shortcuts" do
+  test "ok sends 200" do
+    let conn = make_get("/")
+    assert (HttpServer.status(Response.ok(conn, "done")) == 200)
+  end
+  test "created sends 201" do
+    let conn = make_get("/")
+    assert (HttpServer.status(Response.created(conn, "made")) == 201)
+  end
+  test "no_content sends 204 with empty body" do
+    let conn = make_get("/")
+    let out  = Response.no_content(conn)
+    assert (HttpServer.status(out)    == 204)
+    assert (HttpServer.resp_body(out) == "")
+  end
+  test "bad_request sends 400" do
+    let conn = make_get("/")
+    assert (HttpServer.status(Response.bad_request(conn, "bad")) == 400)
+  end
+  test "unauthorized sends 401" do
+    let conn = make_get("/")
+    assert (HttpServer.status(Response.unauthorized(conn, "no")) == 401)
+  end
+  test "forbidden sends 403" do
+    let conn = make_get("/")
+    assert (HttpServer.status(Response.forbidden(conn, "no")) == 403)
+  end
+  test "not_found sends 404" do
+    let conn = make_get("/")
+    assert (HttpServer.status(Response.not_found(conn, "gone")) == 404)
+  end
+  test "not_found_ sends 404 with Not Found body" do
+    let conn = make_get("/")
+    let out  = Response.not_found_(conn)
+    assert (HttpServer.status(out)    == 404)
+    assert (HttpServer.resp_body(out) == "Not Found")
+  end
+  test "method_not_allowed sends 405" do
+    let conn = make_get("/")
+    assert (HttpServer.status(Response.method_not_allowed(conn)) == 405)
+  end
+  test "unprocessable sends 422" do
+    let conn = make_get("/")
+    assert (HttpServer.status(Response.unprocessable(conn, "bad")) == 422)
+  end
+  test "internal_error sends 500" do
+    let conn = make_get("/")
+    assert (HttpServer.status(Response.internal_error(conn, "oops")) == 500)
+  end
+  test "internal_error_ sends 500 with Internal Server Error body" do
+    let conn = make_get("/")
+    let out  = Response.internal_error_(conn)
+    assert (HttpServer.status(out)    == 500)
+    assert (HttpServer.resp_body(out) == "Internal Server Error")
+  end
+  test "service_unavailable sends 503" do
+    let conn = make_get("/")
+    assert (HttpServer.status(Response.service_unavailable(conn)) == 503)
+  end
+end
+
+-- ── Request ───────────────────────────────────────────────────────
+
+describe "Request.query_params" do
+  test "empty list when no query string" do
+    let conn = make_get("/users")
+    assert (is_nil(query_params(conn)))
+  end
+  test "parses single param" do
+    let conn = make_get_qs("/search", "q=hello")
+    let p    = query_params(conn)
+    assert (not (is_nil(p)))
+    assert (List.length(p) == 1)
+  end
+  test "parses multiple params" do
+    let conn = make_get_qs("/s", "q=hello&page=2&limit=10")
+    assert (List.length(query_params(conn)) == 3)
+  end
+end
+
+describe "Request.get_query_param" do
+  test "returns Some for existing param" do
+    let conn = make_get_qs("/", "q=hello")
+    assert (opt_eq(get_query_param(conn, "q"), "hello"))
+  end
+  test "returns None for missing param" do
+    let conn = make_get_qs("/", "q=hello")
+    assert (opt_none(get_query_param(conn, "missing")))
+  end
+  test "returns second param correctly" do
+    let conn = make_get_qs("/", "a=1&b=2")
+    assert (opt_eq(get_query_param(conn, "b"), "2"))
+  end
+  test "param with no value returns empty string" do
+    let conn = make_get_qs("/", "flag")
+    assert (opt_eq(get_query_param(conn, "flag"), ""))
+  end
+end
+
+describe "Request.path_param" do
+  test "returns None when no param set" do
+    let conn = make_get("/users")
+    assert (opt_none(path_param(conn, "id")))
+  end
+  test "returns Some when param set in assigns" do
+    let conn  = make_get("/users/42")
+    let conn2 = HttpServer.assign(conn, "id", "42")
+    assert (opt_eq(path_param(conn2, "id"), "42"))
+  end
+end
+
+describe "Request.body" do
+  test "returns raw request body" do
+    let conn = make_post("/", "{\"foo\":1}")
+    assert (body(conn) == "{\"foo\":1}")
+  end
+  test "returns empty string for GET" do
+    let conn = make_get("/")
+    assert (body(conn) == "")
+  end
+end
+
+describe "Request.body_params" do
+  test "returns empty list for empty body" do
+    let conn = make_get("/")
+    assert (is_nil(body_params(conn)))
+  end
+  test "parses multiple form fields" do
+    let conn = make_post_form("/", "a=1&b=2&c=3")
+    assert (List.length(body_params(conn)) == 3)
+  end
+end
+
+describe "Request header helpers" do
+  test "get_header finds content-type" do
+    let conn = make_post("/", "{}")
+    assert (not (opt_none(get_header(conn, "content-type"))))
+  end
+  test "get_header returns None for missing header" do
+    let conn = make_get("/")
+    assert (opt_none(get_header(conn, "authorization")))
+  end
+  test "authorization returns None when not set" do
+    let conn = make_get("/")
+    assert (opt_none(authorization(conn)))
+  end
+  test "user_agent returns None when not set" do
+    let conn = make_get("/")
+    assert (opt_none(user_agent(conn)))
+  end
+end
+
+-- ── Middleware ────────────────────────────────────────────────────
+
+describe "Middleware.pipeline" do
+  test "empty pipeline leaves conn unchanged" do
+    let conn = make_get("/test")
+    let out  = pipeline(Nil, conn)
+    assert (HttpServer.path(out) == "/test")
+    assert (not (HttpServer.halted(out)))
+  end
+  test "single plug is applied" do
+    let conn = make_get("/")
+    let plug = fn c -> HttpServer.assign(c, "ran", "yes")
+    let out  = pipeline(Cons(plug, Nil), conn)
+    assert (opt_eq(HttpServer.get_assign(out, "ran"), "yes"))
+  end
+  test "multiple plugs run in order" do
+    let conn = make_get("/")
+    let p1   = fn c -> HttpServer.assign(c, "step", "1")
+    let p2   = fn c -> HttpServer.assign(c, "done", "true")
+    let out  = pipeline(Cons(p1, Cons(p2, Nil)), conn)
+    assert (opt_eq(HttpServer.get_assign(out, "step"), "1"))
+    assert (opt_eq(HttpServer.get_assign(out, "done"), "true"))
+  end
+  test "pipeline stops when conn is halted" do
+    let conn      = make_get("/")
+    let halt_plug = fn c -> HttpServer.halt(c)
+    let bad_plug  = fn c -> HttpServer.assign(c, "after_halt", "oops")
+    let out       = pipeline(Cons(halt_plug, Cons(bad_plug, Nil)), conn)
+    assert (HttpServer.halted(out))
+    assert (opt_none(HttpServer.get_assign(out, "after_halt")))
+  end
+  test "pipeline stops after send_resp" do
+    let conn      = make_get("/")
+    let send_plug = fn c -> HttpServer.send_resp(c, 200, "done")
+    let bad_plug  = fn c -> HttpServer.assign(c, "after_send", "oops")
+    let out       = pipeline(Cons(send_plug, Cons(bad_plug, Nil)), conn)
+    assert (HttpServer.halted(out))
+    assert (HttpServer.status(out) == 200)
+    assert (opt_none(HttpServer.get_assign(out, "after_send")))
+  end
+end
+
+describe "Middleware.compose" do
+  test "chains two plugs left-to-right" do
+    let conn     = make_get("/")
+    let a        = fn c -> HttpServer.assign(c, "a", "1")
+    let b        = fn c -> HttpServer.assign(c, "b", "2")
+    let composed = Middleware.compose(a, b)
+    let out      = composed(conn)
+    assert (opt_eq(HttpServer.get_assign(out, "a"), "1"))
+    assert (opt_eq(HttpServer.get_assign(out, "b"), "2"))
+  end
+  test "stops when first plug halts" do
+    let conn     = make_get("/")
+    let a        = fn c -> HttpServer.halt(c)
+    let b        = fn c -> HttpServer.assign(c, "b", "bad")
+    let composed = Middleware.compose(a, b)
+    let out      = composed(conn)
+    assert (HttpServer.halted(out))
+    assert (opt_none(HttpServer.get_assign(out, "b")))
+  end
+end
+
+describe "Middleware.logger" do
+  test "passes conn through with path intact" do
+    let conn = make_get("/the/path")
+    let out  = logger(conn)
+    assert (HttpServer.path(out) == "/the/path")
+    assert (not (HttpServer.halted(out)))
+  end
+end
+
+describe "Middleware.cors" do
+  test "echoes Origin back when on the allowlist" do
+    let plug = cors(["https://app.example.com"])
+    let conn = make_conn(:get, "/", "",
+      Cons(Http.Header("origin", "https://app.example.com"), Nil), "")
+    let out  = plug(conn)
+    let hdrs = HttpServer.resp_headers(out)
+    let ok   = List.any(hdrs, fn h ->
+      match h do
+      Http.Header(n, v) ->
+        String.to_lowercase(n) == "access-control-allow-origin" && v == "https://app.example.com"
+      end)
+    assert (ok)
+  end
+  test "omits Access-Control-Allow-Origin when Origin is not allowlisted" do
+    let plug = cors(["https://app.example.com"])
+    let conn = make_conn(:get, "/", "",
+      Cons(Http.Header("origin", "https://evil.example.com"), Nil), "")
+    let out  = plug(conn)
+    let hdrs = HttpServer.resp_headers(out)
+    let has_ao = List.any(hdrs, fn h ->
+      match h do
+      Http.Header(n, _) -> String.to_lowercase(n) == "access-control-allow-origin"
+      end)
+    assert (!(has_ao))
+  end
+  test "never emits wildcard Access-Control-Allow-Origin" do
+    let plug = cors(["https://a.example.com"])
+    let conn = make_conn(:get, "/", "",
+      Cons(Http.Header("origin", "https://a.example.com"), Nil), "")
+    let out  = plug(conn)
+    let hdrs = HttpServer.resp_headers(out)
+    let has_star = List.any(hdrs, fn h ->
+      match h do
+      Http.Header(n, v) ->
+        String.to_lowercase(n) == "access-control-allow-origin" && v == "*"
+      end)
+    assert (!(has_star))
+  end
+  test "adds Access-Control-Allow-Methods header" do
+    let plug = cors(["https://app.example.com"])
+    let conn = make_get("/")
+    let out  = plug(conn)
+    let hdrs = HttpServer.resp_headers(out)
+    let ok   = List.any(hdrs, fn h ->
+      match h do
+      Http.Header(n, _) -> String.to_lowercase(n) == "access-control-allow-methods"
+      end)
+    assert (ok)
+  end
+  test "adds Vary: Origin" do
+    let plug = cors(["https://app.example.com"])
+    let conn = make_get("/")
+    let out  = plug(conn)
+    let hdrs = HttpServer.resp_headers(out)
+    let ok   = List.any(hdrs, fn h ->
+      match h do
+      Http.Header(n, v) ->
+        String.to_lowercase(n) == "vary" && v == "Origin"
+      end)
+    assert (ok)
+  end
+  test "does not halt the conn" do
+    let plug = cors(["https://app.example.com"])
+    let conn = make_get("/")
+    assert (not (HttpServer.halted(plug(conn))))
+  end
+end
+
+describe "Middleware.allow_methods" do
+  test "passes request with allowed method" do
+    let conn = make_get("/")
+    let plug = allow_methods(Cons(:get, Nil))
+    assert (not (HttpServer.halted(plug(conn))))
+  end
+  test "blocks disallowed method with 405" do
+    let conn = make_post("/", "")
+    let plug = allow_methods(Cons(:get, Nil))
+    let out  = plug(conn)
+    assert (HttpServer.halted(out))
+    assert (HttpServer.status(out) == 405)
+  end
+  test "allows any method in a multi-method list" do
+    let conn = make_method(:put, "/")
+    let plug = allow_methods(Cons(:get, Cons(:post, Cons(:put, Nil))))
+    assert (not (HttpServer.halted(plug(conn))))
+  end
+  test "blocks method not in multi-method list" do
+    let conn = make_method(:delete, "/")
+    let plug = allow_methods(Cons(:get, Cons(:post, Nil)))
+    let out  = plug(conn)
+    assert (HttpServer.halted(out))
+    assert (HttpServer.status(out) == 405)
+  end
+end
+
+describe "Middleware.request_id" do
+  test "uses x-request-id header value when present" do
+    let conn = make_conn(:get, "/", "",
+      Cons(Http.Header("x-request-id", "my-id"), Nil), "")
+    let out  = request_id(conn)
+    assert (opt_eq(HttpServer.get_assign(out, "request_id"), "my-id"))
+  end
+  test "generates an id when header absent" do
+    let conn = make_get("/")
+    let out  = request_id(conn)
+    match HttpServer.get_assign(out, "request_id") do
+    Some(_) -> ()
+    None    -> assert false
     end
   end
+  test "does not halt the conn" do
+    let conn = make_get("/")
+    assert (not (HttpServer.halted(request_id(conn))))
+  end
+end
 
-  describe "Middleware.request_id" do
-    test "uses x-request-id header value when present" do
-      let conn = make_conn(:get, "/", "", [Http.Header("x-request-id", "my-id")], "")
-      let out = request_id(conn)
-      assert opt_eq(HttpServer.get_assign(out, "request_id"), "my-id")
-    end
-    test "generates an id when header absent" do
-      let conn = make_get("/")
-      let out = request_id(conn)
-      match HttpServer.get_assign(out, "request_id") do
-      Some(_) -> ()
-      None -> assert false
-      end
-    end
-    test "does not halt the conn" do
-      let conn = make_get("/")
-      assert !HttpServer.halted(request_id(conn))
+-- ── TypedMiddleware ───────────────────────────────────────────────
+
+describe "TypedMiddleware.parse_body" do
+  test "assigns body string to _body key" do
+    let conn = make_post("/", "{\"x\":1}")
+    let out  = TypedMiddleware.wrap(conn) |> parse_body()
+    assert (get_body_string(TypedMiddleware.unwrap(out)) == "{\"x\":1}")
+  end
+  test "empty string for GET with no body" do
+    let conn = make_get("/")
+    let out  = TypedMiddleware.wrap(conn) |> parse_body()
+    assert (get_body_string(TypedMiddleware.unwrap(out)) == "")
+  end
+  test "does not halt the conn" do
+    let conn = make_post("/", "data")
+    let out  = TypedMiddleware.wrap(conn) |> parse_body()
+    assert (not (HttpServer.halted(TypedMiddleware.unwrap(out))))
+  end
+end
+
+describe "TypedMiddleware.require_auth" do
+  test "halts conn when no user is set" do
+    let conn   = make_get("/protected")
+    let tc     = TypedMiddleware.wrap(conn) |> parse_body() |> load_session("")
+    let result = require_auth(tc)
+    assert (HttpServer.halted(auth_result_conn(result)))
+  end
+  test "halted conn has 401 status" do
+    let conn   = make_get("/protected")
+    let tc     = TypedMiddleware.wrap(conn) |> parse_body() |> load_session("")
+    let result = require_auth(tc)
+    assert (HttpServer.status(auth_result_conn(result)) == 401)
+  end
+  test "returns non-halted conn when current_user is set" do
+    let conn   = make_get("/protected")
+    let conn2  = HttpServer.assign(conn, "current_user", "user_42")
+    let tc     = TypedMiddleware.wrap(conn2) |> parse_body() |> load_session("")
+    let result = require_auth(tc)
+    assert (not (HttpServer.halted(auth_result_conn(result))))
+  end
+  test "authenticated conn preserves the path" do
+    let conn   = make_get("/protected")
+    let conn2  = HttpServer.assign(conn, "current_user", "user_99")
+    let tc     = TypedMiddleware.wrap(conn2) |> parse_body() |> load_session("")
+    let result = require_auth(tc)
+    assert (HttpServer.path(auth_result_conn(result)) == "/protected")
+  end
+end
+
+describe "TypedMiddleware user helpers" do
+  test "get_current_user_id returns None when not set" do
+    let conn = make_get("/")
+    assert (opt_none(HttpServer.get_assign(conn, "current_user_id")))
+  end
+  test "set_current_user_id then get returns Some" do
+    let conn  = make_get("/")
+    let conn2 = set_current_user_id(conn, "77")
+    assert (opt_eq(HttpServer.get_assign(conn2, "current_user_id"), "77"))
+  end
+end
+
+describe "TypedMiddleware.with_db" do
+  test "get_db returns None before with_db" do
+    let conn = make_get("/")
+    assert (opt_none(get_db(conn)))
+  end
+  test "with_db attaches pool and get_db returns Some" do
+    let conn = make_get("/")
+    let out  = with_db(conn, "pool-ref")
+    match get_db(out) do
+    Some(_) -> ()
+    None    -> assert false
     end
   end
+end
 
-  -- ── TypedMiddleware ───────────────────────────────────────────────
-  describe "TypedMiddleware.parse_body" do
-    test "assigns body string to _body key" do
-      let conn = make_post("/", "{\"x\":1}")
-      let out = TypedMiddleware.wrap(conn) |> parse_body()
-      assert get_body_string(TypedMiddleware.unwrap(out)) == "{\"x\":1}"
-    end
-    test "empty string for GET with no body" do
-      let conn = make_get("/")
-      let out = TypedMiddleware.wrap(conn) |> parse_body()
-      assert get_body_string(TypedMiddleware.unwrap(out)) == ""
-    end
-    test "does not halt the conn" do
-      let conn = make_post("/", "data")
-      let out = TypedMiddleware.wrap(conn) |> parse_body()
-      assert !HttpServer.halted(TypedMiddleware.unwrap(out))
+describe "TypedMiddleware content-type detection" do
+  test "is_json_request true for application/json" do
+    let conn = make_post("/", "{}")
+    assert (is_json_request(conn))
+  end
+  test "is_json_request false for GET (no content-type)" do
+    let conn = make_get("/")
+    assert (not (is_json_request(conn)))
+  end
+  test "is_form_request true for urlencoded" do
+    let conn = make_post_form("/", "a=b")
+    assert (is_form_request(conn))
+  end
+  test "is_form_request false for JSON request" do
+    let conn = make_post("/", "{}")
+    assert (not (is_form_request(conn)))
+  end
+  test "is_multipart_request false for JSON" do
+    let conn = make_post("/", "{}")
+    assert (not (is_multipart_request(conn)))
+  end
+end
+
+describe "TypedMiddleware pipeline shortcuts" do
+  test "web_pipeline applies parse_body and load_session without halting" do
+    let conn = make_post("/", "{\"x\":1}")
+    let out  = web_pipeline(conn, "secret-key")
+    assert (get_body_string(out) == "{\"x\":1}")
+    assert (not (HttpServer.halted(out)))
+  end
+  test "full_pipeline applies parse_body, load_session, with_db" do
+    let conn = make_post("/", "data")
+    let out  = full_pipeline(conn, "secret", "db-pool")
+    assert (get_body_string(out) == "data")
+    match get_db(out) do
+    Some(_) -> ()
+    None    -> assert false
     end
   end
+end
 
-  describe "TypedMiddleware.require_auth" do
-    test "halts conn when no user is set" do
-      let conn = make_get("/protected")
-      let tc = TypedMiddleware.wrap(conn) |> parse_body() |> load_session("")
-      let result = require_auth(tc)
-      assert HttpServer.halted(auth_result_conn(result))
-    end
-    test "halted conn has 401 status" do
-      let conn = make_get("/protected")
-      let tc = TypedMiddleware.wrap(conn) |> parse_body() |> load_session("")
-      let result = require_auth(tc)
-      assert HttpServer.status(auth_result_conn(result)) == 401
-    end
-    test "returns non-halted conn when current_user is set" do
-      let conn = make_get("/protected")
-      let conn2 = HttpServer.assign(conn, "current_user", "user_42")
-      let tc = TypedMiddleware.wrap(conn2) |> parse_body() |> load_session("")
-      let result = require_auth(tc)
-      assert !HttpServer.halted(auth_result_conn(result))
-    end
-    test "authenticated conn preserves the path" do
-      let conn = make_get("/protected")
-      let conn2 = HttpServer.assign(conn, "current_user", "user_99")
-      let tc = TypedMiddleware.wrap(conn2) |> parse_body() |> load_session("")
-      let result = require_auth(tc)
-      assert HttpServer.path(auth_result_conn(result)) == "/protected"
-    end
+-- ── ConnStates — Session and User ─────────────────────────────────
+
+describe "ConnStates.Session" do
+  test "empty_session has given id and no data" do
+    let s = ConnStates.empty_session("sess-1")
+    assert (ConnStates.session_id(s) == "sess-1")
+    assert (is_nil(ConnStates.session_pairs(s)))
   end
-
-  describe "TypedMiddleware user helpers" do
-    test "get_current_user_id returns None when not set" do
-      let conn = make_get("/")
-      assert opt_none(HttpServer.get_assign(conn, "current_user_id"))
-    end
-    test "set_current_user_id then get returns Some" do
-      let conn = make_get("/")
-      let conn2 = set_current_user_id(conn, "77")
-      assert opt_eq(HttpServer.get_assign(conn2, "current_user_id"), "77")
-    end
+  test "session_get returns None on empty session" do
+    let s = ConnStates.empty_session("s1")
+    assert (opt_none(ConnStates.session_get(s, "user_id")))
   end
-
-  describe "TypedMiddleware.with_db" do
-    test "get_db returns None before with_db" do
-      let conn = make_get("/")
-      assert opt_none(get_db(conn))
-    end
-    test "with_db attaches pool and get_db returns Some" do
-      let conn = make_get("/")
-      let out = with_db(conn, "pool-ref")
-      match get_db(out) do
-      Some(_) -> ()
-      None -> assert false
-      end
-    end
+  test "session_put adds a key-value pair" do
+    let s  = ConnStates.empty_session("s1")
+    let s2 = ConnStates.session_put(s, "user_id", "42")
+    assert (opt_eq(ConnStates.session_get(s2, "user_id"), "42"))
   end
-
-  describe "TypedMiddleware content-type detection" do
-    test "is_json_request true for application/json" do
-      let conn = make_post("/", "{}")
-      assert is_json_request(conn)
-    end
-    test "is_json_request false for GET (no content-type)" do
-      let conn = make_get("/")
-      assert !is_json_request(conn)
-    end
-    test "is_form_request true for urlencoded" do
-      let conn = make_post_form("/", "a=b")
-      assert is_form_request(conn)
-    end
-    test "is_form_request false for JSON request" do
-      let conn = make_post("/", "{}")
-      assert !is_form_request(conn)
-    end
-    test "is_multipart_request false for JSON" do
-      let conn = make_post("/", "{}")
-      assert !is_multipart_request(conn)
-    end
+  test "session_put for multiple keys" do
+    let s  = ConnStates.empty_session("s1")
+    let s2 = ConnStates.session_put(s, "a", "1")
+    let s3 = ConnStates.session_put(s2, "b", "2")
+    assert (opt_eq(ConnStates.session_get(s3, "a"), "1"))
+    assert (opt_eq(ConnStates.session_get(s3, "b"), "2"))
   end
-
-  describe "TypedMiddleware pipeline shortcuts" do
-    test "web_pipeline applies parse_body and load_session without halting" do
-      let conn = make_post("/", "{\"x\":1}")
-      let out = web_pipeline(conn, "secret-key")
-      assert get_body_string(out) == "{\"x\":1}"
-      assert !HttpServer.halted(out)
-    end
-    test "full_pipeline applies parse_body, load_session, with_db" do
-      let conn = make_post("/", "data")
-      let out = full_pipeline(conn, "secret", "db-pool")
-      assert get_body_string(out) == "data"
-      match get_db(out) do
-      Some(_) -> ()
-      None -> assert false
-      end
-    end
+  test "session_delete removes a key" do
+    let s  = ConnStates.empty_session("s1")
+    let s2 = ConnStates.session_put(s, "key", "val")
+    let s3 = ConnStates.session_delete(s2, "key")
+    assert (opt_none(ConnStates.session_get(s3, "key")))
   end
-
-  -- ── ConnStates — Session and User ─────────────────────────────────
-  describe "ConnStates.Session" do
-    test "empty_session has given id and no data" do
-      let s = ConnStates.empty_session("sess-1")
-      assert ConnStates.session_id(s) == "sess-1"
-      assert is_nil(ConnStates.session_pairs(s))
-    end
-    test "session_get returns None on empty session" do
-      let s = ConnStates.empty_session("s1")
-      assert opt_none(ConnStates.session_get(s, "user_id"))
-    end
-    test "session_put adds a key-value pair" do
-      let s = ConnStates.empty_session("s1")
-      let s2 = ConnStates.session_put(s, "user_id", "42")
-      assert opt_eq(ConnStates.session_get(s2, "user_id"), "42")
-    end
-    test "session_put for multiple keys" do
-      let s = ConnStates.empty_session("s1")
-      let s2 = ConnStates.session_put(s, "a", "1")
-      let s3 = ConnStates.session_put(s2, "b", "2")
-      assert opt_eq(ConnStates.session_get(s3, "a"), "1")
-      assert opt_eq(ConnStates.session_get(s3, "b"), "2")
-    end
-    test "session_delete removes a key" do
-      let s = ConnStates.empty_session("s1")
-      let s2 = ConnStates.session_put(s, "key", "val")
-      let s3 = ConnStates.session_delete(s2, "key")
-      assert opt_none(ConnStates.session_get(s3, "key"))
-    end
-    test "session_delete leaves other keys intact" do
-      let s = ConnStates.empty_session("s1")
-      let s2 = ConnStates.session_put(s, "a", "1")
-      let s3 = ConnStates.session_put(s2, "b", "2")
-      let s4 = ConnStates.session_delete(s3, "a")
-      assert opt_none(ConnStates.session_get(s4, "a"))
-      assert opt_eq(ConnStates.session_get(s4, "b"), "2")
-    end
+  test "session_delete leaves other keys intact" do
+    let s  = ConnStates.empty_session("s1")
+    let s2 = ConnStates.session_put(s, "a", "1")
+    let s3 = ConnStates.session_put(s2, "b", "2")
+    let s4 = ConnStates.session_delete(s3, "a")
+    assert (opt_none(ConnStates.session_get(s4, "a")))
+    assert (opt_eq(ConnStates.session_get(s4, "b"), "2"))
   end
+end
 
-  describe "ConnStates.User" do
-    test "make_user creates user with correct fields" do
-      let u = ConnStates.make_user(1, "alice@example.com", "Alice")
-      assert ConnStates.user_id(u) == 1
-      assert ConnStates.user_email(u) == "alice@example.com"
-      assert ConnStates.user_name(u) == "Alice"
-    end
-    test "two users have independent fields" do
-      let u1 = ConnStates.make_user(1, "a@a.com", "A")
-      let u2 = ConnStates.make_user(2, "b@b.com", "B")
-      assert ConnStates.user_id(u1) != ConnStates.user_id(u2)
-      assert ConnStates.user_email(u1) != ConnStates.user_email(u2)
-    end
+describe "ConnStates.User" do
+  test "make_user creates user with correct fields" do
+    let u = ConnStates.make_user(1, "alice@example.com", "Alice")
+    assert (ConnStates.user_id(u)    == 1)
+    assert (ConnStates.user_email(u) == "alice@example.com")
+    assert (ConnStates.user_name(u)  == "Alice")
   end
-
-  -- ── Router ────────────────────────────────────────────────────────
-  describe "Router basic dispatch" do
-    test "empty router returns 404 for any request" do
-      let router = Router.new()
-      let out = Router.dispatch(router, make_get("/no-match"))
-      assert HttpServer.status(out) == 404
-      assert HttpServer.halted(out)
-    end
-    test "registered GET route matches and calls handler" do
-      let router =
-        Router.new()
-          |> Router.get("/hello", fn conn -> HttpServer.text(conn, 200, "world"))
-      let out = Router.dispatch(router, make_get("/hello"))
-      assert HttpServer.status(out) == 200
-      assert HttpServer.resp_body(out) == "world"
-    end
-    test "GET route does not match POST request" do
-      let router =
-        Router.new()
-          |> Router.get("/hello", fn conn -> HttpServer.text(conn, 200, "world"))
-      let out = Router.dispatch(router, make_post("/hello", ""))
-      assert HttpServer.status(out) == 404
-    end
-    test "first matching route wins" do
-      let router =
-        Router.new()
-          |> Router.get("/item", fn conn -> HttpServer.text(conn, 200, "first"))
-          |> Router.get("/item", fn conn -> HttpServer.text(conn, 200, "second"))
-      let out = Router.dispatch(router, make_get("/item"))
-      assert HttpServer.resp_body(out) == "first"
-    end
+  test "two users have independent fields" do
+    let u1 = ConnStates.make_user(1, "a@a.com", "A")
+    let u2 = ConnStates.make_user(2, "b@b.com", "B")
+    assert (ConnStates.user_id(u1) != ConnStates.user_id(u2))
+    assert (ConnStates.user_email(u1) != ConnStates.user_email(u2))
   end
+end
 
-  describe "Router HTTP methods" do
-    test "post route matches POST" do
-      let router =
-        Router.new()
-          |> Router.post("/users", fn conn -> HttpServer.text(conn, 201, "created"))
-      let out = Router.dispatch(router, make_post("/users", ""))
-      assert HttpServer.status(out) == 201
-    end
-    test "put route matches PUT" do
-      let router =
-        Router.new()
-          |> Router.put("/users/1", fn conn -> HttpServer.text(conn, 200, "updated"))
-      let out = Router.dispatch(router, make_method(:put, "/users/1"))
-      assert HttpServer.status(out) == 200
-    end
-    test "patch route matches PATCH" do
-      let router =
-        Router.new()
-          |> Router.patch("/users/1", fn conn -> HttpServer.text(conn, 200, "patched"))
-      let out = Router.dispatch(router, make_method(:patch, "/users/1"))
-      assert HttpServer.status(out) == 200
-    end
-    test "delete route matches DELETE" do
-      let router =
-        Router.new()
-          |> Router.delete("/users/1", fn conn -> HttpServer.send_resp(conn, 204, ""))
-      let out = Router.dispatch(router, make_method(:delete, "/users/1"))
-      assert HttpServer.status(out) == 204
-    end
-    test "different methods on same path dispatch to correct handler" do
-      let mk =
-        fn _ignored -> Router.new() |> Router.get("/x", fn conn -> HttpServer.text(conn, 200, "get")) |> Router.post("/x", fn conn -> HttpServer.text(conn, 200, "post")) |> Router.delete("/x", fn conn -> HttpServer.text(conn, 200, "delete"))
-      let out_get = Router.dispatch(mk(0), make_get("/x"))
-      let out_post = Router.dispatch(mk(1), make_post("/x", ""))
-      let out_delete = Router.dispatch(mk(2), make_method(:delete, "/x"))
-      assert HttpServer.resp_body(out_get) == "get"
-      assert HttpServer.resp_body(out_post) == "post"
-      assert HttpServer.resp_body(out_delete) == "delete"
-    end
+-- ── Router ────────────────────────────────────────────────────────
+
+describe "Router basic dispatch" do
+  test "empty router returns 404 for any request" do
+    let router = Router.new()
+    let out    = Router.dispatch(router, make_get("/no-match"))
+    assert (HttpServer.status(out) == 404)
+    assert (HttpServer.halted(out))
   end
-
-  -- Build a fresh router for each dispatch to avoid march 0.1.0 RC-reuse bug
-  -- (the same let-bound router cannot safely be passed to dispatch more than once).
-  describe "Router path parameters" do
-    test "single :param is captured in assigns" do
-      let router =
-        Router.new()
-          |> Router.get("/users/:id", fn conn ->
-            match HttpServer.get_assign(conn, "id") do
-            Some(id) -> HttpServer.text(conn, 200, "user:" ++ id)
-            None -> HttpServer.text(conn, 404, "no id")
-            end
-          )
-      let out = Router.dispatch(router, make_get("/users/42"))
-      assert HttpServer.status(out) == 200
-      assert HttpServer.resp_body(out) == "user:42"
-    end
-    test "multiple params are all captured" do
-      let router =
-        Router.new()
-          |> Router.get("/orgs/:org/repos/:repo", fn conn ->
-            let org_val = HttpServer.get_assign(conn, "org")
-            let repo_val = HttpServer.get_assign(conn, "repo")
-            match org_val do
-            Some(o) -> do
-              match repo_val do
-              Some(r) -> HttpServer.text(conn, 200, o ++ "/" ++ r)
-              None -> HttpServer.text(conn, 404, "no repo")
-              end
-            end
-            None -> HttpServer.text(conn, 404, "no org")
-            end
-          )
-      let out = Router.dispatch(router, make_get("/orgs/acme/repos/app"))
-      assert HttpServer.status(out) == 200
-      assert HttpServer.resp_body(out) == "acme/app"
-    end
-    test "literal segments must match exactly" do
-      let router =
-        Router.new()
-          |> Router.get("/users/:id/settings", fn conn -> HttpServer.text(conn, 200, "settings"))
-      let out = Router.dispatch(router, make_get("/users/42/profile"))
-      assert HttpServer.status(out) == 404
-    end
-    test "different length paths do not match" do
-      let router =
-        Router.new()
-          |> Router.get("/users/:id", fn conn -> HttpServer.text(conn, 200, "user"))
-      let out = Router.dispatch(router, make_get("/users/42/details"))
-      assert HttpServer.status(out) == 404
-    end
+  test "registered GET route matches and calls handler" do
+    let router = Router.new()
+                 |> Router.get("/hello", fn conn ->
+                      HttpServer.text(conn, 200, "world"))
+    let out    = Router.dispatch(router, make_get("/hello"))
+    assert (HttpServer.status(out)    == 200)
+    assert (HttpServer.resp_body(out) == "world")
   end
-
-  describe "Router.action" do
-    test "Ok result is returned as conn" do
-      let router =
-        Router.new()
-          |> Router.action(:get, "/items", fn conn -> ActionOk(HttpServer.text(conn, 200, "list")))
-      let out = Router.dispatch(router, make_get("/items"))
-      assert HttpServer.status(out) == 200
-      assert HttpServer.resp_body(out) == "list"
-    end
-    test "Error result goes through default fallback (HTML error)" do
-      let router =
-        Router.new()
-          |> Router.action(:get, "/items/:id", fn _conn -> ActionError(404, "Item not found"))
-      let out = Router.dispatch(router, make_get("/items/99"))
-      assert HttpServer.status(out) == 404
-      assert HttpServer.halted(out)
-      assert String.contains(HttpServer.resp_body(out), "404")
-    end
+  test "GET route does not match POST request" do
+    let router = Router.new()
+                 |> Router.get("/hello", fn conn ->
+                      HttpServer.text(conn, 200, "world"))
+    let out    = Router.dispatch(router, make_post("/hello", ""))
+    assert (HttpServer.status(out) == 404)
   end
-
-  describe "Router.fallback" do
-    test "custom fallback is called on 404 no-match" do
-      let router =
-        Router.new()
-          |> Router.fallback(fn conn ->
-            fn result ->
-              match result do
-              ActionOk(c) -> c
-              ActionError(status, msg) -> HttpServer.json(conn, status, "{\"err\":\"" ++ msg ++ "\"}")
-              end
-          )
-      let out = Router.dispatch(router, make_get("/not-here"))
-      assert HttpServer.status(out) == 404
-      assert String.contains(HttpServer.resp_body(out), "err")
-    end
-    test "custom fallback is called on action Error" do
-      let router =
-        Router.new()
-          |> Router.fallback(fn conn ->
-            fn result ->
-              match result do
-              ActionOk(c) -> c
-              ActionError(s, m) -> HttpServer.text(conn, s, "CUSTOM:" ++ m)
-              end
-          )
-          |> Router.action(:get, "/fail", fn _conn -> ActionError(400, "bad request"))
-      let out = Router.dispatch(router, make_get("/fail"))
-      assert HttpServer.status(out) == 400
-      assert HttpServer.resp_body(out) == "CUSTOM:bad request"
-    end
+  test "first matching route wins" do
+    let router = Router.new()
+                 |> Router.get("/item", fn conn -> HttpServer.text(conn, 200, "first"))
+                 |> Router.get("/item", fn conn -> HttpServer.text(conn, 200, "second"))
+    let out    = Router.dispatch(router, make_get("/item"))
+    assert (HttpServer.resp_body(out) == "first")
   end
+end
 
-  describe "Router.scope" do
-    test "scoped routes have prefix prepended" do
-      let sub =
-        Router.new()
-          |> Router.get("/users", fn conn -> HttpServer.text(conn, 200, "users"))
-      let router = Router.new() |> Router.scope("/api", sub)
-      let out = Router.dispatch(router, make_get("/api/users"))
-      assert HttpServer.status(out) == 200
-      assert HttpServer.resp_body(out) == "users"
-    end
-    test "scoped route without prefix returns 404" do
-      let sub =
-        Router.new()
-          |> Router.get("/users", fn conn -> HttpServer.text(conn, 200, "users"))
-      let router = Router.new() |> Router.scope("/api", sub)
-      let out = Router.dispatch(router, make_get("/users"))
-      assert HttpServer.status(out) == 404
-    end
-    test "multiple scopes dispatch independently" do
-      let v1 =
-        Router.new()
-          |> Router.get("/ping", fn conn -> HttpServer.text(conn, 200, "v1"))
-      let v2 =
-        Router.new()
-          |> Router.get("/ping", fn conn -> HttpServer.text(conn, 200, "v2"))
-      let mk =
-        fn _i -> Router.new() |> Router.scope("/api/v1", Router.new() |> Router.get("/ping", fn conn -> HttpServer.text(conn, 200, "v1"))) |> Router.scope("/api/v2", Router.new() |> Router.get("/ping", fn conn -> HttpServer.text(conn, 200, "v2")))
-      let out_v1 = Router.dispatch(mk(0), make_get("/api/v1/ping"))
-      let out_v2 = Router.dispatch(mk(1), make_get("/api/v2/ping"))
-      assert HttpServer.resp_body(out_v1) == "v1"
-      assert HttpServer.resp_body(out_v2) == "v2"
-    end
-    test "scoped routes with params work" do
-      let sub =
-        Router.new()
-          |> Router.get("/posts/:id", fn conn ->
-            match HttpServer.get_assign(conn, "id") do
-            Some(id) -> HttpServer.text(conn, 200, id)
-            None -> HttpServer.text(conn, 404, "")
-            end
-          )
-      let router = Router.new() |> Router.scope("/blog", sub)
-      let out = Router.dispatch(router, make_get("/blog/posts/hello"))
-      assert HttpServer.status(out) == 200
-      assert HttpServer.resp_body(out) == "hello"
-    end
+describe "Router HTTP methods" do
+  test "post route matches POST" do
+    let router = Router.new()
+                 |> Router.post("/users", fn conn -> HttpServer.text(conn, 201, "created"))
+    let out    = Router.dispatch(router, make_post("/users", ""))
+    assert (HttpServer.status(out) == 201)
   end
-
-  -- Use let bindings to avoid march 0.1.0 RC-reuse bug when dispatching the
-  -- same router across multiple statements.
-  -- Helper: build a Router.to_plug for /ping and call it immediately.
-  -- Returns the response Conn so callers never hold a let-bound reference
-  -- to the plug itself — avoids the march 0.1.0 RC-underflow bug that
-  -- occurs when a let-bound closure is freed and then its captured router's
-  -- fields are also referenced by the already-computed `out` conn.
-  pfn call_ping_plug(path_) do
-    let plug =
-      Router.to_plug(Router.new() |> Router.get("/ping", fn conn -> HttpServer.text(conn, 200, "pong")))
-    plug(make_get(path_))
+  test "put route matches PUT" do
+    let router = Router.new()
+                 |> Router.put("/users/1", fn conn -> HttpServer.text(conn, 200, "updated"))
+    let out    = Router.dispatch(router, make_method(:put, "/users/1"))
+    assert (HttpServer.status(out) == 200)
   end
-
-  describe "Router.to_plug" do
-    test "converts router to a Conn -> Conn function" do
-      assert HttpServer.status(call_ping_plug("/ping")) == 200
-      assert HttpServer.resp_body(call_ping_plug("/ping")) == "pong"
-    end
-    test "plug returns 404 for unmatched routes" do
-      assert HttpServer.status(call_ping_plug("/other")) == 404
-    end
+  test "patch route matches PATCH" do
+    let router = Router.new()
+                 |> Router.patch("/users/1", fn conn -> HttpServer.text(conn, 200, "patched"))
+    let out    = Router.dispatch(router, make_method(:patch, "/users/1"))
+    assert (HttpServer.status(out) == 200)
   end
+  test "delete route matches DELETE" do
+    let router = Router.new()
+                 |> Router.delete("/users/1", fn conn -> HttpServer.send_resp(conn, 204, ""))
+    let out    = Router.dispatch(router, make_method(:delete, "/users/1"))
+    assert (HttpServer.status(out) == 204)
+  end
+  test "different methods on same path dispatch to correct handler" do
+    -- Build a fresh router for each dispatch to avoid march 0.1.0 RC-reuse bug
+    -- (the same let-bound router cannot safely be passed to dispatch more than once).
+    let mk = fn _ignored ->
+      Router.new()
+      |> Router.get("/x",    fn conn -> HttpServer.text(conn, 200, "get"))
+      |> Router.post("/x",   fn conn -> HttpServer.text(conn, 200, "post"))
+      |> Router.delete("/x", fn conn -> HttpServer.text(conn, 200, "delete"))
+    let out_get    = Router.dispatch(mk(0), make_get("/x"))
+    let out_post   = Router.dispatch(mk(1), make_post("/x", ""))
+    let out_delete = Router.dispatch(mk(2), make_method(:delete, "/x"))
+    assert (HttpServer.resp_body(out_get)    == "get")
+    assert (HttpServer.resp_body(out_post)   == "post")
+    assert (HttpServer.resp_body(out_delete) == "delete")
+  end
+end
 
-  -- Helper: dispatch a request through a request_id-aware router plug.
-  -- Returns the Conn immediately so tests call this inline in assert expressions,
-  -- avoiding let-bound `out` references across statement boundaries (RC bug).
-  pfn call_request_id_plug(path_) do
-    let plug =
-      Router.to_plug(Router.new() |> Router.get("/", fn conn -> match HttpServer.get_assign(conn, "request_id") do
+describe "Router path parameters" do
+  test "single :param is captured in assigns" do
+    let router = Router.new()
+                 |> Router.get("/users/:id", fn conn -> do
+                      match HttpServer.get_assign(conn, "id") do
+                      Some(id) -> HttpServer.text(conn, 200, "user:" ++ id)
+                      None     -> HttpServer.text(conn, 404, "no id")
+                      end
+                    end)
+    let out    = Router.dispatch(router, make_get("/users/42"))
+    assert (HttpServer.status(out)    == 200)
+    assert (HttpServer.resp_body(out) == "user:42")
+  end
+  test "multiple params are all captured" do
+    let router = Router.new()
+                 |> Router.get("/orgs/:org/repos/:repo", fn conn -> do
+                      let org_val  = HttpServer.get_assign(conn, "org")
+                      let repo_val = HttpServer.get_assign(conn, "repo")
+                      match org_val do
+                      Some(o) ->
+                        match repo_val do
+                        Some(r) -> HttpServer.text(conn, 200, o ++ "/" ++ r)
+                        None    -> HttpServer.text(conn, 404, "no repo")
+                        end
+                      None -> HttpServer.text(conn, 404, "no org")
+                      end
+                    end)
+    let out = Router.dispatch(router, make_get("/orgs/acme/repos/app"))
+    assert (HttpServer.status(out)    == 200)
+    assert (HttpServer.resp_body(out) == "acme/app")
+  end
+  test "literal segments must match exactly" do
+    let router = Router.new()
+                 |> Router.get("/users/:id/settings", fn conn ->
+                      HttpServer.text(conn, 200, "settings"))
+    let out = Router.dispatch(router, make_get("/users/42/profile"))
+    assert (HttpServer.status(out) == 404)
+  end
+  test "different length paths do not match" do
+    let router = Router.new()
+                 |> Router.get("/users/:id", fn conn ->
+                      HttpServer.text(conn, 200, "user"))
+    let out = Router.dispatch(router, make_get("/users/42/details"))
+    assert (HttpServer.status(out) == 404)
+  end
+end
+
+describe "Router.action" do
+  test "Ok result is returned as conn" do
+    let router = Router.new()
+                 |> Router.action(:get, "/items", fn conn ->
+                      ActionOk(HttpServer.text(conn, 200, "list")))
+    let out = Router.dispatch(router, make_get("/items"))
+    assert (HttpServer.status(out)    == 200)
+    assert (HttpServer.resp_body(out) == "list")
+  end
+  test "Error result goes through default fallback (HTML error)" do
+    let router = Router.new()
+                 |> Router.action(:get, "/items/:id", fn _conn ->
+                      ActionError(404, "Item not found"))
+    let out = Router.dispatch(router, make_get("/items/99"))
+    assert (HttpServer.status(out) == 404)
+    assert (HttpServer.halted(out))
+    assert (String.contains(HttpServer.resp_body(out), "404"))
+  end
+end
+
+describe "Router.fallback" do
+  test "custom fallback is called on 404 no-match" do
+    let router = Router.new()
+                 |> Router.fallback(fn conn -> fn result ->
+                      match result do
+                      ActionOk(c) -> c
+                      ActionError(status, msg) ->
+                        HttpServer.json(conn, status, "{\"err\":\"" ++ msg ++ "\"}")
+                      end)
+    let out = Router.dispatch(router, make_get("/not-here"))
+    assert (HttpServer.status(out) == 404)
+    assert (String.contains(HttpServer.resp_body(out), "err"))
+  end
+  test "custom fallback is called on action Error" do
+    let router = Router.new()
+                 |> Router.fallback(fn conn -> fn result ->
+                      match result do
+                      ActionOk(c) -> c
+                      ActionError(s, m) ->
+                        HttpServer.text(conn, s, "CUSTOM:" ++ m)
+                      end)
+                 |> Router.action(:get, "/fail", fn _conn ->
+                      ActionError(400, "bad request"))
+    let out = Router.dispatch(router, make_get("/fail"))
+    assert (HttpServer.status(out)    == 400)
+    assert (HttpServer.resp_body(out) == "CUSTOM:bad request")
+  end
+end
+
+describe "Router.scope" do
+  test "scoped routes have prefix prepended" do
+    let sub    = Router.new()
+                 |> Router.get("/users", fn conn ->
+                      HttpServer.text(conn, 200, "users"))
+    let router = Router.new()
+                 |> Router.scope("/api", sub)
+    let out    = Router.dispatch(router, make_get("/api/users"))
+    assert (HttpServer.status(out)    == 200)
+    assert (HttpServer.resp_body(out) == "users")
+  end
+  test "scoped route without prefix returns 404" do
+    let sub    = Router.new()
+                 |> Router.get("/users", fn conn ->
+                      HttpServer.text(conn, 200, "users"))
+    let router = Router.new()
+                 |> Router.scope("/api", sub)
+    let out    = Router.dispatch(router, make_get("/users"))
+    assert (HttpServer.status(out) == 404)
+  end
+  test "multiple scopes dispatch independently" do
+    let v1 = Router.new()
+             |> Router.get("/ping", fn conn -> HttpServer.text(conn, 200, "v1"))
+    let v2 = Router.new()
+             |> Router.get("/ping", fn conn -> HttpServer.text(conn, 200, "v2"))
+    -- Use let bindings to avoid march 0.1.0 RC-reuse bug when dispatching the
+    -- same router across multiple statements.
+    let mk = fn _i ->
+      Router.new()
+      |> Router.scope("/api/v1", Router.new() |> Router.get("/ping", fn conn -> HttpServer.text(conn, 200, "v1")))
+      |> Router.scope("/api/v2", Router.new() |> Router.get("/ping", fn conn -> HttpServer.text(conn, 200, "v2")))
+    let out_v1 = Router.dispatch(mk(0), make_get("/api/v1/ping"))
+    let out_v2 = Router.dispatch(mk(1), make_get("/api/v2/ping"))
+    assert (HttpServer.resp_body(out_v1) == "v1")
+    assert (HttpServer.resp_body(out_v2) == "v2")
+  end
+  test "scoped routes with params work" do
+    let sub    = Router.new()
+                 |> Router.get("/posts/:id", fn conn -> do
+                      match HttpServer.get_assign(conn, "id") do
+                      Some(id) -> HttpServer.text(conn, 200, id)
+                      None     -> HttpServer.text(conn, 404, "")
+                      end
+                    end)
+    let router = Router.new()
+                 |> Router.scope("/blog", sub)
+    let out    = Router.dispatch(router, make_get("/blog/posts/hello"))
+    assert (HttpServer.status(out)    == 200)
+    assert (HttpServer.resp_body(out) == "hello")
+  end
+end
+
+-- Helper: build a Router.to_plug for /ping and call it immediately.
+-- Returns the response Conn so callers never hold a let-bound reference
+-- to the plug itself — avoids the march 0.1.0 RC-underflow bug that
+-- occurs when a let-bound closure is freed and then its captured router's
+-- fields are also referenced by the already-computed `out` conn.
+pfn call_ping_plug(path_) do
+  let plug = Router.to_plug(
+    Router.new() |> Router.get("/ping", fn conn -> HttpServer.text(conn, 200, "pong"))
+  )
+  plug(make_get(path_))
+end
+
+describe "Router.to_plug" do
+  test "converts router to a Conn -> Conn function" do
+    assert (HttpServer.status(call_ping_plug("/ping"))    == 200)
+    assert (HttpServer.resp_body(call_ping_plug("/ping")) == "pong")
+  end
+  test "plug returns 404 for unmatched routes" do
+    assert (HttpServer.status(call_ping_plug("/other")) == 404)
+  end
+end
+
+-- Helper: dispatch a request through a request_id-aware router plug.
+-- Returns the Conn immediately so tests call this inline in assert expressions,
+-- avoiding let-bound `out` references across statement boundaries (RC bug).
+pfn call_request_id_plug(path_) do
+  let plug = Router.to_plug(
+    Router.new() |> Router.get("/", fn conn -> do
+      match HttpServer.get_assign(conn, "request_id") do
       Some(_) -> HttpServer.text(conn, 200, "with-id")
-      None -> HttpServer.text(conn, 200, "no-id")
-      end))
-    plug(request_id(make_get(path_)))
-  end
+      None    -> HttpServer.text(conn, 200, "no-id")
+      end
+    end)
+  )
+  plug(request_id(make_get(path_)))
+end
 
-  -- Helper: dispatch a pre-halted conn through a pipeline containing a router plug.
-  pfn call_halted_pipeline(path_) do
-    let plug =
-      Router.to_plug(Router.new() |> Router.get("/", fn conn -> HttpServer.text(conn, 200, "reached")))
-    let halted = HttpServer.send_resp(make_get(path_), 401, "Unauthorized")
-    pipeline([plug], halted)
-  end
+-- Helper: dispatch a pre-halted conn through a pipeline containing a router plug.
+pfn call_halted_pipeline(path_) do
+  let plug   = Router.to_plug(
+    Router.new() |> Router.get("/", fn conn -> HttpServer.text(conn, 200, "reached"))
+  )
+  let halted = HttpServer.send_resp(make_get(path_), 401, "Unauthorized")
+  pipeline(Cons(plug, Nil), halted)
+end
 
-  describe "Router + Middleware integration" do
-    test "request_id middleware assigns id before router sees conn" do
-      assert HttpServer.status(call_request_id_plug("/")) == 200
-      assert HttpServer.resp_body(call_request_id_plug("/")) == "with-id"
-    end
-    test "halted conn is not dispatched to router by pipeline" do
-      assert HttpServer.status(call_halted_pipeline("/")) == 401
-      assert HttpServer.resp_body(call_halted_pipeline("/")) == "Unauthorized"
-    end
+describe "Router + Middleware integration" do
+  test "request_id middleware assigns id before router sees conn" do
+    assert (HttpServer.status(call_request_id_plug("/"))    == 200)
+    assert (HttpServer.resp_body(call_request_id_plug("/")) == "with-id")
   end
+  test "halted conn is not dispatched to router by pipeline" do
+    -- Router was not called; original 401 response stands
+    assert (HttpServer.status(call_halted_pipeline("/"))    == 401)
+    assert (HttpServer.resp_body(call_halted_pipeline("/")) == "Unauthorized")
+  end
+end
 
-  -- Router was not called; original 401 response stands
-  -- Static path-traversal safety is enforced by Static.is_unsafe_path inside
-  -- Static.handle (see lib/static.march).  We cannot easily unit-test it here
-  -- because calling any Static public function that transitively invokes
-  -- String.split across a module boundary trips a reference-counting bug in
-  -- march 0.1.0 ("local RC underflow" / out-of-memory in the test runner).
-  -- The production path is exercised by integration tests that drive a real
-  -- HTTP server.
-  describe "ErrorView.render HTML escaping" do
-    test "escapes angle brackets in the message" do
-      let html = ErrorView.render(404, "<script>alert(1)</script>")
-      assert !String.contains(html, "<script>alert(1)</script>")
-      assert String.contains(html, "&lt;script&gt;")
-    end
-    test "escapes ampersand in the message" do
-      let html = ErrorView.render(500, "foo & bar")
-      assert String.contains(html, "foo &amp; bar")
-    end
-    test "escapes double quotes in the message" do
-      let html = ErrorView.render(400, "she said \"hi\"")
-      assert String.contains(html, "she said &quot;hi&quot;")
-    end
-    test "escapes single quotes as numeric entity" do
-      let html = ErrorView.render(400, "it's bad")
-      assert String.contains(html, "it&#39;s bad")
-    end
-    test "does not double-escape existing entities from user input" do
-      let html = ErrorView.render(400, "&amp;")
-      assert String.contains(html, "&amp;amp;")
-    end
-  end
+-- Static path-traversal safety is enforced by Static.is_unsafe_path inside
+-- Static.handle (see lib/static.march).  We cannot easily unit-test it here
+-- because calling any Static public function that transitively invokes
+-- String.split across a module boundary trips a reference-counting bug in
+-- march 0.1.0 ("local RC underflow" / out-of-memory in the test runner).
+-- The production path is exercised by integration tests that drive a real
+-- HTTP server.
 
-  -- The escaper is intentionally naive — it escapes the raw string
-  -- verbatim.  An input of \"&amp;\" should become \"&amp;amp;\" so
-  -- the rendered page shows the literal text the user typed.
-  -- ── Security review regressions (2026-06-11, findings 8/9/11/13) ──
-  describe "Request param URL decoding" do
-    test "query param decodes %XX sequences" do
-      let conn = make_get_qs("/", "q=a%26b%3Dc")
-      assert opt_eq(get_query_param(conn, "q"), "a&b=c")
-    end
-    test "query param decodes + as space" do
-      let conn = make_get_qs("/", "q=hello+world")
-      assert opt_eq(get_query_param(conn, "q"), "hello world")
-    end
-    test "query keys are decoded" do
-      let conn = make_get_qs("/", "a%5Bb%5D=1")
-      assert opt_eq(get_query_param(conn, "a[b]"), "1")
-    end
-    test "undecoded params are unchanged" do
-      let conn = make_get_qs("/", "q=hello")
-      assert opt_eq(get_query_param(conn, "q"), "hello")
-    end
-    test "body params are decoded" do
-      let ps = body_params(make_post_form("/", "title=Hello%20World"))
-      let ok =
-        match ps do
-        Cons((k, v), Nil) -> k == "title" && v == "Hello World"
-        _ -> false
-        end
-      assert ok
-    end
+describe "ErrorView.render HTML escaping" do
+  test "escapes angle brackets in the message" do
+    let html = ErrorView.render(404, "<script>alert(1)</script>")
+    assert (not (String.contains(html, "<script>alert(1)</script>")))
+    assert (String.contains(html, "&lt;script&gt;"))
   end
+  test "escapes ampersand in the message" do
+    let html = ErrorView.render(500, "foo & bar")
+    assert (String.contains(html, "foo &amp; bar"))
+  end
+  test "escapes double quotes in the message" do
+    let html = ErrorView.render(400, "she said \"hi\"")
+    assert (String.contains(html, "she said &quot;hi&quot;"))
+  end
+  test "escapes single quotes as numeric entity" do
+    let html = ErrorView.render(400, "it's bad")
+    assert (String.contains(html, "it&#39;s bad"))
+  end
+  test "does not double-escape existing entities from user input" do
+    -- The escaper is intentionally naive — it escapes the raw string
+    -- verbatim.  An input of \"&amp;\" should become \"&amp;amp;\" so
+    -- the rendered page shows the literal text the user typed.
+    let html = ErrorView.render(400, "&amp;")
+    assert (String.contains(html, "&amp;amp;"))
+  end
+end
 
-  describe "CSRF.validate URL decoding" do
-    test "accepts a token the client percent-encoded" do
-      let conn = make_post_form("/", "_csrf_token=tok%31%32%33")
-      let conn2 = BSession.put(conn, "_csrf_token", "tok123")
-      assert CSRF.validate(conn2)
-    end
-    test "decodes + as space in the submitted token" do
-      let conn = make_post_form("/", "_csrf_token=a+b")
-      let conn2 = BSession.put(conn, "_csrf_token", "a b")
-      assert CSRF.validate(conn2)
-    end
-    test "still rejects a wrong token" do
-      let conn = make_post_form("/", "_csrf_token=nope")
-      let conn2 = BSession.put(conn, "_csrf_token", "tok123")
-      assert !CSRF.validate(conn2)
-    end
-  end
+-- ── Security review regressions (2026-06-11, findings 8/9/11/13) ──
 
-  describe "Cors.allow origin format validation" do
-    test "reflects a well-formed allowlisted origin" do
-      let cfg = Cors.config_credentialed(["https://app.example.com"])
-      let conn =
-        make_conn(:get, "/", "", [Http.Header("origin", "https://app.example.com")], "")
-      let hdrs = HttpServer.resp_headers(Cors.allow(conn, cfg))
-      let ok =
-        List.any(hdrs, fn h ->
-          match h do
-          Http.Header(n, v) -> do
-            String.to_lowercase(n) == "access-control-allow-origin" && v == "https://app.example.com"
-          end
-          end
-        )
-      assert ok
-    end
-    test "does not reflect an origin containing a path" do
-      let cfg = Cors.config_credentialed(["*"])
-      let conn =
-        make_conn(:get, "/", "", [Http.Header("origin", "https://evil.example.com/path")], "")
-      let hdrs = HttpServer.resp_headers(Cors.allow(conn, cfg))
-      let has =
-        List.any(hdrs, fn h ->
-          match h do
-          Http.Header(n, _) -> String.to_lowercase(n) == "access-control-allow-origin"
-          end
-        )
-      assert !has
-    end
-    test "does not reflect a non-http scheme origin" do
-      let cfg = Cors.config_credentialed(["*"])
-      let conn =
-        make_conn(:get, "/", "", [Http.Header("origin", "javascript://evil.example.com")], "")
-      let hdrs = HttpServer.resp_headers(Cors.allow(conn, cfg))
-      let has =
-        List.any(hdrs, fn h ->
-          match h do
-          Http.Header(n, _) -> String.to_lowercase(n) == "access-control-allow-origin"
-          end
-        )
-      assert !has
-    end
-    test "does not reflect an origin with embedded whitespace" do
-      let cfg = Cors.config_credentialed(["*"])
-      let conn =
-        make_conn(:get, "/", "", [Http.Header("origin", "https://a.example.com evil")], "")
-      let hdrs = HttpServer.resp_headers(Cors.allow(conn, cfg))
-      let has =
-        List.any(hdrs, fn h ->
-          match h do
-          Http.Header(n, _) -> String.to_lowercase(n) == "access-control-allow-origin"
-          end
-        )
-      assert !has
-    end
+describe "Request param URL decoding" do
+  test "query param decodes %XX sequences" do
+    let conn = make_get_qs("/", "q=a%26b%3Dc")
+    assert (opt_eq(get_query_param(conn, "q"), "a&b=c"))
   end
+  test "query param decodes + as space" do
+    let conn = make_get_qs("/", "q=hello+world")
+    assert (opt_eq(get_query_param(conn, "q"), "hello world"))
+  end
+  test "query keys are decoded" do
+    let conn = make_get_qs("/", "a%5Bb%5D=1")
+    assert (opt_eq(get_query_param(conn, "a[b]"), "1"))
+  end
+  test "undecoded params are unchanged" do
+    let conn = make_get_qs("/", "q=hello")
+    assert (opt_eq(get_query_param(conn, "q"), "hello"))
+  end
+  test "body params are decoded" do
+    let ps = body_params(make_post_form("/", "title=Hello%20World"))
+    let ok = match ps do
+      Cons((k, v), Nil) -> k == "title" && v == "Hello World"
+      _                 -> false
+      end
+    assert (ok)
+  end
+end
 
-  describe "Session signed-cookie validation" do
-    test "cookie without dot separator yields empty session" do
-      let conn =
-        make_conn(:get, "/", "", [Http.Header("cookie", "_session=garbage")], "")
-      let out = BSession.load(conn, "test_secret_key_base")
-      assert opt_none(BSession.get(out, "user_id"))
-    end
-    test "cookie with short MAC yields empty session" do
-      let conn =
-        make_conn(:get, "/", "", [Http.Header("cookie", "_session=abc123.cGF5bG9hZA==")], "")
-      let out = BSession.load(conn, "test_secret_key_base")
-      assert opt_none(BSession.get(out, "user_id"))
-    end
-    test "cookie with non-hex MAC yields empty session" do
-      let mac = String.repeat("z", 64)
-      let conn =
-        make_conn(:get, "/", "", [Http.Header("cookie", "_session=" ++ mac ++ ".cGF5bG9hZA==")], "")
-      let out = BSession.load(conn, "test_secret_key_base")
-      assert opt_none(BSession.get(out, "user_id"))
-    end
-    test "oversized cookie yields empty session" do
-      let big = String.repeat("a", 9000)
-      let conn =
-        make_conn(:get, "/", "", [Http.Header("cookie", "_session=" ++ big)], "")
-      let out = BSession.load(conn, "test_secret_key_base")
-      assert opt_none(BSession.get(out, "user_id"))
-    end
-    test "valid signed cookie still roundtrips" do
-      let secret = "test_secret_key_base"
-      let conn = BSession.load(make_get("/"), secret)
-      let conn2 = BSession.put(conn, "user_id", "42")
-      let conn3 = BSession.commit(conn2, secret)
-      let hdrs = HttpServer.resp_headers(conn3)
-      let cookie =
-        List.fold_left(hdrs, "", fn (acc, h) ->
-          match h do
-          Http.Header(n, v) -> do
-            if String.to_lowercase(n) == "set-cookie" do
-              match String.split_first(v, ";") do
-              Some((c, _)) -> c
-              None -> v
-              end
-            else
-              acc
-            end
-          end
-          end
-        )
-      let conn4 = make_conn(:get, "/", "", [Http.Header("cookie", cookie)], "")
-      let out = BSession.load(conn4, secret)
-      assert opt_eq(BSession.get(out, "user_id"), "42")
-    end
+describe "CSRF.validate URL decoding" do
+  test "accepts a token the client percent-encoded" do
+    let conn  = make_post_form("/", "_csrf_token=tok%31%32%33")
+    let conn2 = BSession.put(conn, "_csrf_token","tok123")
+    assert (CSRF.validate(conn2))
   end
+  test "decodes + as space in the submitted token" do
+    let conn  = make_post_form("/", "_csrf_token=a+b")
+    let conn2 = BSession.put(conn, "_csrf_token","a b")
+    assert (CSRF.validate(conn2))
+  end
+  test "still rejects a wrong token" do
+    let conn  = make_post_form("/", "_csrf_token=nope")
+    let conn2 = BSession.put(conn, "_csrf_token","tok123")
+    assert (!(CSRF.validate(conn2)))
+  end
+end
+
+describe "Cors.allow origin format validation" do
+  test "reflects a well-formed allowlisted origin" do
+    let cfg  = Cors.config_credentialed(["https://app.example.com"])
+    let conn = make_conn(:get, "/", "",
+      Cons(Http.Header("origin", "https://app.example.com"), Nil), "")
+    let hdrs = HttpServer.resp_headers(Cors.allow(conn, cfg))
+    let ok   = List.any(hdrs, fn h ->
+      match h do
+      Http.Header(n, v) ->
+        String.to_lowercase(n) == "access-control-allow-origin" && v == "https://app.example.com"
+      end)
+    assert (ok)
+  end
+  test "does not reflect an origin containing a path" do
+    let cfg  = Cors.config_credentialed(["*"])
+    let conn = make_conn(:get, "/", "",
+      Cons(Http.Header("origin", "https://evil.example.com/path"), Nil), "")
+    let hdrs = HttpServer.resp_headers(Cors.allow(conn, cfg))
+    let has  = List.any(hdrs, fn h ->
+      match h do
+      Http.Header(n, _) -> String.to_lowercase(n) == "access-control-allow-origin"
+      end)
+    assert (!(has))
+  end
+  test "does not reflect a non-http scheme origin" do
+    let cfg  = Cors.config_credentialed(["*"])
+    let conn = make_conn(:get, "/", "",
+      Cons(Http.Header("origin", "javascript://evil.example.com"), Nil), "")
+    let hdrs = HttpServer.resp_headers(Cors.allow(conn, cfg))
+    let has  = List.any(hdrs, fn h ->
+      match h do
+      Http.Header(n, _) -> String.to_lowercase(n) == "access-control-allow-origin"
+      end)
+    assert (!(has))
+  end
+  test "does not reflect an origin with embedded whitespace" do
+    let cfg  = Cors.config_credentialed(["*"])
+    let conn = make_conn(:get, "/", "",
+      Cons(Http.Header("origin", "https://a.example.com evil"), Nil), "")
+    let hdrs = HttpServer.resp_headers(Cors.allow(conn, cfg))
+    let has  = List.any(hdrs, fn h ->
+      match h do
+      Http.Header(n, _) -> String.to_lowercase(n) == "access-control-allow-origin"
+      end)
+    assert (!(has))
+  end
+end
+
+describe "Session signed-cookie validation" do
+  test "cookie without dot separator yields empty session" do
+    let conn = make_conn(:get, "/", "",
+      Cons(Http.Header("cookie", "_session=garbage"), Nil), "")
+    let out  = BSession.load(conn, "test_secret_key_base")
+    assert (opt_none(BSession.get(out, "user_id")))
+  end
+  test "cookie with short MAC yields empty session" do
+    let conn = make_conn(:get, "/", "",
+      Cons(Http.Header("cookie", "_session=abc123.cGF5bG9hZA=="), Nil), "")
+    let out  = BSession.load(conn, "test_secret_key_base")
+    assert (opt_none(BSession.get(out, "user_id")))
+  end
+  test "cookie with non-hex MAC yields empty session" do
+    let mac  = String.repeat("z", 64)
+    let conn = make_conn(:get, "/", "",
+      Cons(Http.Header("cookie", "_session=" ++ mac ++ ".cGF5bG9hZA=="), Nil), "")
+    let out  = BSession.load(conn, "test_secret_key_base")
+    assert (opt_none(BSession.get(out, "user_id")))
+  end
+  test "oversized cookie yields empty session" do
+    let big  = String.repeat("a", 9000)
+    let conn = make_conn(:get, "/", "",
+      Cons(Http.Header("cookie", "_session=" ++ big), Nil), "")
+    let out  = BSession.load(conn, "test_secret_key_base")
+    assert (opt_none(BSession.get(out, "user_id")))
+  end
+  test "valid signed cookie still roundtrips" do
+    let secret = "test_secret_key_base"
+    let conn   = BSession.load(make_get("/"), secret)
+    let conn2  = BSession.put(conn, "user_id", "42")
+    let conn3  = BSession.commit(conn2, secret)
+    let hdrs   = HttpServer.resp_headers(conn3)
+    let cookie = List.fold_left(hdrs, "", fn (acc, h) ->
+      match h do
+      Http.Header(n, v) ->
+        if String.to_lowercase(n) == "set-cookie" do
+          match String.split_first(v, ";") do
+          Some((c, _)) -> c
+          None         -> v
+          end
+        else acc end
+      end)
+    let conn4 = make_conn(:get, "/", "", Cons(Http.Header("cookie", cookie), Nil), "")
+    let out   = BSession.load(conn4, secret)
+    assert (opt_eq(BSession.get(out, "user_id"), "42"))
+  end
+end
 
   -- ── Runner ────────────────────────────────────────────────────────
+
   fn run_all() : Unit do
     test_mime_html()
     test_mime_css()
