@@ -1,0 +1,59 @@
+-- Conditional GET must answer 304 for the entity tags real clients send: the
+-- weak form a CDN hands back after compressing a response, a list of tags, `*`.
+mod TestEtag do
+
+  needs IO.NetListen, IO.Clock, IO.Mut, IO.Console, IO.FileRead, IO.FileWrite, IO.Process
+
+  import HttpServer
+  import Cache
+  import Bastion.Etag
+  import Bastion.Test.Conn
+
+  pfn status_for(if_none_match : String) : Int do
+    let conn =
+      Bastion.Test.Conn.put_req_header(
+        Bastion.Test.Conn.build_conn("GET", "/page"),
+        "if-none-match",
+        if_none_match
+      )
+    let tagged = Cache.etag(conn, "v1")
+    if HttpServer.halted(tagged) do
+      HttpServer.status(tagged)
+    else
+      HttpServer.status(HttpServer.send_resp(tagged, 200, "body"))
+    end
+  end
+
+  describe "Bastion.Etag.matches" do
+    test "the exact strong tag" do
+      assert Bastion.Etag.matches("\"abc\"", "\"abc\"")
+    end
+    test "the weak form of the tag" do
+      assert Bastion.Etag.matches("W/\"abc\"", "\"abc\"")
+    end
+    test "any tag in a comma-separated list" do
+      assert Bastion.Etag.matches("\"x\", W/\"abc\" , \"y\"", "\"abc\"")
+    end
+    test "a star" do
+      assert Bastion.Etag.matches("*", "\"abc\"")
+    end
+    test "a different tag does not match" do
+      assert !Bastion.Etag.matches("\"abd\"", "\"abc\"")
+      assert !Bastion.Etag.matches("W/\"abd\", \"abcd\"", "\"abc\"")
+      assert !Bastion.Etag.matches("", "\"abc\"")
+    end
+  end
+
+  describe "Cache.etag answers 304" do
+    test "for the strong tag" do
+      assert status_for("\"v1\"") == 304
+    end
+    test "for the weak tag a CDN sends back" do
+      assert status_for("W/\"v1\"") == 304
+    end
+    test "but not for another tag" do
+      assert status_for("\"v2\"") == 200
+    end
+  end
+
+end

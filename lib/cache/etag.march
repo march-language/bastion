@@ -1,0 +1,38 @@
+-- Bastion.Etag — entity-tag comparison for conditional GET.
+--
+-- Pure and free of `needs`, so both Cache (which needs IO.Mut for its Vault
+-- tables) and Static (which does not) can call it.
+mod Bastion.Etag do
+
+  -- One entity tag with surrounding whitespace and any weak prefix removed.
+  pfn opaque(tag) do
+    let t = String.trim(tag)
+    if String.starts_with(t, "W/") do
+      String.slice_bytes(t, 2, String.byte_size(t) - 2)
+    else
+      t
+    end
+  end
+
+  doc """
+  True when an If-None-Match header value names `tag`.
+
+  If-None-Match uses weak comparison (RFC 9110 §13.1.2): `W/"x"` and `"x"`
+  match. The header may also carry several tags separated by commas, or `*`.
+  An exact string compare misses all three. The weak form is what a browser
+  sends back when a CDN compressed the response (Cloudflare turns a strong tag
+  into a weak one when it does), so behind one the 304 never happened.
+
+      Bastion.Etag.matches("W/\"abc\"", "\"abc\"")        -- true
+      Bastion.Etag.matches("\"x\", \"abc\"", "\"abc\"")   -- true
+      Bastion.Etag.matches("\"abd\"", "\"abc\"")          -- false
+  """
+  fn matches(header, tag) do
+    let want = opaque(tag)
+    List.any(String.split(header, ","), fn part ->
+      let p = opaque(part)
+      p == "*" || p == want
+    )
+  end
+
+end

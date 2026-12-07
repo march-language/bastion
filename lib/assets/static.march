@@ -103,7 +103,7 @@ mod Static do
           -- Honour conditional GET: return 304 when ETag matches.
           match HttpServer.get_req_header(conn, "if-none-match") do
           Some(client_etag) ->
-            match client_etag == etag do
+            match Bastion.Etag.matches(client_etag, etag) do
             true -> do
               conn
               |> HttpServer.put_resp_header("etag", etag)
