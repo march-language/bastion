@@ -71,7 +71,7 @@ mod Cache do
   1. Computes SHA-256 of the content string and wraps it in quotes: "abc123".
   2. Sets the ETag response header.
   3. Reads If-None-Match from the request.
-  4. If the ETags match, halts the conn with a 304 Not Modified response
+  4. If the ETags match (weak comparison, see Bastion.Etag.matches), halts the conn with a 304 Not Modified response
      (empty body, no content-type). Subsequent calls like HttpServer.html are
      no-ops when the conn is halted.
 
@@ -88,7 +88,7 @@ mod Cache do
     match HttpServer.get_req_header(conn2, "if-none-match") do
     None         -> conn2
     Some(client) ->
-      if client == tag do
+      if Bastion.Etag.matches(client, tag) do
         HttpServer.send_resp(conn2, 304, "")
       else
         conn2
@@ -109,7 +109,7 @@ mod Cache do
     match HttpServer.get_req_header(conn2, "if-none-match") do
     None         -> conn2
     Some(client) ->
-      if client == quoted do
+      if Bastion.Etag.matches(client, quoted) do
         HttpServer.send_resp(conn2, 304, "")
       else
         conn2
