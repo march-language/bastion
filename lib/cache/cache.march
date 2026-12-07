@@ -38,12 +38,86 @@ mod Cache do
 
   needs IO.Mut
   needs IO.NetListen
+
   import HttpServer
   import Vault
 
   -- Vault table names for each cache type
   let response_table = "_bastion_response_cache"
-  let fragment_table  = "_bastion_fragment_cache"
+
+  let fragment_table = "_bastion_fragment_cache"
+
+  -- ── Generations ───────────────────────────────────────────────────────────
+  --
+  -- A fill is a miss → generate → store sequence, and an invalidation can land
+  -- in the middle of it. If the store then wrote under the plain key, the
+  -- content generated before the invalidation would overwrite it and be served
+  -- for the whole TTL. So every cache key has a generation, and entries are
+  -- stored under `entry_key(key, generation)`:
+  --
+  --   gen table    key                → generation (Int)
+  --   cache table  "<key>#<generation>" → cached value
+  --
+  -- A fill reads the key's generation BEFORE it generates, and stores under
+  -- that generation. An invalidation gives the key a new generation, so a fill
+  -- that was already running stores under the old one, which no reader looks
+  -- up again: it is a miss for everyone after the invalidation, and the stale
+  -- entry expires with its TTL.
+  --
+  -- Generations are drawn from one shared counter (`Vault.incr`), so a value
+  -- is never reused, by any key, ever. That makes it safe for a generation
+  -- entry to expire: the next fill mints a fresh one, which cannot match any
+  -- entry stored before. The cost of an expired generation is one extra miss.
+  -- Mints expire with the cache entries they cover (2 × ttl + 1 s), and
+  -- invalidations after `invalidated_gen_ttl_secs`, so the generation tables
+  -- only hold keys used recently.
+  --
+  -- Every write here is atomic (`incr`, `put_new_ttl`) or decided by nothing
+  -- read from the same key (an invalidation's `set_ttl` of a fresh number), so
+  -- concurrent fills and invalidations can't lose each other's updates.
+  let response_gen_table = "_bastion_response_cache_gen"
+
+  let fragment_gen_table = "_bastion_fragment_cache_gen"
+
+  let gen_seq_table = "_bastion_cache_gen_seq"
+
+  let invalidated_gen_ttl_secs = 3600
+
+  pfn open_gen_table(name : String) : Vault(Int) do
+    Authority.must(Vault.open(name))
+  end
+
+  -- A generation number no key has had before.
+  pfn fresh_gen() : Int do
+    let seq : Vault(Int) = Authority.must(Vault.open(gen_seq_table))
+    Vault.incr(seq, "next", 1)
+  end
+
+  -- The key's current generation, minting one if it has none. When two fills
+  -- race to mint, `put_new_ttl` keeps the first and both use it.
+  pfn current_gen(gens : Vault(Int), key : String, ttl_secs : Int) : Int do
+    match Vault.get(gens, key) do
+    Some(g) -> g
+    None -> do
+      let minted = fresh_gen()
+      if Vault.put_new_ttl(gens, key, minted, 2 * ttl_secs + 1) do
+        minted
+      else
+        Vault.get_or(gens, key, minted)
+      end
+    end
+    end
+  end
+
+  -- Move the key to a new generation: entries stored under any earlier one,
+  -- including by a fill still running, are never read again.
+  pfn bump_gen(gens : Vault(Int), key : String) do
+    Vault.set_ttl(gens, key, fresh_gen(), invalidated_gen_ttl_secs)
+  end
+
+  pfn entry_key(key : String, gen : Int) : String do
+    key ++ "#" ++ int_to_string(gen)
+  end
 
   -- ── Cache-Control ─────────────────────────────────────────────────────────
 
@@ -83,16 +157,17 @@ mod Cache do
       |> HttpServer.html(200, html)
   """
   fn etag_from(conn, content) do
-    let tag   = "\"" ++ Bastion.Crypto.sha256(content) ++ "\""
+    let tag = "\"" ++ Bastion.Crypto.sha256(content) ++ "\""
     let conn2 = HttpServer.put_resp_header(conn, "etag", tag)
     match HttpServer.get_req_header(conn2, "if-none-match") do
-    None         -> conn2
-    Some(client) ->
+    None -> conn2
+    Some(client) -> do
       if Bastion.Etag.matches(client, tag) do
         HttpServer.send_resp(conn2, 304, "")
       else
         conn2
       end
+    end
     end
   end
 
@@ -105,15 +180,16 @@ mod Cache do
   """
   fn etag(conn, tag_value) do
     let quoted = "\"" ++ tag_value ++ "\""
-    let conn2  = HttpServer.put_resp_header(conn, "etag", quoted)
+    let conn2 = HttpServer.put_resp_header(conn, "etag", quoted)
     match HttpServer.get_req_header(conn2, "if-none-match") do
-    None         -> conn2
-    Some(client) ->
+    None -> conn2
+    Some(client) -> do
       if Bastion.Etag.matches(client, quoted) do
         HttpServer.send_resp(conn2, 304, "")
       else
         conn2
       end
+    end
     end
   end
 
@@ -155,18 +231,21 @@ mod Cache do
 
   fn cached(conn, key, ttl_secs, generator) do
     let table = open_response_table()
-    match Vault.get(table, key) do
+    -- Read the generation before generating; see "Generations" above.
+    let ekey  = entry_key(key, current_gen(open_gen_table(response_gen_table), key, ttl_secs))
+    match Vault.get(table, ekey) do
     Some(entry) ->
       -- Cache hit: replay the stored response
       let (cached_status, cached_headers, cached_body) = entry
       List.fold_left(cached_headers, conn, put_header)
       |> HttpServer.send_resp(cached_status, cached_body)
     None ->
-      -- KNOWN RACE (thundering herd): multiple concurrent requests that all miss
-      -- the cache will each call generator(conn) independently.  The last write
-      -- wins and sets the same value, so correctness is preserved, but the
-      -- generator runs N times instead of once.  A true fix needs an InProgress
-      -- sentinel (like Bastion.Idempotency) or an atomic Vault.get_or_init.
+      -- KNOWN LIMITATION (thundering herd): multiple concurrent requests that
+      -- all miss the cache will each call generator(conn) independently. The
+      -- first store wins (`put_new_ttl`) and every result belongs to the same
+      -- generation, so correctness is preserved, but the generator runs N
+      -- times instead of once. Avoiding that needs an InProgress sentinel
+      -- (like Bastion.Idempotency).
       let result = generator(conn)
       let status = HttpServer.status(result)
       -- Only cache successful responses
@@ -174,7 +253,7 @@ mod Cache do
         let body    = HttpServer.resp_body(result)
         let headers = HttpServer.resp_headers(result)
         let entry   = (status, headers, body)
-        let _       = Vault.set_ttl(table, key, entry, ttl_secs)
+        let _       = Vault.put_new_ttl(table, ekey, entry, ttl_secs)
         result
       else
         result
@@ -183,13 +262,29 @@ mod Cache do
   end
 
   doc """
-  Invalidate a cached response by key.
+  Invalidate a cached response by key. A `cached` call that missed before
+  the invalidation and is still generating will not store its (possibly
+  stale) response where later requests find it.
 
       Cache.invalidate("posts:index")
   """
   fn invalidate(key) do
-    let table = open_response_table()
-    Vault.drop(table, key)
+    invalidate_in(
+      open_response_table(),
+      open_gen_table(response_gen_table),
+      key
+    )
+  end
+
+  -- Bump the key's generation, then free the entry stored under the old one
+  -- (only to release its memory sooner: no reader looks it up again).
+  pfn invalidate_in(table, gens : Vault(Int), key : String) do
+    let old = Vault.get(gens, key)
+    bump_gen(gens, key)
+    match old do
+    Some(g) -> Vault.drop(table, entry_key(key, g))
+    None -> ()
+    end
   end
 
   doc """
@@ -200,8 +295,17 @@ mod Cache do
   """
   fn invalidate_prefix(prefix) do
     let table = open_response_table()
-    let keys  = Vault.keys(table)
-    List.each(keys, fn k ->
+    let gens  = open_gen_table(response_gen_table)
+    -- Every key with a live entry, or a fill in progress, has a generation:
+    -- a fill mints one before it generates. Bumping each matching key's
+    -- generation invalidates both.
+    List.each(Vault.keys(gens), fn k ->
+      if String.starts_with(k, prefix) do bump_gen(gens, k)
+      else ()
+      end
+    )
+    -- Free the entries now unreachable (entry keys start with their key).
+    List.each(Vault.keys(table), fn k ->
       if String.starts_with(k, prefix) do Vault.drop(table, k)
       else ()
       end
@@ -222,24 +326,31 @@ mod Cache do
   """
   fn fragment(key, ttl_secs, generator) do
     let table = open_fragment_table()
-    match Vault.get(table, key) do
+    -- Read the generation before generating; see "Generations" above.
+    let ekey  = entry_key(key, current_gen(open_gen_table(fragment_gen_table), key, ttl_secs))
+    match Vault.get(table, ekey) do
     Some(cached) -> cached
     None -> do
       let content = generator()
-      let _       = Vault.set_ttl(table, key, content, ttl_secs)
+      let _       = Vault.put_new_ttl(table, ekey, content, ttl_secs)
       content
     end
     end
   end
 
   doc """
-  Invalidate a cached fragment by key.
+  Invalidate a cached fragment by key. A `fragment` call that missed before
+  the invalidation and is still generating will not store its (possibly
+  stale) content where later calls find it.
 
       Cache.invalidate_fragment("global_stats")
   """
   fn invalidate_fragment(key) do
-    let table = open_fragment_table()
-    Vault.drop(table, key)
+    invalidate_in(
+      open_fragment_table(),
+      open_gen_table(fragment_gen_table),
+      key
+    )
   end
 
 end

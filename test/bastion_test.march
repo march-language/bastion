@@ -9,6 +9,7 @@ mod BastionTest do
   needs IO.Mut
 
 needs IO.Process, IO.Random
+needs IO.Spawn
 
 import Router
 import Middleware
@@ -531,6 +532,73 @@ describe "RateLimit with a fresh key string per request" do
     let _ = rl_hit("bastion_test:rl_sep_a", 1)
     let b = rl_hit("bastion_test:rl_sep_b", 0)
     Bastion.Test.assert_true(rl_remaining(b) == "4", "table b remaining " ++ rl_remaining(b))
+  end
+end
+
+-- One request from client `client` (a fresh string each call) against a
+-- limit of `lim` per `win` seconds.
+pfn rl_hit_on(table : Vault(List(Int)), client : String, lim : Int, win : Int) do
+  let key_fn = fn c -> Option.unwrap_or(HttpServer.get_req_header(c, "x-client"), "none")
+  RateLimit.limit(rl_conn_for(client ++ ""), table, key_fn, lim, win)
+end
+
+pfn rl_header_int(c, name : String) : Int do
+  match HttpServer.get_resp_header(c, name) do
+  Some(v) ->
+    match String.to_int(v) do
+    Ok(n)  -> n
+    Err(_) -> -1
+    end
+  None    -> -1
+  end
+end
+
+describe "RateLimit counting" do
+  test "the (limit+1)th request in a window is rejected, and so is every later one" do
+    let table : Vault(List(Int)) = Authority.must(Vault.open("bastion_test:rl_count"))
+    let outs = List.map(List.range(0, 5), fn i -> rl_hit_on(table, "c" ++ int_to_string(1 + i * 0), 3, 60))
+    let codes = String.join(List.map(outs, fn c -> int_to_string(HttpServer.status(c))), ",")
+    let rem   = String.join(List.map(outs, fn c -> rl_remaining(c)), ",")
+    Bastion.Test.assert_true(rem == "2,1,0,0,0", "remaining was " ++ rem)
+    Bastion.Test.assert_true(
+      List.map(outs, fn c -> HttpServer.status(c) == 429) == [false, false, false, true, true],
+      "statuses were " ++ codes)
+  end
+
+  test "a rejection carries retry-after and the window's reset time" do
+    let table : Vault(List(Int)) = Authority.must(Vault.open("bastion_test:rl_headers"))
+    let _ = rl_hit_on(table, "h1", 1, 60)
+    let c = rl_hit_on(table, "h1", 1, 60)
+    let now_secs = Authority.must(System.now_ms()) / 1000
+    let retry = rl_header_int(c, "retry-after")
+    let reset = rl_header_int(c, "x-ratelimit-reset")
+    Bastion.Test.assert_true(HttpServer.status(c) == 429, "second request is 429")
+    Bastion.Test.assert_true(retry >= 1 && retry <= 120, "retry-after " ++ int_to_string(retry))
+    Bastion.Test.assert_true(reset > now_secs - 1 && reset <= now_secs + 61, "reset " ++ int_to_string(reset))
+    Bastion.Test.assert_true(rl_header_int(c, "x-ratelimit-limit") == 1, "limit header")
+  end
+
+  test "the count expires once the window has passed" do
+    let table : Vault(List(Int)) = Authority.must(Vault.open("bastion_test:rl_expiry"))
+    let _ = rl_hit_on(table, "e1", 2, 1)
+    let _ = rl_hit_on(table, "e1", 2, 1)
+    let blocked = rl_hit_on(table, "e1", 2, 1)
+    Bastion.Test.assert_true(HttpServer.status(blocked) == 429, "third request in the window is 429")
+    -- Two whole 1-second windows later, neither the current nor the previous
+    -- window holds a count.
+    sleep_ms(2100)
+    let later = rl_hit_on(table, "e1", 2, 1)
+    Bastion.Test.assert_true(HttpServer.status(later) != 429, "allowed after the window passed")
+    Bastion.Test.assert_true(rl_remaining(later) == "1", "remaining after expiry " ++ rl_remaining(later))
+  end
+
+  test "concurrent requests for one key are all counted" do
+    let table : Vault(List(Int)) = Authority.must(Vault.open("bastion_test:rl_concurrent"))
+    let tasks = List.map(List.range(0, 40), fn i ->
+      Authority.must(Task.async(fn () -> HttpServer.status(rl_hit_on(table, "p" ++ int_to_string(1 + i * 0), 5, 60)))))
+    let statuses = List.map(tasks, fn t -> Task.await_unwrap(t))
+    let allowed = List.length(List.filter(statuses, fn s -> s != 429))
+    Bastion.Test.assert_true(allowed == 5, "allowed " ++ int_to_string(allowed) ++ " of 40 (limit 5)")
   end
 end
 
