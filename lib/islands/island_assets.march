@@ -12,6 +12,8 @@
 -- URL routes (under the configured base_path, default "/_bastion"):
 --
 --   /_bastion/islands.js              — bundled island client runtime
+--                                       (immutable when requested as ?v=<version>;
+--                                       see IslandAssets.script_tag)
 --   /_bastion/islands-ws.js           — WebSocket connection script
 --   /_bastion/islands/manifest.json   — WASM manifest (served with short cache)
 --   /_bastion/islands/{file}.wasm     — compiled island WASM (immutable if hashed)
@@ -110,10 +112,67 @@ mod IslandAssets do
   there, and otherwise from the copy compiled into Bastion.
   """
   fn serve_js(conn : Conn needs c) : (Conn needs c) do
+    let js = client_runtime_js()
     conn
     |> HttpServer.put_resp_header("content-type", "application/javascript")
-    |> HttpServer.put_resp_header("cache-control", "public, max-age=3600")
-    |> HttpServer.send_resp(200, client_runtime_js())
+    |> HttpServer.put_resp_header("cache-control", js_cache_control(HttpServer.query_string(conn), version_of(js)))
+    |> HttpServer.send_resp(200, js)
+  end
+
+  -- ── Versioned runtime URL ─────────────────────────────────────────
+
+  -- The first 8 hex digits of the runtime's SHA-256.
+  pfn version_of(js : String) : String do
+    String.slice_bytes(Bastion.Crypto.sha256(js), 0, 8)
+  end
+
+  doc """
+  The content version of the island client runtime this app serves: the first
+  8 hex digits of its SHA-256. It changes when Bastion's runtime changes or
+  when the app replaces part of it under priv/js/.
+
+  Reads the runtime and hashes it on every call (about 90 KB), so call it once
+  per page render, not in a loop.
+  """
+  fn runtime_version() : String do
+    version_of(client_runtime_js())
+  end
+
+  doc """
+  The script tag for the island runtime at its versioned URL, deferred:
+
+      <script src="/_bastion/islands.js?v=3fa9c1d2" defer></script>
+
+  A request whose `v` is the current version is answered with
+  `Cache-Control: public, max-age=31536000, immutable`, so a browser fetches
+  the runtime once and never asks again until it changes; a new runtime has a
+  new URL. Use this in the layout in place of `IslandView.scripts()`, which
+  links the bare URL (cached for one hour) and blocks the parser.
+
+  `defer` runs the runtime after the document is parsed, in order with other
+  deferred scripts. An inline script that calls into the runtime as the page
+  loads would run before it; keep `IslandView.scripts()` for such a page.
+  """
+  fn script_tag(cfg : AssetConfig) : String do
+    "<script src=\"" ++ config_base_path(cfg) ++ "/islands.js?v=" ++ runtime_version() ++ "\" defer></script>"
+  end
+
+  doc """
+  Cache-Control for the runtime JS given the request's query string and the
+  current runtime version: immutable for a year when the query carries
+  `v=<current version>`, one hour otherwise. A stale or made-up `v` gets the
+  short lifetime, so a page rendered before a deploy never pins the new
+  runtime under the old URL.
+
+      IslandAssets.js_cache_control("v=3fa9c1d2", "3fa9c1d2")  -- "public, max-age=31536000, immutable"
+      IslandAssets.js_cache_control("", "3fa9c1d2")            -- "public, max-age=3600"
+  """
+  fn js_cache_control(query : String, version : String) : String do
+    if List.any(String.split(query, "&"), fn part -> part == "v=" ++ version) do
+      "public, max-age=31536000, immutable"
+    else
+      "public, max-age=3600"
+    end
   end
 
   doc "Serve the WebSocket connection JS."
