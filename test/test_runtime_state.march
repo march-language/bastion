@@ -18,14 +18,41 @@ describe "Crypto" do
     assert (Bytes.length(Bastion.Crypto.random_bytes(45)) == 45)
   end
 
+  test "random_bytes of a non-positive count is empty" do
+    assert (Bytes.length(Bastion.Crypto.random_bytes(-3)) == 0)
+    assert (Bastion.Crypto.random_hex(0) == "")
+  end
+
   test "random_hex returns 2n lowercase hex digits" do
     let h = Bastion.Crypto.random_hex(20)
     assert (String.byte_size(h) == 40)
     assert (String.to_lowercase(h) == h)
+    assert (String.byte_size(Bastion.Crypto.random_hex(1)) == 2)
+    assert (String.byte_size(Bastion.Crypto.random_hex(16)) == 32)
+    assert (String.byte_size(Bastion.Crypto.random_hex(45)) == 90)
+  end
+
+  test "random_hex uses only the hex alphabet, and all of it" do
+    let h = Bastion.Crypto.random_hex(2048)
+    let digits = String.split("0123456789abcdef", "")
+    let chars = String.split(h, "")
+    assert (List.all(chars, fn c -> String.contains("0123456789abcdef", c)))
+    -- 4096 uniform digits: each of the 16 is missing with probability
+    -- about 2^-380, so a missing digit means the encoding is wrong.
+    assert (List.all(List.filter(digits, fn d -> d != ""), fn d -> String.contains(h, d)))
+  end
+
+  test "random_bytes covers the whole byte range" do
+    let b = Bastion.Crypto.random_bytes(4096)
+    let xs = Bytes.to_list(b)
+    assert (List.all(xs, fn x -> x >= 0 && x <= 255))
+    assert (List.any(xs, fn x -> x >= 128))
+    assert (List.any(xs, fn x -> x < 128))
   end
 
   test "random values differ between calls" do
     assert (Bastion.Crypto.random_hex(16) != Bastion.Crypto.random_hex(16))
+    assert (Bastion.Crypto.random_bytes(16) != Bastion.Crypto.random_bytes(16))
     assert (Bastion.Crypto.generate_token(16) != Bastion.Crypto.generate_token(16))
   end
 
