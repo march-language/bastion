@@ -204,6 +204,10 @@ mod IslandView do
 
   Include this in your layout <head> or before </body>.
   Uses the default Bastion assets path.
+
+  This links the bare URL, which browsers cache for one hour, and the tag
+  blocks the parser. `IslandAssets.script_tag/1` gives a deferred tag at a
+  versioned URL that is cached for good.
   """
   fn scripts() : String do
     "<script src=\"/_bastion/islands.js\"></script>"
