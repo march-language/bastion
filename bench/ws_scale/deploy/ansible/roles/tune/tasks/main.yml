@@ -96,8 +96,9 @@
   ansible.builtin.copy:
     dest: /etc/sysctl.d/91-ws-scale-conntrack.conf
     content: |
-      # Managed by Ansible (bench/ws_scale/deploy). Ignored if nf_conntrack is not loaded.
-      net.netfilter.nf_conntrack_max = {{ conntrack_max }}
+      # Managed by Ansible (bench/ws_scale/deploy). The leading "-" makes
+      # `sysctl --system` ignore the error when nf_conntrack is not loaded.
+      -net.netfilter.nf_conntrack_max = {{ conntrack_max }}
     owner: root
     group: root
     mode: "0644"

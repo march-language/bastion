@@ -35,7 +35,6 @@
 # ---- start the clients --------------------------------------------------------
 - name: Work out this client's slice of N
   ansible.builtin.set_fact:
-    my_idx: "{{ groups['clients'].index(inventory_hostname) }}"
     my_n: >-
       {{ (step_n | int) // (groups['clients'] | length)
          + (1 if groups['clients'].index(inventory_hostname) < (step_n | int) % (groups['clients'] | length) else 0) }}
@@ -81,6 +80,7 @@
       - --push-timeout={{ push_timeout_s }}
       - --no-explicit-src
       - --control-dir={{ ctl_dir }}
+      - --msg-timeout={{ connect_wait_s }}
   changed_when: true
   when: inventory_hostname in groups['clients']
 
@@ -151,6 +151,12 @@
     client_result: "{{ res_raw.content | b64decode | from_json }}"
   when: inventory_hostname in groups['clients']
 
+- name: Clock offset of this host (quantifies the all_received_ms skew caveat)
+  ansible.builtin.command: chronyc -c tracking
+  register: clock_raw
+  changed_when: false
+  failed_when: false
+
 - name: Server peak RSS (VmHWM) after the pushes
   ansible.builtin.command: "{{ bench_dir }}/procstat.sh ws-bench.service"
   register: srv_end_raw
@@ -184,6 +190,9 @@
         bastion_commit: "{{ bench_prov.bastion_commit }}"
         bastion_dirty: "{{ bench_prov.bastion_dirty }}"
         kernel: "{{ ansible_facts['kernel'] }}"
+        clock_offset_s: >-
+          {{ dict(groups['all'] | zip(groups['all'] | map('extract', hostvars, ['clock_raw', 'stdout'])
+          | map('regex_replace', '^(?:[^,]*,){4}([^,]*),.*$', '\1') | list)) }}
       server:
         rss_idle_kb: "{{ (srv_idle_raw.stdout | from_json).rss_kb }}"
         rss_conn_kb: "{{ (srv_conn_raw.stdout | from_json).rss_kb }}"
@@ -209,7 +218,7 @@
     {{ results_dir }}/bundle.{{ run_id }}.json {{ results_dir }}/{{ run_id }}.json
   register: agg
   changed_when: true
-  failed_when: agg.rc > 1
+  failed_when: agg.rc not in [0, 2] # 2 = result written but flagged with an error; 1 = crash
   when: inventory_hostname == srv
 
 - name: Result

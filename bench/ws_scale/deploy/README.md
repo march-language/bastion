@@ -15,7 +15,11 @@ make down         # terraform destroy   <- do not forget
 ```
 
 `make all N=1000000 PUSHES=10` runs `up provision bench results` and then
-reminds you that the droplets keep billing until `make down`.
+reminds you that the droplets keep billing until `make down`. `make up` and
+`make down` ask Terraform for confirmation; for an unattended `make all` use
+`make all AUTO_APPROVE=1` (apply only; `make down` always asks). Each
+`make provision` re-packs your checkout, rebuilds `island_bench` and restarts
+the server.
 
 ## Prerequisites
 
@@ -24,6 +28,9 @@ reminds you that the droplets keep billing until `make down`.
   `doctl compute ssh-key list`, or Settings > Security).
 - `terraform` >= 1.6 and `ansible-core` >= 2.16 on your machine (`ansible-playbook`
   must be on `PATH`; no extra collections are needed). `git` and `make` too.
+- The private key for the SSH key fingerprint you give Terraform must be loaded
+  in `ssh-agent` or be at a default path (`~/.ssh/id_ed25519` etc.): Ansible
+  logs in as root with it.
 - Your public IP, for the SSH firewall rule.
 - Droplet limit: the default fleet is 5 droplets (1 server + 4 clients). New
   accounts often have a lower limit; ask DigitalOcean support to raise it, or
@@ -115,7 +122,10 @@ with the toolchain name so `forge deps` resolves it. `forge deps` needs
 network access to the forge registry.
 
 `march_ref` defaults to `perf/ws-green-threads`: the branch that holds A1/A2
-until it ships in a release. Once a release contains them, set that tag in
+until it ships in a release. **That branch is not published upstream yet**, so
+until it is, `make up` fails its preflight (`git ls-remote`) before creating any
+droplet; pass an existing ref, `make up MARCH_REF=<tag-or-branch>`, and use the
+same for `make provision`. Once a release contains them, set that tag in
 `terraform.tfvars` or run `make provision MARCH_REF=v0.10.0` (v0.9.0 also
 builds, but its runtime uses one OS thread per WebSocket, so the numbers are
 not comparable). The role checks that the ref exists upstream before starting
@@ -173,8 +183,9 @@ subscriber count was below what the clients connected); the numbers are still
 reported.
 
 Caveats: `all_received_ms` spans two clocks (server `t1`, client `t_done`), so
-it carries the chrony skew between droplets (typically well under a few
-milliseconds in one region); `us_per_conn` is +/- 1000/`subs` microseconds
+it carries the chrony skew between droplets; each result records
+`clock_offset_s`, every host's `chronyc tracking` system-time offset at the end
+of the step, so you can see how big that skew was; `us_per_conn` is +/- 1000/`subs` microseconds
 because of the 1 ms clock; copy the numbers you keep into `specs/performance.md`.
 
 ## Tear-down
@@ -208,6 +219,10 @@ by hand.
   verified how it behaves at 1M connections; if failures start at a suspiciously
   round number while the hosts look healthy, suspect it and compare with the
   bench-port rule loosened.
+- **A step failed**: the sweep stops on any host failure, stops `ws-load` and
+  `ws-bench`, and writes `FAILED.<ts>.json` on the server (`make results`
+  fetches it); client journals are in `/var/lib/ws-bench/ws-load.journal.log`
+  on each client. Droplets stay up and billing until `make down`.
 - **Clients time out connecting**: run with fewer `conc` (`-e connect_conc=128`)
   or check `journalctl -u ws-load` on a client (the load generator's stderr).
 - **`march_ref ... not found`**: the default branch has not been pushed or has

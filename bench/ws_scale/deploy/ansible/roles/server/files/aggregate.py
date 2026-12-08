@@ -8,6 +8,8 @@ BUNDLE.json is written by bench.yml and holds:
   clients   {host: {n, offset, connected: {...connected.json}, dones: [{t_done, dropped, alive}],
                     result: {...result.json}}}
 
+Exit code: 0 ok, 2 result written but flagged with "error", 1 crash.
+
 Rules: counts are summed over clients; all_received_ms for push K is
 max(client t_done) - server t1 (wall clocks, chrony-synced, so a few ms of skew
 is possible; negatives are clamped to 0); server metrics come from the server
@@ -91,6 +93,7 @@ def main():
         "bastion_dirty": meta["bastion_dirty"],
         "kernel": meta["kernel"],
         "step": meta["step"],
+        "clock_offset_s": meta.get("clock_offset_s"),
         "clients": {h: {"n": c["n"], "offset": c["offset"], "connected": c["connected"]["connected"],
                         "open_s": c["connected"]["open_s"]} for h, c in clients.items()},
         "push_detail": detail,
@@ -99,7 +102,7 @@ def main():
         out["error"] = "; ".join(errors)[:400]
     json.dump(out, open(sys.argv[2], "w"), indent=2)
     print(json.dumps(out))
-    sys.exit(1 if errors else 0)
+    sys.exit(2 if errors else 0)
 
 
 if __name__ == "__main__":
