@@ -34,14 +34,25 @@ pfn topic_present(topic) : Bool do
   end
 end
 
--- slots [0, group) are the first delivery worker's range: the 512-slot chunks
--- of PubSubModel.ranges, merged so there are at most sys_cpu_count() workers.
+-- end of the first delivery worker's range, i.e. of slots [0, g)
 pfn first_group_end(n) : Int do
-  let k = (n + 511) / 512
-  let cpu = sys_cpu_count()
-  let w = if cpu < k do (if cpu < 1 do 1 else cpu end) else k end
-  let per = k / w + (if k % w > 0 do 1 else 0 end)
-  per * 512
+  match PubSub.worker_ranges(n) do
+  Cons((_, hi), _) -> hi
+  Nil -> 0
+  end
+end
+
+-- broadcast, catching a panic raised on the calling task as Err
+pfn broadcast_outcome(topic) : Result(Bool, String) do
+  Check.try_prop(fn _ ->
+    let _ = PubSub.broadcast(topic, "e", "{}")
+    true, ())
+end
+
+pfn subscribe_panicking(topic, n) do
+  PubSub.subscribe(topic, "conn:boom:" ++ topic, fn (_ev, _p) -> panic("send_fn boom"))
+  List.each(List.range(1, n), fn i ->
+    PubSub.subscribe(topic, "conn:p" ++ int_to_string(i) ++ ":" ++ topic, fn (_ev, _p) -> ()))
 end
 
 describe "PubSubScale" do
@@ -95,13 +106,14 @@ describe "PubSubScale" do
     PubSub.broadcast(topic, "e", "{}")
     let slow_at = cell(ts, 0)
     let g = first_group_end(2000)
-    assert (g < 2000)
     assert (slow_at > 0)
+    -- With one worker (a single-CPU runner) every slot shares the slow
+    -- subscriber's range, so there is no other range to check.
     -- Every subscriber outside the slow one's worker range ran before it
     -- finished. Inside its own range [0, g) delivery is sequential, so the
     -- subscribers after it in that range do wait for it; that is not a
     -- guarantee PubSub makes and is not asserted.
-    let late = List.filter(List.range(g, 2000), fn i -> cell(ts, i) == 0 || cell(ts, i) >= slow_at)
+    let late = if g >= 2000 do [] else List.filter(List.range(g, 2000), fn i -> cell(ts, i) == 0 || cell(ts, i) >= slow_at) end
     assert (late == [])
   end
 
@@ -149,6 +161,25 @@ describe "PubSubScale" do
       assert (next == n)
       assert (List.length(rs) <= sys_cpu_count() || n == 0)
       assert (List.length(rs) == (if n == 0 do 0 else (if sys_cpu_count() < (n + 511) / 512 do sys_cpu_count() else (n + 511) / 512 end) end)))
+  end
+
+  -- The panicking subscriber is in slot 0, which the parallel path delivers
+  -- on the calling task. A panic in a spawned worker's range exits the
+  -- process in compiled code and cannot be caught by a test without undefined
+  -- behaviour (try_call's jump buffer is process-global), so it is not tested.
+  test "a panicking send_fn surfaces the same way on small and parallel topics" do
+    subscribe_panicking("pss:boom_small", 10)
+    subscribe_panicking("pss:boom_big", 2000)
+    let small = broadcast_outcome("pss:boom_small")
+    let big = broadcast_outcome("pss:boom_big")
+    assert (Result.is_err(small))
+    assert (Result.is_err(big))
+    match (small, big) do
+    (Err(a), Err(b)) ->
+      assert (String.contains(a, "send_fn boom"))
+      assert (String.contains(b, "send_fn boom"))
+    _ -> assert false
+    end
   end
 
   test "resubscribing a sub_id replaces its send_fn" do

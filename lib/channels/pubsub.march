@@ -33,6 +33,11 @@
 -- exactly once, in order), adjacent chunks are merged so there are at most
 -- sys_cpu_count() workers, and each worker delivers its range on its own task.
 -- A slow send_fn delays the rest of its own worker's range, not other ranges.
+-- The first range runs on the calling task and the rest on spawned tasks.
+-- A send_fn panic in the first range unwinds the caller, as on the serial
+-- path; in a spawned worker it exits the process (a compiled task panic is
+-- fatal and March has no catch primitive yet).  A worker that comes back as
+-- Err (cancelled) is re-raised on the caller rather than ignored.
 --
 -- ── Usage ─────────────────────────────────────────────────────────────────────
 --
@@ -323,6 +328,27 @@ mod Bastion.PubSub do
     merge_ranges(chunks, k / w, k % w)
   end
 
+  -- deliver_range over the range `r`, clamped to a valid one
+  pfn deliver_pair(s : Bastion.TopicSubs.Subs(String -> String -> ()), r : (Int, Int), exclude : Int, event : String, payload_json : String) : Unit do
+    let (lo, hi) = r
+    let lo2 = if lo < 0 do 0 else lo end
+    let hi2 = if hi < lo2 do lo2 else hi end
+    deliver_range(s, lo2, hi2, exclude, event, payload_json)
+  end
+
+  -- Re-raise the first failed worker on the calling task.  A compiled panic
+  -- inside a task exits the process (Diagnostics: "a compiled panic in a task
+  -- exits the process"), so an Err here is a cancelled worker; it must not
+  -- pass silently either, or exactly-once would quietly become at-most-once.
+  @[no_warn_recursion]
+  pfn reraise_first(results : List(Result(Unit, String))) : Unit do
+    match results do
+    Nil -> ()
+    Cons(Ok(_), rest) -> reraise_first(rest)
+    Cons(Err(reason), _) -> panic("PubSub delivery worker failed: " ++ reason)
+    end
+  end
+
   pfn deliver(topic : String, exclude : Int, event : String, payload_json : String) : Unit do
     match Vault.get(topics_table(), topic) do
     None -> ()
@@ -332,13 +358,17 @@ mod Bastion.PubSub do
       if TS.live_count(s) <= parallel_threshold do
         deliver_range(s, 0, n, exclude, event, payload_json)
       else
-        let tasks = List.map(worker_ranges(n), fn r ->
-          let (lo, hi) = r
-          let lo2 = if lo < 0 do 0 else lo end
-          let hi2 = if hi < lo2 do lo2 else hi end
-          Authority.must(Task.async(fn () -> deliver_range(s, lo2, hi2, exclude, event, payload_json))))
-        let _ = Task.await_many(tasks)
-        ()
+        match worker_ranges(n) do
+        Nil -> ()
+        Cons(first, rest) ->
+          -- Spawn the other ranges first, then deliver the first range on the
+          -- calling task, so a panic there unwinds the caller exactly as on
+          -- the serial path.
+          let tasks = List.map(rest, fn r ->
+            Authority.must(Task.async(fn () -> deliver_pair(s, r, exclude, event, payload_json))))
+          deliver_pair(s, first, exclude, event, payload_json)
+          reraise_first(Task.await_many(tasks))
+        end
       end
     end
   end
