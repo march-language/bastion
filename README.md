@@ -107,8 +107,8 @@ mod Hello do
 
     let plug = fn conn ->
       Middleware.pipeline([
-        Middleware.logger,
         Middleware.request_id,
+        Middleware.logger,
         Router.to_plug(router)
       ], conn)
 
