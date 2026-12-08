@@ -1,19 +1,21 @@
 -- lib/rate_limit.march — Sliding window rate limiter for Bastion.
 --
 -- Protects sensitive endpoints (login, register, password reset) from brute
--- force and abuse using a sliding window counter stored in a Vault table.
+-- force and abuse using per-window request counters stored in Vault.
 --
--- Algorithm:
---   Each (endpoint_key, client_key) pair maps to a list of timestamps (ms).
+-- Algorithm (sliding-window counter):
+--   Time is cut into fixed windows of `window_secs`. Each (limiter, key,
+--   window) has an integer counter, bumped with the atomic `Vault.incr`.
 --   On each request:
---     1. Read the list from Vault; filter out timestamps older than the window.
---     2. Append the current timestamp.
---     3. Write back with a TTL of `window_secs + 1`.
---     4. If length > limit → 429 Too Many Requests.
+--     1. Count the request in the current window's counter.
+--     2. Read the previous window's counter.
+--     3. Estimate = current + previous × (fraction of the previous window
+--        still inside the last `window_secs`), rounded up.
+--     4. If estimate > limit → 429 Too Many Requests.
 --
--- The filtered list serves as its own cleanup — old hits fall off naturally.
--- Because the write always updates the TTL, entries for active callers remain
--- in Vault; entries for quiet callers expire automatically.
+-- Counters expire on their own (TTL of 2 × window + 1 s), so quiet callers
+-- cost nothing. See "Counter storage" below for why the counts are kept this
+-- way.
 --
 -- ## Usage
 --
@@ -37,17 +39,19 @@
 --   x-ratelimit-remaining — remaining requests in the current window
 --   x-ratelimit-reset     — Unix timestamp (seconds) when the window resets
 --
--- On 429 responses, `retry-after` is also set to the number of seconds until
--- the oldest request in the window expires.
+-- `x-ratelimit-reset` is when the current fixed window ends. On 429
+-- responses, `retry-after` is also set to the number of seconds until a new
+-- request would be allowed, assuming no other traffic for the key.
 
 mod RateLimit do
+
   -- march main enforces the capability ceiling at codegen: a module's
   -- emitted code must stay within its own `needs`. Declared here so
   -- downstream projects can `forge build` against a current toolchain.
   needs IO.Mut
-
   needs IO.Clock
   needs IO.NetListen
+
   import Conn
 
   -- ── Key helpers ───────────────────────────────────────────────────────────
@@ -113,80 +117,123 @@ mod RateLimit do
   pfn first_untrusted(hops_rev : List(String), trusted : List(String)) : Option(String) do
     match hops_rev do
     Nil -> None
-    Cons(h, rest) ->
+    Cons(h, rest) -> do
       match List.member(trusted, h) do
-      true  -> first_untrusted(rest, trusted)
+      true -> first_untrusted(rest, trusted)
       false -> Some(h)
       end
     end
+    end
   end
 
-  -- ── Bounded key tracking ─────────────────────────────────────────────────
+  -- ── Counter storage ──────────────────────────────────────────────────────
   --
-  -- Bounds the number of DISTINCT keys any one rate-limit table tracks, so a
-  -- high-cardinality key_fn (real per-visitor IPs, e.g. via a trusted
-  -- CF-Connecting-IP/X-Forwarded-For lookup) can't grow the table's Vault
-  -- bucket chains without bound. March's Vault runtime never reclaims a
-  -- TTL-expired entry on its own — only an explicit `Vault.drop` frees a
-  -- node (`march_vault_set_ttl` always mallocs a new node for an unseen key;
-  -- `march_vault_get`'s lookup treats an expired node as logically absent
-  -- but never unlinks/frees it) — so `check/5`'s original always-`set_ttl`,
-  -- never-`drop` write pattern is a permanent leak once the key space is
-  -- unbounded/high-cardinality: every distinct key seen even once mints a
-  -- node that lives forever, and the table degrades into an ever-longer O(n)
-  -- scan under Vault's global per-table mutex. (This is the exact mechanism
-  -- behind a real ~6h production outage in a Vault-backed identity cache
-  -- keyed by request_id — see the forgepm incident writeup.) `ip_key` alone
-  -- (the transport peer address) was never high-cardinality behind a single
-  -- reverse proxy/tunnel, which is presumably why this went unnoticed.
+  -- Counts live in one shared `Vault(Int)` table, `bastion:rate_limit_counts`,
+  -- one entry per (caller table, window length, window index, key):
   --
-  -- Fix: an LRU list of the MAX_TRACKED_KEYS most-recently-touched keys per
-  -- counter table. Touching a key moves it to the front; evicting the
-  -- least-recently-used key past the cap issues an explicit `Vault.drop` so
-  -- its bucket entry is actually freed. Bounded cost per call
-  -- (O(MAX_TRACKED_KEYS) list work, not O(total requests ever)).
+  --   "t<table id>:<window_secs>:<window index>:<key>" → requests counted
   --
-  -- The LRU list lives in its own `Vault(List(String))` table, NOT under a
-  -- sentinel key in the counter table. The counter table is a
-  -- `Vault(List(Int))`, and Vault keys are polymorphic: storing the
-  -- `List(String)` of keys in it unified the key type with Int, so compiled
-  -- code encoded every key by its pointer value. A key string built fresh
-  -- per request (every real header value, anything made with `++`) then
-  -- landed in a new bucket each time and the limiter never counted; only
-  -- literals and reused string objects worked. The counter table holds one
-  -- extra entry, `rl_table_id_key()` → `[id]`, which names that table's LRU
-  -- list in the shared LRU table.
-  pfn rl_table_id_key() do "__rl_table_id__" end
-  pfn rl_max_tracked_keys() do 2000 end
+  -- Every write is `Vault.put_new_ttl` (create the bucket at 0 with a TTL) or
+  -- `Vault.incr` (count one request); both run under the table's lock, so
+  -- concurrent requests can't lose each other's counts. The earlier design kept
+  -- a list of timestamps per key and did get → filter → append → set_ttl,
+  -- which let N concurrent requests each count only the hits the others had
+  -- not written yet: the limiter undercounted by up to the request concurrency.
+  --
+  -- A bucket expires 2 × window + 1 seconds after it was created, once neither
+  -- the current nor the next window can read it. The Vault runtime frees an
+  -- expired entry when it is read, rewritten, or swept by a later write to the
+  -- same part of the table (march#1437), so the table stays bounded by the
+  -- keys seen in the last two windows. That retires the LRU list of keys this
+  -- module used to keep for that purpose, which was itself a racy
+  -- get → modify → set.
+  --
+  -- The caller's table (`Vault(List(Int))`, kept so the public API does not
+  -- change) holds just one entry, `rl_table_id_key()` → `[id]`, a small id that
+  -- keeps the counts of different caller tables apart.
+  --
+  -- Key typing: every key written to the counts table is a String built with
+  -- `++`. An earlier version stored a `List(String)` sentinel in the counter
+  -- table, which unified its key type with Int, so compiled code keyed buckets
+  -- by pointer value and a key string built fresh per request (every real
+  -- header value) never matched the previous one: the limiter never counted.
+  -- Keep the counts table's keys Strings only; the tests in bastion_test mint
+  -- a fresh key string per request to catch a regression.
+  pfn rl_table_id_key() do
+    "__rl_table_id__"
+  end
 
   -- The counter table's id, minted on first use from a shared counter.
   -- `put_new` makes the first writer win if two requests race to mint one.
   pfn rl_table_id(table : Vault(List(Int))) : Int do
     match Vault.get(table, rl_table_id_key()) do
     Some(Cons(id, _)) -> id
-    _ ->
+    _ -> do
       let ids : Vault(Int) = Authority.must(Vault.open("bastion:rate_limit_table_ids"))
       let minted = Vault.incr(ids, "next", 1)
       let _ = Vault.put_new(table, rl_table_id_key(), [minted])
       match Vault.get(table, rl_table_id_key()) do
       Some(Cons(id, _)) -> id
-      _                 -> minted
+      _ -> minted
       end
+    end
     end
   end
 
-  pfn touch_lru(table : Vault(List(Int)), k : String) do
-    let lru : Vault(List(String)) = Authority.must(Vault.open("bastion:rate_limit_lru"))
-    let slot      = "t" ++ int_to_string(rl_table_id(table))
-    let current   = match Vault.get(lru, slot) do Some(ks) -> ks | None -> [] end
-    let without_k = List.filter(current, fn x -> x != k)
-    let touched   = Cons(k, without_k)
-    if List.length(touched) > rl_max_tracked_keys() do
-      let evicted = List.last(touched)
-      let _ = Vault.drop(table, evicted)
-      Vault.set(lru, slot, List.drop_last(touched))
+  pfn rl_counts() : Vault(Int) do
+    Authority.must(Vault.open("bastion:rate_limit_counts"))
+  end
+
+  -- Count one request in `bucket` and return the bucket's new count.
+  -- `put_new_ttl` gives a new bucket its expiry (`incr` keeps an existing TTL
+  -- but would create a missing entry without one); it is a no-op when the
+  -- bucket already exists.
+  pfn rl_bump(counts : Vault(Int), bucket : String, ttl_secs : Int) : Int do
+    let _ = Vault.put_new_ttl(counts, bucket, 0, ttl_secs)
+    Vault.incr(counts, bucket, 1)
+  end
+
+  -- ceil(a / b) for a >= 0, b > 0.
+  pfn rl_ceil_div(a : Int, b : Int) : Int do
+    (a + b - 1) / b
+  end
+
+  -- The weighted request count: everything in the current window plus the
+  -- previous window's count scaled by how much of it still overlaps a window
+  -- ending now. Rounded up, so the estimate never undercounts a burst that
+  -- straddles a window boundary.
+  pfn rl_estimate(cur : Int, prev : Int, elapsed_ms : Int, window_ms : Int) : Int do
+    cur + rl_ceil_div(prev * (window_ms - elapsed_ms), window_ms)
+  end
+
+  -- When (Unix ms) a request would next be allowed, given `cur` requests in
+  -- window `idx` (counting the one being answered), `prev` in window idx-1,
+  -- and no further traffic.
+  --
+  -- A request at offset e into window idx is allowed when
+  --   cur + 1 + ceil(prev * (W - e) / W) <= limit
+  -- i.e. prev * (W - e) <= (limit - cur - 1) * W; failing that, one at
+  -- offset e into window idx+1 (where `cur` becomes the previous window) is
+  -- allowed when cur * (W - e) <= (limit - 1) * W.
+  pfn rl_next_allowed_ms(limit : Int, cur : Int, prev : Int, idx : Int, window_ms : Int) : Int do
+    let spare = limit - cur - 1
+    let in_this_window =
+      if spare >= 0 && prev > 0 do
+        window_ms - spare * window_ms / prev
+      else
+        window_ms
+      end
+    if in_this_window < window_ms do
+      idx * window_ms + in_this_window
     else
-      Vault.set(lru, slot, touched)
+      if limit < 1 do
+        (idx + 2) * window_ms
+      else
+        do
+          let e = window_ms - (limit - 1) * window_ms / (if cur > 0 do cur else 1 end)
+          (idx + 1) * window_ms + (if e > 0 do e else 0 end)
+        end
+      end
     end
   end
 
@@ -195,10 +242,17 @@ mod RateLimit do
   doc """
   Check whether the request is within the rate limit.
 
-  - `table`      — `Vault(List(Int))` table for counter storage (see `Vault.open`)
+  - `table`      — `Vault(List(Int))` table naming this limiter (see `Vault.open`);
+                   the counts themselves live in a shared Bastion table
   - `key_fn`     — function from Conn to the rate limit key (e.g. `RateLimit.ip_key`)
   - `limit`      — maximum number of requests allowed per `window_secs`
   - `window_secs` — rolling window duration in seconds
+
+  Every request counts toward the limit, including rejected ones. The window
+  is a sliding-window estimate: the current fixed window's count plus the
+  previous window's count weighted by how much of it overlaps the last
+  `window_secs` seconds (rounded up). Counting uses only atomic Vault
+  operations, so concurrent requests for the same key are all counted.
 
   Returns `Ok(conn)` with rate limit headers on success, or `Error(conn)`
   with a halted 429 response when the limit is exceeded.
@@ -211,37 +265,20 @@ mod RateLimit do
   fn check(conn, table, key_fn, limit : Int, window_secs : Int) do
     let k : String = key_fn(conn)
     let now_ms     = Authority.must(System.now_ms())
-    let window_ms  = window_secs * 1000
-    let cutoff     = now_ms - window_ms
+    let win_secs   = if window_secs < 1 do 1 else window_secs end
+    let window_ms  = win_secs * 1000
+    let idx        = now_ms / window_ms
+    let elapsed_ms = now_ms - idx * window_ms
 
-    -- KNOWN RACE: this is a get → filter → append → set sequence across three
-    -- separate Vault operations and is not atomic.  Concurrent requests for the
-    -- same key can each read the pre-write list, both pass the limit check, and
-    -- both store a winning value — under high concurrency, up to N concurrent
-    -- requests can each count at most the requests the others haven't written yet.
-    -- The practical impact is slightly lenient limiting under burst load, not a
-    -- security hole.  A true fix needs either an atomic Vault closure primitive
-    -- (Vault.update_or_insert) or a per-bucket counter-based approach.
-    let existing   = match Vault.get(table, k) do
-      Some(ts) -> ts
-      None     -> []
-      end
-    let live       = List.filter(existing, fn t -> t > cutoff)
-    let updated    = List.append(live, [now_ms])
-    let count      = List.length(updated)
-
-    -- Write back with TTL so entries for quiet clients expire automatically
-    -- (in the sense of no longer counting toward the limit — the node itself
-    -- is only actually freed by touch_lru's eviction, see above).
-    let _ = touch_lru(table, k)
-    Vault.set_ttl(table, k, updated, window_secs + 1)
+    let counts = rl_counts()
+    let prefix = "t" ++ int_to_string(rl_table_id(table)) ++ ":" ++ int_to_string(win_secs) ++ ":"
+    let cur    = rl_bump(counts, prefix ++ int_to_string(idx) ++ ":" ++ k, 2 * win_secs + 1)
+    let prev   = Vault.get_or(counts, prefix ++ int_to_string(idx - 1) ++ ":" ++ k, 0)
+    let count  = rl_estimate(cur, prev, elapsed_ms, window_ms)
 
     let remaining  = if count > limit do 0 else limit - count end
-    let now_secs   = now_ms / 1000
-    let reset_secs = match updated do
-      Nil          -> now_secs + window_secs
-      Cons(oldest, _) -> (oldest / 1000) + window_secs
-      end
+    -- When the current fixed window ends and its count starts to decay.
+    let reset_secs = rl_ceil_div((idx + 1) * window_ms, 1000)
 
     let conn2 = conn
       |> HttpServer.put_resp_header("x-ratelimit-limit",     int_to_string(limit))
@@ -250,7 +287,8 @@ mod RateLimit do
 
     if count <= limit do Ok(conn2)
     else
-      let retry_after = reset_secs - now_secs
+      let wait_ms     = rl_next_allowed_ms(limit, cur, prev, idx, window_ms) - now_ms
+      let retry_after = if wait_ms < 1000 do 1 else rl_ceil_div(wait_ms, 1000) end
       let halted =
         HttpServer.put_resp_header(conn2, "retry-after", int_to_string(retry_after))
         |> HttpServer.send_resp(429, "Too Many Requests")
@@ -274,7 +312,7 @@ mod RateLimit do
   """
   fn limit(conn, table, key_fn, max_requests : Int, window_secs : Int) do
     match check(conn, table, key_fn, max_requests, window_secs) do
-    Ok(conn2)    -> conn2
+    Ok(conn2) -> conn2
     Err(halted) -> halted
     end
   end

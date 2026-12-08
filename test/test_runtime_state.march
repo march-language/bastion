@@ -105,6 +105,50 @@ describe "stateful helpers" do
     assert (Cache.fragment("rt_frag", 60, fn () -> "two") == "one")
   end
 
+  test "Cache.invalidate_fragment drops the cached value" do
+    Cache.invalidate_fragment("rt_frag_inv")
+    assert (Cache.fragment("rt_frag_inv", 60, fn () -> "one") == "one")
+    Cache.invalidate_fragment("rt_frag_inv")
+    assert (Cache.fragment("rt_frag_inv", 60, fn () -> "two") == "two")
+    assert (Cache.fragment("rt_frag_inv", 60, fn () -> "three") == "two")
+  end
+
+  test "Cache.fragment does not store content generated across an invalidation" do
+    Cache.invalidate_fragment("rt_frag_race")
+    -- The invalidation lands between the miss and the store, as a concurrent
+    -- writer's would.
+    let got = Cache.fragment("rt_frag_race", 60, fn () -> rt_invalidate_fragment_then("rt_frag_race", "stale"))
+    assert (got == "stale")
+    assert (Cache.fragment("rt_frag_race", 60, fn () -> "fresh") == "fresh")
+    assert (Cache.fragment("rt_frag_race", 60, fn () -> "later") == "fresh")
+  end
+
+  test "Cache.cached does not store a response generated across an invalidation" do
+    let req = HttpServer.test_conn(:get, "/rt", [], "")
+    Cache.invalidate("rt_resp_race")
+    let first = Cache.cached(req, "rt_resp_race", 60, fn c ->
+      rt_invalidate_response_then(c, "rt_resp_race", "stale"))
+    assert (HttpServer.resp_body(first) == "stale")
+    let second = Cache.cached(req, "rt_resp_race", 60, fn c -> HttpServer.send_resp(c, 200, "fresh"))
+    assert (HttpServer.resp_body(second) == "fresh")
+    let third = Cache.cached(req, "rt_resp_race", 60, fn c -> HttpServer.send_resp(c, 200, "later"))
+    assert (HttpServer.resp_body(third) == "fresh")
+  end
+
+  test "Cache.invalidate_prefix covers fills in progress and spares other keys" do
+    let req = HttpServer.test_conn(:get, "/rt", [], "")
+    Cache.invalidate("rt_pfx:a")
+    Cache.invalidate("rt_other")
+    let _ = Cache.cached(req, "rt_other", 60, fn c -> HttpServer.send_resp(c, 200, "other"))
+    let first = Cache.cached(req, "rt_pfx:a", 60, fn c ->
+      rt_invalidate_prefix_then(c, "rt_pfx:", "stale"))
+    assert (HttpServer.resp_body(first) == "stale")
+    let second = Cache.cached(req, "rt_pfx:a", 60, fn c -> HttpServer.send_resp(c, 200, "fresh"))
+    assert (HttpServer.resp_body(second) == "fresh")
+    let other = Cache.cached(req, "rt_other", 60, fn c -> HttpServer.send_resp(c, 200, "regenerated"))
+    assert (HttpServer.resp_body(other) == "other")
+  end
+
   test "Registry round-trips a pid" do
     Registry.register("rt:actor", 1234)
     assert (Registry.whereis("rt:actor") == Some(1234))
@@ -129,6 +173,23 @@ describe "stateful helpers" do
     Bastion.Health.start_drain()
     assert (Bastion.Health.draining())
   end
+end
+
+-- Generators that invalidate their own key mid-fill, standing in for a
+-- concurrent writer whose invalidation lands between a miss and the store.
+pfn rt_invalidate_fragment_then(key : String, content : String) : String do
+  Cache.invalidate_fragment(key)
+  content
+end
+
+pfn rt_invalidate_response_then(conn, key : String, body : String) do
+  Cache.invalidate(key)
+  HttpServer.send_resp(conn, 200, body)
+end
+
+pfn rt_invalidate_prefix_then(conn, prefix : String, body : String) do
+  Cache.invalidate_prefix(prefix)
+  HttpServer.send_resp(conn, 200, body)
 end
 
 end -- mod TestRuntimeState
