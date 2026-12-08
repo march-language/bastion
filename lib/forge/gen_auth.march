@@ -35,9 +35,11 @@ pfn capitalize(s) do
   end
 end
 
--- Produce a literal ${name} for use inside generated source templates.
-pfn iv(_name) do
-  "${" ++ _name ++ "}"
+-- Produce a literal $ {name} (no space) for use inside generated source
+-- templates. The `$` and `{` are separate literals: written together inside a
+-- string, `${` starts an interpolation in the generator itself.
+pfn iv(name) do
+  "$" ++ "{" ++ name ++ "}"
 end
 
 -- Produce a literal """ for use inside generated source templates.
@@ -115,14 +117,14 @@ end
 
 pfn validate_email(gate) do
   Gate.validate_format(gate, "email", ".+@.+\\..+")
-    |> Gate.validate_length("email", [LenMax(160)])
+    |> Gate.validate_length("email", [Depot.Gate.LenMax(160)])
     |> Gate.unique_constraint("email",
-        [ConstraintName("users_email_index"),
-         ConstraintMessage("has already been taken")])
+        [Depot.Gate.ConstraintName("users_email_index"),
+         Depot.Gate.ConstraintMessage("has already been taken")])
 end
 
 pfn validate_password(gate) do
-  Gate.validate_length(gate, "password", [LenMin(12), LenMax(72)])
+  Gate.validate_length(gate, "password", [Depot.Gate.LenMin(12), Depot.Gate.LenMax(72)])
 end
 
 end
@@ -190,6 +192,8 @@ pfn user_notifier_source(pascal) do
 -- Replace the println calls with your actual mailer integration.
 
 mod """ ++ pascal ++ """.Accounts.UserNotifier do
+
+needs IO.Console
 
 fn deliver_welcome(user) do
   println("TODO: send welcome email to " ++ user.email)
@@ -455,6 +459,7 @@ pfn auth_middleware_source(pascal) do
 mod """ ++ pascal ++ """.Auth do
 
 alias """ ++ pascal ++ """.Accounts as Accounts
+alias Bastion.Session as Session
 alias HttpServer as H
 
 -- Resolve the current user from the session token. Returns Some(user) when
@@ -530,7 +535,7 @@ end
 
 -- TODO: replace with your ~H template
 pfn render_form(_gate, _error) do
-  ~H""" ++ q ++ """<div class="auth-form">
+  IOList.to_string(~H""" ++ q ++ """<div class="auth-form">
   <h1>Create an account</h1>
   <form method="post" action="/users/register">
     <label>Email <input type="email" name="email" required></label>
@@ -538,7 +543,7 @@ pfn render_form(_gate, _error) do
     <button type="submit">Register</button>
   </form>
   <p><a href="/users/log_in">Already have an account? Log in</a></p>
-</div>""" ++ q ++ """
+</div>""" ++ q ++ """)
 end
 
 end
@@ -553,6 +558,7 @@ pfn session_controller_source(pascal) do
 mod """ ++ pascal ++ """.Controllers.Auth.SessionController do
 
 alias """ ++ pascal ++ """.Accounts as Accounts
+alias Bastion.Session as Session
 alias HttpServer as H
 alias RateLimit
 
@@ -616,8 +622,8 @@ end
 -- TODO: replace with your ~H template
 pfn render_form(error) do
   let error_html = if error == "" do ""
-                   else "<p class=\\"error\\">" ++ error ++ "</p>" end
-  ~H""" ++ q ++ """<div class="auth-form">
+                   else "<p class=\"error\">" ++ error ++ "</p>" end
+  IOList.to_string(~H""" ++ q ++ """<div class="auth-form">
   <h1>Log in</h1>
   """ ++ error_html_var ++ """
   <form method="post" action="/users/log_in">
@@ -627,7 +633,7 @@ pfn render_form(error) do
   </form>
   <p><a href="/users/register">Need an account? Register</a></p>
   <p><a href="/users/reset_password">Forgot your password?</a></p>
-</div>""" ++ q ++ """
+</div>""" ++ q ++ """)
 end
 
 end
@@ -694,7 +700,7 @@ end
 
 -- TODO: replace with your ~H template
 pfn render_settings(user, _email_gate, _pw_gate) do
-  ~H""" ++ q ++ """<div class="settings">
+  IOList.to_string(~H""" ++ q ++ """<div class="settings">
   <h1>Account settings for """ ++ user_email_var ++ """</h1>
 
   <section>
@@ -713,7 +719,7 @@ pfn render_settings(user, _email_gate, _pw_gate) do
       <button type="submit">Update password</button>
     </form>
   </section>
-</div>""" ++ q ++ """
+</div>""" ++ q ++ """)
 end
 
 end
@@ -863,7 +869,7 @@ fn update(conn) do
         |> H.redirect("/users/log_in")
     Err(gate) ->
       let errs    = Depot.Gate.errors(gate)
-      let err_msg = String.join(List.map(errs, fn e -> do let (f, m) = e; f ++ " " ++ m end), ", ")
+      let err_msg = String.join(List.map(errs, fn e -> match e do (f, m) -> f ++ " " ++ m end), ", ")
       H.html(conn, 422, render_reset_form(token, err_msg))
     end
   end
@@ -878,20 +884,20 @@ end
 
 -- TODO: replace with your ~H templates
 pfn render_request_form() do
-  ~H""" ++ q ++ """<div class="auth-form">
+  IOList.to_string(~H""" ++ q ++ """<div class="auth-form">
   <h1>Reset your password</h1>
   <form method="post" action="/users/reset_password">
     <label>Email <input type="email" name="email" required></label>
     <button type="submit">Send reset instructions</button>
   </form>
   <p><a href="/users/log_in">Back to log in</a></p>
-</div>""" ++ q ++ """
+</div>""" ++ q ++ """)
 end
 
 pfn render_reset_form(token, error) do
   let error_html = if error == "" do ""
-                   else "<p class=\\"error\\">" ++ error ++ "</p>" end
-  ~H""" ++ q ++ """<div class="auth-form">
+                   else "<p class=\"error\">" ++ error ++ "</p>" end
+  IOList.to_string(~H""" ++ q ++ """<div class="auth-form">
   <h1>Set a new password</h1>
   """ ++ iv("error_html") ++ """
   <form method="post" action="/users/reset_password/""" ++ iv("token") ++ """"
@@ -900,7 +906,7 @@ pfn render_reset_form(token, error) do
     <label>Confirm     <input type="password" name="password_confirmation" required></label>
     <button type="submit">Reset password</button>
   </form>
-</div>""" ++ q ++ """
+</div>""" ++ q ++ """)
 end
 
 end

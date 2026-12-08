@@ -77,3 +77,6 @@ jobs:
 
       - name: Generate a new app and build it
         run: ci/check_new_app.sh
+
+      - name: Run every generator on a new app and check the output
+        run: ci/check_generators.sh

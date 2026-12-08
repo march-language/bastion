@@ -13,7 +13,7 @@
 --   --compile   Immediately compile the island to WASM after generating.
 --
 -- The generated module uses the JSON-string interface:
---   fn init()                              : String  (initial state JSON)
+--   fn initial_state()                              : String  (initial state JSON)
 --   fn render(state_json : String)         : String  (HTML string)
 --   fn update(state_json, msg_json : String) : String (new state JSON)
 --
@@ -52,7 +52,7 @@ end
 -- ── Template ─────────────────────────────────────────────────────────────────
 
 pfn island_template(pascal) do
-  "@island\nmod " ++ pascal ++ " do\n\n" ++
+  "-- @island\nmod " ++ pascal ++ " do\n\n" ++
   "-- Parse helpers — add fields as your state grows.\n" ++
   "pfn parse_state(state_json) do\n" ++
   "  match Json.parse(state_json) do\n" ++
@@ -61,7 +61,7 @@ pfn island_template(pascal) do
   "  end\n" ++
   "end\n\n" ++
   "-- Initial state returned on first hydration.\n" ++
-  "fn init() : String do\n" ++
+  "fn initial_state() : String do\n" ++
   "  \"{}\"\n" ++
   "end\n\n" ++
   "-- Pure render: state JSON → HTML string.\n" ++
@@ -225,11 +225,11 @@ fn run(args : List(String)) do
     println("")
     println("Use in a page (server-rendered initial HTML):")
     println("  Islands.wrap(\"" ++ name ++ "\", Islands.eager(),")
-    println("    " ++ name ++ ".init(),")
-    println("    " ++ name ++ ".render(" ++ name ++ ".init()))")
+    println("    " ++ name ++ ".initial_state(),")
+    println("    " ++ name ++ ".render(" ++ name ++ ".initial_state()))")
     println("")
     println("Or client-only (WASM renders first frame):")
-    println("  Islands.client_only(\"" ++ name ++ "\", Islands.eager(), " ++ name ++ ".init())")
+    println("  Islands.client_only(\"" ++ name ++ "\", Islands.eager(), " ++ name ++ ".initial_state())")
     println("")
     if !want_compile do
       Authority.must(println("WASM will compile on first request to /_bastion/islands/" ++ name ++ ".wasm"))
