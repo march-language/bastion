@@ -147,6 +147,14 @@ mod Bastion.PubSubModel do
     end
   end
 
+  doc "True when every element is greater than `b`."
+  fn all_gt(xs : List(Int), b : Int) : Bool do
+    match xs do
+    Nil -> true
+    Cons(x, t) -> x > b && all_gt(t, b)
+    end
+  end
+
   doc "Append one element at the end."
   fn isnoc(xs : List(Int), y : Int) : List(Int) do
     match xs do
@@ -273,6 +281,68 @@ function's result inside a theorem."
     match xs do
     Nil -> ()
     Cons(_, t) -> except_keeps(t, e, y)
+    end
+  end
+
+  @[lemma]
+  fn gt_weaken(xs : List(Int), y : Int, x : Int) : {Unit | !(all_gt(xs, y) && x < y) || all_gt(xs, x)} do
+    match xs do
+    Nil -> ()
+    Cons(_, t) -> gt_weaken(t, y, x)
+    end
+  end
+
+  @[lemma]
+  fn sorted_all_gt(xs : List(Int), x : Int) : {Unit | !sorted_strict(Cons(x, xs)) || all_gt(xs, x)} do
+    match xs do
+    Nil -> ()
+    Cons(y, r) ->
+      sorted_all_gt(r, y)
+      gt_weaken(r, y, x)
+    end
+  end
+
+  @[lemma]
+  fn unsubscribe_all_gt(s : List(MSlot), id : Int, b : Int) : {Unit | !all_gt(mlive(s), b) || all_gt(mlive(munsubscribe(s, id)), b)} do
+    match s do
+    Nil -> ()
+    Cons(MLive(_), t) -> unsubscribe_all_gt(t, id, b)
+    Cons(MDead, t) -> unsubscribe_all_gt(t, id, b)
+    end
+  end
+
+  @[lemma]
+  fn all_gt_above(xs : List(Int), x : Int) : {Unit | !all_gt(xs, x) || above(xs, x)} do
+    match xs do
+    Nil -> ()
+    Cons(_, _) -> ()
+    end
+  end
+
+  -- unsubscribing only drops ids, so the live list stays strictly increasing
+  @[lemma]
+  fn unsubscribe_keeps_sorted(s : List(MSlot), id : Int) : {Unit | !sorted_strict(mlive(s)) || sorted_strict(mlive(munsubscribe(s, id)))} do
+    match s do
+    Nil -> ()
+    Cons(h, t) ->
+      unsubscribe_keeps_sorted(t, id)
+      match h do
+      MDead ->
+        assert mlive(s) == mlive(t)
+        assert mlive(munsubscribe(s, id)) == mlive(munsubscribe(t, id))
+      MLive(x) ->
+        assert mlive(s) == Cons(x, mlive(t))
+        assert sorted_strict(mlive(s)) == (above(mlive(t), x) && sorted_strict(mlive(t)))
+        if x == id do
+          assert mlive(munsubscribe(s, id)) == mlive(munsubscribe(t, id))
+        else
+          sorted_all_gt(mlive(t), x)
+          unsubscribe_all_gt(t, id, x)
+          all_gt_above(mlive(munsubscribe(t, id)), x)
+          assert mlive(munsubscribe(s, id)) == Cons(x, mlive(munsubscribe(t, id)))
+          assert sorted_strict(Cons(x, mlive(munsubscribe(t, id)))) == (above(mlive(munsubscribe(t, id)), x) && sorted_strict(mlive(munsubscribe(t, id))))
+        end
+      end
     end
   end
 
