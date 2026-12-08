@@ -21,6 +21,9 @@ cd "$here" || exit 1
 BIN="${1:-./island_bench}"; N="${2:?usage: run.sh BIN N [PORTS]}"; PORTS="${3:-9901}"
 shift 3 2>/dev/null || shift $#
 HOST="${HOST:-127.0.0.1}"
+case "$HOST" in
+  127.*|localhost) [ -x "$BIN" ] || { echo "server binary not found or not executable: $BIN (run ./build.sh)" >&2; exit 1; } ;;
+esac
 mkdir -p results
 OUT="${OUT:-results/${N}.json}"
 
@@ -44,6 +47,7 @@ case "$HOST" in
       sleep 0.2
     done
     export SERVER_PID="$P"
+    trap 'kill "$P" 2>/dev/null' EXIT INT TERM
     ;;
 esac
 

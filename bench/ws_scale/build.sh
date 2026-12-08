@@ -18,7 +18,14 @@ fi
 dirs="$(find "$root/lib" -type d | tr '\n' ':')"
 [ -n "${DEPOT_LIB:-}" ] && dirs="$dirs$(find "$DEPOT_LIB" -type d | tr '\n' ':')"
 
-MARCH_LIB_PATH="$dirs" "$MARCH_BIN" --compile -o "$out" "$here/island_bench.march" 2>&1 \
-  | grep -v '^\[lib\]' || true
+rm -f "$out"
+log="$(mktemp)"
+trap 'rm -f "$log"' EXIT
+if ! MARCH_LIB_PATH="$dirs" "$MARCH_BIN" --compile -o "$out" "$here/island_bench.march" > "$log" 2>&1; then
+  grep -v '^\[lib\]' "$log" >&2
+  echo "build failed: compiler exited non-zero" >&2
+  exit 1
+fi
+grep -v '^\[lib\]' "$log" | grep -B1 -A8 'ERROR' || true
 [ -x "$out" ] || { echo "build failed: $out not produced" >&2; exit 1; }
 ls -la "$out"

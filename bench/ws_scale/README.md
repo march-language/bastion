@@ -36,25 +36,51 @@ limit is per (source IP, destination IP, destination port).
 
 ### Result JSON
 
-`n`, `ports`, `pushes` (count), `connect_failures`, `kb_per_conn`
-(server RSS growth / connected sockets), `server_fanout_ms`, `all_received_ms`,
-`us_per_conn` (medians over the pushes), `server_rss_peak_kb` (Linux: `VmHWM`
-from `/proc/<pid>/status`; macOS: peak of 250 ms `ps -o rss` samples),
-`platform`, plus `connected`, `subs`, `open_s`, `procs` and `push_detail`.
-RSS fields are `null` when the server is remote (no `--server-pid`).
+Top-level keys: `n`, `ports`, `pushes` (count), `connect_failures`,
+`receive_failures`, `kb_per_conn`, `server_fanout_ms`, `all_received_ms`,
+`us_per_conn`, `server_rss_peak_kb`, `platform`. Also `connected`, `subs`,
+`alive_at_end`, `open_s`, `procs`, `explicit_src`, `push_detail` and, on any
+failure, `error` (the exit code is then 1 and the JSON is still printed).
+Timing keys are medians over the pushes.
+
+- `server_fanout_ms`: time spent inside the server's push call, as an integer
+  number of milliseconds (March v0.9.0 has no sub-millisecond clock, so the
+  resolution is 1 ms; `us_per_conn` is therefore +/- 1000/`subs` microseconds
+  and meaningless at small N).
+- `all_received_ms`: measured by the client. Zero is just before the `/push`
+  HTTP request is sent; the end is the moment the last client process has seen
+  the frame on every socket it still holds. It includes the HTTP round trip
+  and client scheduling, so it is always at least `server_fanout_ms`.
+- `subs`: the server's own subscriber count (`/subs`). `kb_per_conn`
+  (server RSS growth / `subs`) and `us_per_conn` (`server_fanout_ms` * 1000 /
+  `subs`) use it; `kb_per_conn_client_ok` and `us_per_conn_client_ok` divide by
+  the sockets the client counted instead.
+- `connect_failures`: sockets that failed to connect or handshake.
+  `receive_failures`: sockets that dropped or timed out during pushes; they are
+  removed from later pushes.
+- `server_rss_peak_kb`: Linux `VmHWM` from `/proc/<pid>/status`; macOS peak of
+  250 ms `ps -o rss` samples. RSS fields are `null` for a remote server (no
+  `--server-pid`).
+
+### Source ports
+
+- Single client IP on loopback (the default): `load.py` binds explicit source
+  ports from `--src-base` upward, skipping taken ones, split evenly among
+  `--procs`. It fails fast, before connecting, if a process's slice cannot hold
+  its share (about 63k connections total per source IP).
+- Several client IPs (`SRC_IPS`) or a remote server: the kernel chooses
+  ephemeral ports (`--no-explicit-src` behaviour). Use one source IP per
+  ~60k connections to any single destination port.
 
 ### Notes and limits
 
-- macOS: every WebSocket is an OS thread in the March runtime today, which caps
-  a process at roughly 9,187 sockets. 20k-100k needs the runtime change
-  (Task A1). Expect ~130-220 KB per connection there until then.
-- Loopback: `load.py` binds explicit source ports (`--src-base`, skipping
-  in-use ones), split among `--procs`. Remote targets use plain ephemeral ports.
+- macOS: the March runtime currently uses one OS thread per WebSocket, which
+  limits a process to roughly 9,000 sockets, and costs about 130-220 KB per
+  connection. Runs at 20k-100k need a runtime change that has not landed yet.
 - `--procs P` gives each process a contiguous slice of N; the parent
   synchronises pushes so `all_received_ms` spans all slices. Use about one per
-  client core. Coordinating several client *machines* is not built in; run one
-  `load.py` per box with its own slice only if you add that sync (planned for
-  the B9 deploy kit).
+  client core. Several client *machines* are not coordinated (planned for the
+  deploy kit).
 
 ## Linux 1M-connection procedure
 
@@ -106,10 +132,10 @@ When `HOST` is remote, run `run.sh` without a local server, set
 `SERVER_PID` only if the client box is the server; otherwise read peak RSS on
 the server with `grep VmHWM /proc/$(pgrep island_bench)/status`.
 
-Loopback on one big box also works: omit `HOST` and `SRC_IPS` bind to
-`127.0.0.x` aliases (all of `127/8` is local on Linux), e.g.
-`SRC_IPS=127.0.0.2,...,127.0.0.17 PROCS=16 ./run.sh ./island_bench 1000000 "$(seq -s, 9000 9015)"`
-with `--no-explicit-src` appended.
+Loopback on one big box also works: omit `HOST` and set `SRC_IPS` to
+`127.0.0.x` addresses (all of `127/8` is local on Linux), e.g.
+`SRC_IPS=$(seq -s, -f '127.0.0.%g' 2 17) PROCS=16 ./run.sh ./island_bench 1000000 "$(seq -s, 9000 9015)"`.
+With `SRC_IPS` set the kernel picks ephemeral ports.
 
 Record the JSON for each run (results/ is git-ignored; copy into
 `specs/performance.md`).

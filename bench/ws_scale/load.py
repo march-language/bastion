@@ -14,16 +14,34 @@ and prints ONE JSON object on stdout.
                    parent coordinates them so each broadcast is timed across
                    all slices.
   --explicit-src   bind each socket to a chosen source port, skipping ports
-                   that are in use (needed on loopback, where the kernel's
-                   ephemeral range is small on macOS). Default: on when the
-                   host is loopback, off otherwise (plain ephemeral ports).
+                   that are taken (retries only on EADDRINUSE/EADDRNOTAVAIL).
+                   Default: on only for loopback with a single client IP
+                   (macOS's ephemeral range is small). Off whenever --src-ips
+                   is given or the target is remote: the kernel then picks
+                   ephemeral ports. Fails fast if a process's slice of the
+                   source-port range cannot hold its share.
   --src-ips        local IPs to bind sockets to, round-robin (e.g. 16 client
                    source IPs on Linux to exceed ~64k conns per destination).
   --server-pid     local server pid: enables RSS sampling (macOS: ps rss peak;
                    Linux: VmHWM from /proc/<pid>/status). Omit for remote
                    servers (rss fields are then null).
+
+Timing fields:
+  server_fanout_ms  time spent inside the server's push call (integer ms from
+                    System.now_ms(); March v0.9.0 has no finer clock, so
+                    resolution is 1 ms: us_per_conn is +/- 1000/subs us).
+  all_received_ms   client side: from just before the /push HTTP request is
+                    sent until the LAST client process has seen the frame on
+                    every socket it still holds. Includes the request round
+                    trip, so it is >= server_fanout_ms.
+  subs              server's subscriber count; kb_per_conn and us_per_conn
+                    divide by it (the *_client_ok variants divide by the
+                    sockets this client believes are connected).
+  receive_failures  sockets that dropped or timed out mid-run; they are
+                    removed from later pushes. On failure the JSON carries an
+                    "error" field and the exit code is 1.
 """
-import argparse, asyncio, base64, json, multiprocessing as mp, os, platform
+import argparse, asyncio, base64, errno, json, multiprocessing as mp, os, platform
 import socket, struct, subprocess, sys, threading, time
 
 
@@ -61,8 +79,8 @@ def raise_nofile():
         pass
 
 
-def http_get(host, port, path):
-    s = socket.create_connection((host, port), timeout=60)
+def http_get(host, port, path, timeout=60):
+    s = socket.create_connection((host, port), timeout=timeout)
     s.sendall(f"GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".encode())
     data = b""
     while chunk := s.recv(65536):
@@ -81,11 +99,17 @@ class Conn:
         self.i, self.port = i, port
         self.r = self.w = None
 
+    def close(self):
+        if self.w is not None:
+            try:
+                self.w.close()
+            except Exception:
+                pass
+
 
 class SrcPorts:
     """Per-source-IP explicit source port allocator (skips in-use ports)."""
     def __init__(self, ips, lo, hi):
-        self.ips = ips
         self.next = {ip: lo for ip in ips}
         self.hi = hi
 
@@ -95,50 +119,80 @@ class SrcPorts:
         return p
 
 
-async def open_conn(c, sem, a, srcs, nconn_idx):
+def bind_ips_for(a):
+    if a.src_ips:
+        return a.src_ips
+    return ["127.0.0.1"] if a.explicit_src else []
+
+
+def slice_need(a, n_in_slice):
+    """Explicit source ports one process needs per source IP."""
+    return -(-n_in_slice // max(len(bind_ips_for(a)), 1))
+
+
+def slice_span(a):
+    """Explicit source ports available to one process per source IP."""
+    return (a.src_hi - a.src_base + 1) // a.procs
+
+
+RETRY_ERRNOS = (errno.EADDRINUSE, errno.EADDRNOTAVAIL)
+
+
+async def open_conn(c, sem, a, srcs, idx):
     async with sem:
         loop = asyncio.get_running_loop()
-        ips = a.src_ips
-        ip = ips[nconn_idx % len(ips)] if ips else None
+        ips = bind_ips_for(a)
+        ip = ips[idx % len(ips)] if ips else None
         while True:
             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             try:
                 if a.explicit_src:
-                    src = srcs.take(ip or "0.0.0.0")
+                    src = srcs.take(ip)
                     if src > srcs.hi:
-                        s.close()
-                        raise RuntimeError("out of source ports")
-                    s.bind((ip or "0.0.0.0", src))
+                        raise RuntimeError("out of explicit source ports in this slice")
+                    s.bind((ip, src))
                 elif ip:
                     s.bind((ip, 0))
                 s.setblocking(False)
-                await loop.sock_connect(s, (a.host, c.port))
+                await asyncio.wait_for(loop.sock_connect(s, (a.host, c.port)), a.connect_timeout)
                 break
-            except OSError:
+            except OSError as e:
                 s.close()
-                if not a.explicit_src:
-                    raise  # ephemeral port: a failure is a real failure
-        c.r, c.w = await asyncio.open_connection(sock=s, limit=1 << 16)
-        key = base64.b64encode(os.urandom(16)).decode()
-        c.w.write((f"GET /ws HTTP/1.1\r\nHost: {a.host}:{c.port}\r\nOrigin: http://{a.host}:{c.port}\r\n"
-                   f"Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
-                   f"Sec-WebSocket-Version: 13\r\n\r\n").encode())
-        resp = await c.r.readuntil(b"\r\n\r\n")
-        assert b" 101 " in resp.split(b"\r\n")[0], resp[:80]
-        c.w.write(frame(json.dumps({"island": f"B-{c.i}", "type": "init", "module": "Board",
-                                    "payload": {"v": "0"}, "channel": "bench"})))
-        _, body = await read_frame(c.r)
-        assert b'"update"' in body or b'"render"' in body or b'"push"' in body, body[:100]
+                # Only "this source port is taken" is retried (next port);
+                # refused/timeout/etc. are real failures.
+                if not (a.explicit_src and e.errno in RETRY_ERRNOS):
+                    raise
+            except BaseException:
+                s.close()
+                raise
+        try:
+            c.r, c.w = await asyncio.open_connection(sock=s, limit=1 << 16)
+        except BaseException:
+            s.close()
+            raise
+        try:
+            key = base64.b64encode(os.urandom(16)).decode()
+            c.w.write((f"GET /ws HTTP/1.1\r\nHost: {a.host}:{c.port}\r\nOrigin: http://{a.host}:{c.port}\r\n"
+                       f"Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
+                       f"Sec-WebSocket-Version: 13\r\n\r\n").encode())
+            resp = await asyncio.wait_for(c.r.readuntil(b"\r\n\r\n"), a.connect_timeout)
+            if b" 101 " not in resp.split(b"\r\n")[0]:
+                raise RuntimeError("handshake rejected: " + repr(resp[:80]))
+            c.w.write(frame(json.dumps({"island": f"B-{c.i}", "type": "init", "module": "Board",
+                                        "payload": {"v": "0"}, "channel": "bench"})))
+            _, body = await asyncio.wait_for(read_frame(c.r), a.connect_timeout)
+            if not (b'"update"' in body or b'"render"' in body or b'"push"' in body):
+                raise RuntimeError("unexpected init reply: " + repr(body[:100]))
+        except BaseException:
+            c.close()
+            raise
 
 
 async def worker_async(a, idx, lo, hi, pipe):
-    ports = a.ports
-    span = (a.src_hi - a.src_base) // a.procs
-    srcs = SrcPorts(a.src_ips or ["0.0.0.0"], a.src_base + idx * span, a.src_base + (idx + 1) * span - 1)
-    if a.src_ips is None and a.explicit_src and a.host.startswith("127."):
-        srcs = SrcPorts(["127.0.0.1"], a.src_base + idx * span, a.src_base + (idx + 1) * span - 1)
-        a.src_ips = ["127.0.0.1"]
-    conns = [Conn(i, ports[i % len(ports)]) for i in range(lo, hi)]
+    span = slice_span(a)
+    base = a.src_base + idx * span
+    srcs = SrcPorts(bind_ips_for(a) or ["-"], base, base + span - 1)
+    conns = [Conn(i, a.ports[i % len(a.ports)]) for i in range(lo, hi)]
     sem = asyncio.Semaphore(a.conc)
     t0 = time.time()
     res = await asyncio.gather(*(open_conn(c, sem, a, srcs, c.i) for c in conns), return_exceptions=True)
@@ -147,34 +201,52 @@ async def worker_async(a, idx, lo, hi, pipe):
     errs = [r for r in res if isinstance(r, BaseException)]
     pipe.send(("connected", len(live), len(errs), open_s, repr(errs[0])[:200] if errs else None))
     loop = asyncio.get_running_loop()
-    while True:
-        msg = await loop.run_in_executor(None, pipe.recv)
-        if msg[0] == "quit":
-            break
-        k = msg[1]
-        pats = want_patterns(k)
+    try:
+        while True:
+            msg = await loop.run_in_executor(None, pipe.recv)
+            if msg[0] == "quit":
+                break
+            pats = want_patterns(msg[1])
 
-        async def recv_one(c):
-            while True:
-                _, body = await read_frame(c.r)
-                if any(p in body for p in pats):
-                    return
+            async def recv_one(c):
+                while True:
+                    _, body = await read_frame(c.r)
+                    if any(p in body for p in pats):
+                        return
 
-        tasks = [asyncio.ensure_future(recv_one(c)) for c in live]
-        pipe.send(("ready",))
-        done = 0
-        try:
-            await asyncio.gather(*tasks)
-        except Exception:
-            done = 1
-        pipe.send(("done", time.time(), done))
-    for c in live:
-        c.w.close()
+            tasks = [asyncio.ensure_future(recv_one(c)) for c in live]
+            pipe.send(("ready",))
+            # Wait for every task (no early abort on one failure); stragglers
+            # are cancelled AND awaited so no task keeps reading a stream.
+            await asyncio.wait(tasks, timeout=a.push_timeout) if tasks else None
+            t_done = time.time()
+            for t in tasks:
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            survivors = []
+            for c, t in zip(live, tasks):
+                if t.cancelled() or t.exception() is not None:
+                    c.close()
+                else:
+                    survivors.append(c)
+            dropped = len(live) - len(survivors)
+            live = survivors
+            pipe.send(("done", t_done, dropped, len(live)))
+    finally:
+        for c in live:
+            c.close()
 
 
 def worker_main(a, idx, lo, hi, pipe):
-    raise_nofile()
-    asyncio.run(worker_async(a, idx, lo, hi, pipe))
+    try:
+        raise_nofile()
+        asyncio.run(worker_async(a, idx, lo, hi, pipe))
+    except BaseException as e:
+        try:
+            pipe.send(("error", repr(e)[:300]))
+        except Exception:
+            pass
 
 
 def rss_kb(pid):
@@ -224,6 +296,11 @@ def parse():
     ap.add_argument("--src-ips", default=None)
     ap.add_argument("--src-base", type=int, default=int(os.environ.get("SRC", "2000")))
     ap.add_argument("--src-hi", type=int, default=65535)
+    ap.add_argument("--connect-timeout", dest="connect_timeout", type=float, default=30.0)
+    ap.add_argument("--push-timeout", dest="push_timeout", type=float, default=120.0,
+                    help="seconds a push may take to reach every socket before stragglers count as dropped")
+    ap.add_argument("--msg-timeout", dest="msg_timeout", type=float, default=900.0,
+                    help="seconds the parent waits for a worker message / the /push reply")
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--explicit-src", dest="explicit_src", action="store_true", default=None)
     g.add_argument("--no-explicit-src", dest="explicit_src", action="store_false")
@@ -231,92 +308,150 @@ def parse():
     a = ap.parse_args()
     a.ports = [int(p) for p in a.ports.split(",") if p]
     a.src_ips = [x for x in a.src_ips.split(",") if x] if a.src_ips else None
-    if a.explicit_src is None:
-        a.explicit_src = a.host.startswith("127.") or a.host == "localhost"
     if a.host == "localhost":
         a.host = "127.0.0.1"
+    if a.explicit_src is None:
+        # Explicit source ports only for the single-IP loopback case.
+        a.explicit_src = a.host.startswith("127.") and not a.src_ips
     return a
 
 
-def main():
-    a = parse()
-    raise_nofile()
+class RunError(Exception):
+    pass
+
+
+def recv_from(pp, proc, timeout, expect):
+    """Receive one worker message with a timeout; fail clearly on a dead or silent worker."""
+    deadline = time.time() + timeout
+    while True:
+        if pp.poll(1.0):
+            m = pp.recv()
+            if m[0] == "error":
+                raise RunError("worker failed: " + m[1])
+            if m[0] != expect:
+                raise RunError(f"protocol error: wanted {expect}, got {m[0]}")
+            return m
+        if not proc.is_alive() and not pp.poll(0):
+            raise RunError(f"worker exited unexpectedly (exitcode {proc.exitcode})")
+        if time.time() > deadline:
+            raise RunError(f"timed out after {timeout:.0f}s waiting for worker ({expect})")
+
+
+def run(a, out):
     N = a.n
+    if a.procs < 1 or not a.ports:
+        raise RunError("need --procs >= 1 and at least one port")
+    per = N // a.procs
+    if a.explicit_src:
+        worst = slice_need(a, N - per * (a.procs - 1))
+        have = slice_span(a)
+        if worst > have:
+            raise RunError(
+                f"explicit source ports cannot fit: each of {a.procs} procs needs {worst} ports per "
+                f"source IP but only {have} exist in [{a.src_base},{a.src_hi}]. Use more --src-ips, "
+                f"fewer --procs, or --no-explicit-src with real client IPs.")
+    raise_nofile()
     rss0 = rss_kb(a.server_pid) if a.server_pid else None
-    sampler = None
     if a.server_pid:
         sampler = RssSampler(a.server_pid)
+        out["_sampler"] = sampler
         sampler.start()
     ctx = mp.get_context("spawn")
-    per = N // a.procs
     pipes, procs = [], []
+    out["_procs"] = procs
     for i in range(a.procs):
         lo = i * per
         hi = N if i == a.procs - 1 else lo + per
         parent, child = ctx.Pipe()
-        p = ctx.Process(target=worker_main, args=(a, i, lo, hi, child))
+        p = ctx.Process(target=worker_main, args=(a, i, lo, hi, child), daemon=True)
         p.start()
         pipes.append(parent)
         procs.append(p)
 
-    msgs = [pp.recv() for pp in pipes]
+    msgs = [recv_from(pp, p, a.msg_timeout, "connected") for pp, p in zip(pipes, procs)]
     ok = sum(m[1] for m in msgs)
-    failed = sum(m[2] for m in msgs)
-    open_s = max(m[3] for m in msgs)
+    out["connected"] = ok
+    out["connect_failures"] = sum(m[2] for m in msgs)
+    out["open_s"] = round(max(m[3] for m in msgs), 2)
     first_err = next((m[4] for m in msgs if m[4]), None)
+    if first_err:
+        out["first_error"] = first_err
     time.sleep(1.0)
     rss1 = rss_kb(a.server_pid) if a.server_pid else None
     # topic "bench" is process-wide, so any one port reports every subscriber
     subs = int(http_get(a.host, a.ports[0], "/subs"))
+    out["subs"] = subs
+    out["rss_idle_kb"], out["rss_conn_kb"] = rss0, rss1
+    if rss0 is not None:
+        out["kb_per_conn"] = round((rss1 - rss0) / subs, 1) if subs else None
+        out["kb_per_conn_client_ok"] = round((rss1 - rss0) / ok, 1) if ok else None
     results = []
+    alive = ok
     for k in range(1, a.pushes + 1):
         for pp in pipes:
             pp.send(("push", k))
-        for pp in pipes:
-            assert pp.recv()[0] == "ready"
-        t1 = time.time()
-        server_ms = int(http_get(a.host, a.ports[0], f"/push?{k}"))
-        dones = [pp.recv() for pp in pipes]
-        all_ms = (max(d[1] for d in dones) - t1) * 1000
+        for pp, p in zip(pipes, procs):
+            recv_from(pp, p, a.msg_timeout, "ready")
+        t1 = time.time()  # zero point: just before the /push HTTP request is sent
+        server_ms = int(http_get(a.host, a.ports[0], f"/push?{k}", a.msg_timeout))
+        dones = [recv_from(pp, p, a.msg_timeout, "done") for pp, p in zip(pipes, procs)]
+        all_ms = max(0.0, (max(d[1] for d in dones) - t1) * 1000)
+        dropped = sum(d[2] for d in dones)
+        alive = sum(d[3] for d in dones)
         results.append({"server_fanout_ms": server_ms, "all_received_ms": round(all_ms),
-                        "us_per_conn": round(server_ms * 1000 / max(ok, 1), 2),
-                        "worker_errors": sum(d[2] for d in dones)})
+                        "us_per_conn": round(server_ms * 1000 / subs, 2) if subs else None,
+                        "dropped": dropped})
+        out["push_detail"] = results
     for pp in pipes:
-        pp.send(("quit",))
-    for p in procs:
-        p.join(timeout=30)
-
-    peak = None
-    if a.server_pid:
-        sampler.stop.set()
-        peak = hwm_kb(a.server_pid) or max(sampler.peak, rss_kb(a.server_pid))
+        try:
+            pp.send(("quit",))
+        except Exception:
+            pass
+    out["receive_failures"] = ok - alive
+    out["alive_at_end"] = alive
 
     def med(key):
-        v = sorted(r[key] for r in results)
+        v = sorted(r[key] for r in results if r[key] is not None)
         return v[len(v) // 2] if v else None
 
+    out["server_fanout_ms"] = med("server_fanout_ms")
+    out["all_received_ms"] = med("all_received_ms")
+    out["us_per_conn"] = med("us_per_conn")
+    out["us_per_conn_client_ok"] = round(out["server_fanout_ms"] * 1000 / ok, 2) if ok and out["server_fanout_ms"] is not None else None
+
+
+def main():
+    a = parse()
     out = {
-        "n": N,
-        "ports": a.ports,
-        "pushes": a.pushes,
-        "connect_failures": failed,
-        "connected": ok,
-        "subs": subs,
-        "kb_per_conn": round((rss1 - rss0) / max(ok, 1), 1) if rss0 is not None else None,
-        "server_fanout_ms": med("server_fanout_ms"),
-        "all_received_ms": med("all_received_ms"),
-        "us_per_conn": med("us_per_conn"),
-        "server_rss_peak_kb": peak,
+        "n": a.n, "ports": a.ports, "pushes": a.pushes,
+        "connect_failures": None, "receive_failures": None,
+        "kb_per_conn": None, "server_fanout_ms": None, "all_received_ms": None, "us_per_conn": None,
+        "server_rss_peak_kb": None,
         "platform": a.platform or f"{platform.system().lower()}-{platform.machine()}",
-        "open_s": round(open_s, 2),
-        "procs": a.procs,
-        "rss_idle_kb": rss0,
-        "rss_conn_kb": rss1,
-        "push_detail": results,
+        "procs": a.procs, "explicit_src": a.explicit_src,
+        "server_fanout_resolution_ms": 1,
     }
-    if first_err:
-        out["first_error"] = first_err
+    rc = 0
+    try:
+        run(a, out)
+    except BaseException as e:  # always emit JSON
+        out["error"] = f"{type(e).__name__}: {e}"[:400]
+        rc = 1
+    finally:
+        sampler = out.pop("_sampler", None)
+        procs = out.pop("_procs", [])
+        if sampler is not None:
+            sampler.stop.set()
+            try:
+                out["server_rss_peak_kb"] = hwm_kb(a.server_pid) or max(sampler.peak, rss_kb(a.server_pid))
+            except Exception:
+                out["server_rss_peak_kb"] = sampler.peak or None
+        for p in procs:
+            p.join(timeout=5)
+            if p.is_alive():
+                p.terminate()
     print(json.dumps(out))
+    sys.exit(rc)
 
 
 if __name__ == "__main__":
