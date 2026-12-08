@@ -103,7 +103,27 @@
     onStateUpdate(newState) {
       this.state = newState;
       if (this.wasmModule) {
-        this.rerender();
+        this.scheduleRerender();
+      }
+    }
+
+    /**
+     * Apply a server `update` frame: rendered HTML and/or new state.
+     *
+     * With the WASM module loaded the island renders from its own state, so
+     * the server HTML would be overwritten by the WASM re-render straight
+     * away: skip it and re-render once. A state-only frame answers a message
+     * the browser already applied locally (sent with `local: true`), so the
+     * DOM is current and only the state snapshot changes.
+     * @param {Object} msg - {html?, state, handoff?}
+     */
+    onServerUpdate(msg) {
+      if (msg.state !== undefined) this.state = msg.state;
+      if (msg.html === undefined) return;
+      if (this.wasmModule) {
+        this.scheduleRerender();
+      } else {
+        this.scheduleMorph(msg.html);
       }
     }
 
@@ -123,11 +143,13 @@
      * Called when server sends a merge response (CRDT reconciliation).
      * @param {Object} remoteState
      */
-    onMerge(remoteState) {
+    onMerge(remoteState, html) {
       this.state = remoteState;
       if (this.wasmModule) {
         this.wasmModule.merge && this.wasmModule.merge(remoteState);
-        this.rerender();
+        this.scheduleRerender();
+      } else if (html !== undefined) {
+        this.scheduleMorph(html);
       }
     }
 
@@ -144,8 +166,8 @@
      * For Server-mode islands: there is no local wasmModule, so step 1-3
      * above are skipped naturally (the `if (this.wasmModule)` guard below
      * is false). Only step 4 runs: the message is sent to the server, which
-     * runs the authoritative update+render and pushes a "render" message
-     * back — handled by _handleMessage's morph() call, independent of
+     * runs the authoritative update+render and pushes an "update" message
+     * back — handled by onServerUpdate(), independent of
      * wasmModule. This is the "Server-authoritative" pattern from
      * specs/islands.md: update only runs server-side, but the client still
      * originates the event.
@@ -176,12 +198,16 @@
         }
       }
 
-      // Send to server (persistence, auth, side-effects)
-      this.manager.send({
+      // Send to server (persistence, auth, side-effects). `local` tells the
+      // server the browser already rendered: it skips its own render and
+      // answers with state only.
+      const serverMsg = {
         island: this.instanceId,
         type: 'msg',
         payload: msgPayload
-      });
+      };
+      if (this.wasmModule) serverMsg.local = true;
+      this.manager.send(serverMsg);
 
       // Notify any Bastion.onDispatch() listeners registered for this island type
       const listeners = this.manager._dispatchListeners &&
@@ -215,7 +241,53 @@
      * Uses Idiomorph when available, falls back to innerHTML.
      * @param {string} newHTML
      */
+    /**
+     * Morph to server HTML on the next animation frame. Several pushes for
+     * this island inside one frame cost one morph (the last HTML wins); the
+     * browser would not paint the intermediate ones anyway. A hidden tab gets
+     * no animation frames, so there the morph runs at once.
+     * @param {string} newHTML
+     */
+    scheduleMorph(newHTML) {
+      this._pendingHtml = newHTML;
+      this._pendingRerender = false;
+      this._scheduleFlush();
+    }
+
+    /** Re-render via WASM on the next animation frame (coalesced). */
+    scheduleRerender() {
+      this._pendingHtml = undefined;
+      this._pendingRerender = true;
+      this._scheduleFlush();
+    }
+
+    _scheduleFlush() {
+      if (this._flushScheduled) return;
+      if (typeof requestAnimationFrame !== 'function' || document.hidden) {
+        this._flushPending();
+        return;
+      }
+      this._flushScheduled = true;
+      requestAnimationFrame(() => this._flushPending());
+    }
+
+    _flushPending() {
+      this._flushScheduled = false;
+      const html = this._pendingHtml;
+      const rerender = this._pendingRerender;
+      this._pendingHtml = undefined;
+      this._pendingRerender = false;
+      if (html !== undefined) {
+        this.morph(html);
+      } else if (rerender) {
+        this.rerender();
+      }
+    }
+
     morph(newHTML) {
+      // A direct morph supersedes any server HTML still waiting for a frame.
+      this._pendingHtml = undefined;
+      this._pendingRerender = false;
       if (typeof Idiomorph !== 'undefined' && Idiomorph.morph) {
         Idiomorph.morph(this.el, newHTML, {
           morphStyle: 'innerHTML',
@@ -254,8 +326,11 @@
       /** @type {WebSocket|null} */
       this.ws = null;
       this.wsReady = false;
-      /** @type {Array<Object>} */
+      /** @type {Array<Object>} - queued while disconnected */
       this.pendingMessages = [];
+      /** @type {Array<Object>} - sent this tick, flushed as one frame */
+      this._outbox = [];
+      this._flushQueued = false;
       this._reconnectAttempts = 0;
       this._reconnectTimer = null;
       this._observer = null;
@@ -341,16 +416,7 @@
       // Tell server about this island (Server mode and Client-with-channel).
       // Include the channel topic when present so IslandSocket can subscribe
       // this instance to PubSub and deliver server-push state updates.
-      const initMsg = {
-        island: instance.instanceId,
-        type: 'init',
-        module: instance.moduleName,
-        payload: instance.state
-      };
-      if (instance.channelTopic) {
-        initMsg.channel = instance.channelTopic;
-      }
-      this.send(initMsg);
+      this.send(this._initMsg(instance));
 
       // Async WASM loading
       if (window.__bastionWasm) {
@@ -504,26 +570,23 @@
         this.wsReady = true;
         this._reconnectAttempts = 0;
 
-        // Flush pending messages
-        const pending = this.pendingMessages;
-        this.pendingMessages = [];
-        pending.forEach(msg => {
-          try {
-            this.ws.send(JSON.stringify(msg));
-          } catch (e) {
-            this.pendingMessages.push(msg);
-          }
-        });
-
-        // Re-register all existing islands with the new connection
+        // (Re-)register every live island, with its current state and
+        // channel, then replay what was queued while disconnected. Queued
+        // inits are dropped: the loop below already covers every live island
+        // (sending both would make the server render each island twice).
+        const batch = [];
         for (const [, instance] of this.instances) {
-          this.ws.send(JSON.stringify({
-            island: instance.instanceId,
-            type: 'init',
-            module: instance.moduleName,
-            payload: instance.state
-          }));
+          batch.push(this._initMsg(instance));
         }
+        for (const msg of this.pendingMessages) {
+          if (msg.type !== 'init') batch.push(msg);
+        }
+        for (const msg of this._outbox) {
+          if (msg.type !== 'init') batch.push(msg);
+        }
+        this.pendingMessages = [];
+        this._outbox = [];
+        this._writeFrame(batch);
       };
 
       this.ws.onmessage = (event) => {
@@ -534,7 +597,13 @@
           console.warn('[bastion] Failed to parse WebSocket message:', e);
           return;
         }
-        this._handleMessage(msg);
+        // The server answers each frame with one frame: a single message, or
+        // an array when the frame touched several islands.
+        if (Array.isArray(msg)) {
+          for (let i = 0; i < msg.length; i++) this._handleMessage(msg[i]);
+        } else {
+          this._handleMessage(msg);
+        }
       };
 
       this.ws.onclose = (event) => {
@@ -563,6 +632,11 @@
       if (!instance) return;
 
       switch (msg.type) {
+        case 'update':
+          // HTML and state in one frame (state only after a local render).
+          instance.onServerUpdate(msg);
+          if (msg.handoff) this._startHandoff(instance);
+          break;
         case 'state':
           instance.onStateUpdate(msg.payload);
           break;
@@ -571,26 +645,51 @@
           instance.onPropsUpdate(msg.payload);
           break;
         case 'merge':
-          instance.onMerge(msg.payload);
+          instance.onMerge(msg.payload, msg.html);
           break;
         case 'render':
-          // Server-rendered HTML — morph the DOM.
-          instance.morph(msg.payload);
-          // handoff:true means this is a client-mode island: the server did
-          // the first render (SSR over WS) but the WASM module should take
-          // over subsequent events.  Start loading it now in the background.
-          if (msg.handoff && window.__bastionWasm) {
-            window.__bastionWasm.loadModule(instance.moduleName).then(wasmMod => {
-              if (wasmMod) {
-                instance.wasmModule = wasmMod;
-                console.log(`[bastion] WASM handoff: ${instance.moduleName} now handling events locally`);
-              }
-            });
-          }
+          // Server-rendered HTML (older servers; current ones send 'update').
+          instance.scheduleMorph(msg.payload);
+          if (msg.handoff) this._startHandoff(instance);
+          break;
+        case 'error':
+          console.warn(`[bastion] server error for ${msg.island}:`, msg.payload);
           break;
         default:
           console.warn(`[bastion] Unknown message type: ${msg.type}`);
       }
+    }
+
+    /**
+     * handoff:true means a client-mode island: the server did the first
+     * render (SSR over WS) but the WASM module takes over subsequent events.
+     * Start loading it now in the background.
+     * @param {IslandInstance} instance
+     */
+    _startHandoff(instance) {
+      if (instance.wasmModule || !window.__bastionWasm) return;
+      window.__bastionWasm.loadModule(instance.moduleName).then(wasmMod => {
+        if (wasmMod) {
+          instance.wasmModule = wasmMod;
+          console.log(`[bastion] WASM handoff: ${instance.moduleName} now handling events locally`);
+        }
+      });
+    }
+
+    /**
+     * The init message for an island: its module, current state and, when
+     * present, the channel topic IslandSocket subscribes it to.
+     * @param {IslandInstance} instance
+     */
+    _initMsg(instance) {
+      const msg = {
+        island: instance.instanceId,
+        type: 'init',
+        module: instance.moduleName,
+        payload: instance.state
+      };
+      if (instance.channelTopic) msg.channel = instance.channelTopic;
+      return msg;
     }
 
     /**
@@ -618,14 +717,40 @@
      * @param {Object} msg
      */
     send(msg) {
+      // Everything sent in one tick (a msg plus its channel_push, a burst of
+      // hydrations, a parent's child_event) goes out as ONE frame at the end
+      // of the tick: one WebSocket frame, one server read and parse, and one
+      // response frame back.
+      this._outbox.push(msg);
+      if (!this._flushQueued) {
+        this._flushQueued = true;
+        queueMicrotask(() => this._flushOutbox());
+      }
+    }
+
+    _flushOutbox() {
+      this._flushQueued = false;
+      const batch = this._outbox;
+      if (batch.length === 0) return;
+      this._outbox = [];
       if (this.wsReady && this.ws && this.ws.readyState === WebSocket.OPEN) {
-        try {
-          this.ws.send(JSON.stringify(msg));
-        } catch (e) {
-          this.pendingMessages.push(msg);
-        }
+        this._writeFrame(batch);
       } else {
-        this.pendingMessages.push(msg);
+        for (const msg of batch) this.pendingMessages.push(msg);
+      }
+    }
+
+    /**
+     * Write messages as one frame: a bare object for one, an array for more.
+     * On failure they are queued for the next connection.
+     * @param {Array<Object>} batch
+     */
+    _writeFrame(batch) {
+      if (batch.length === 0) return;
+      try {
+        this.ws.send(JSON.stringify(batch.length === 1 ? batch[0] : batch));
+      } catch (e) {
+        for (const msg of batch) this.pendingMessages.push(msg);
       }
     }
 
@@ -665,7 +790,9 @@
       if (!parentInstance) return;
 
       // Local WASM handle_child_event (Phase 4+)
-      if (parentInstance.wasmModule && typeof parentInstance.wasmModule.handle_child_event === 'function') {
+      const handledLocally = !!(parentInstance.wasmModule &&
+        typeof parentInstance.wasmModule.handle_child_event === 'function');
+      if (handledLocally) {
         const eventName = typeof dispatchObj === 'object' ? dispatchObj.event : dispatchObj;
         const payload = typeof dispatchObj === 'object' ? (dispatchObj.payload || {}) : {};
         const newState = parentInstance.wasmModule.handle_child_event(eventName, payload);
@@ -678,12 +805,15 @@
       // Send to server so server-side parent state stays in sync
       const eventName = typeof dispatchObj === 'object' ? dispatchObj.event : String(dispatchObj);
       const payload   = typeof dispatchObj === 'object' ? (dispatchObj.payload || {}) : {};
-      this.send({
+      const serverMsg = {
         island: parentId,
         type: 'child_event',
         event: eventName,
         payload: payload
-      });
+      };
+      // Already rendered locally: the server answers with state only.
+      if (handledLocally) serverMsg.local = true;
+      this.send(serverMsg);
     }
 
     // ── Event Delegation ────────────────────────────────────────
