@@ -37,7 +37,9 @@
 mod Bastion.ChannelServer do
 
   needs IO.NetListen
+  needs IO.Mut
   import HttpServer
+  alias Bastion.WsLimit as WsLimit
   alias Bastion.Channel as Channel
   alias Bastion.PubSub as PubSub
 
@@ -111,16 +113,36 @@ mod Bastion.ChannelServer do
       HttpServer.plug(ChannelServer.plug_at("/socket/websocket", routes))
   """
   fn plug_at(path : String, routes : ChannelRoutes(Channel.ChannelConn) needs c) do
+    let limit_name = "channel:" ++ path
+    -- Open the counter now so the first burst of upgrades never races to create it.
+    let _ = WsLimit.current(limit_name)
     fn conn -> do
       if HttpServer.path(conn) == path do
-        WebSocket.upgrade(conn, fn ws_sock ->
-          let conn_id = Bastion.Crypto.generate_token(16)
-          channel_loop(ws_sock, [], routes, conn_id)
-        )
+        -- No Sec-WebSocket-Key: the runtime drops the upgrade without running
+        -- the closure, so it must not take a slot.
+        if Option.is_none(HttpServer.get_req_header(conn, "sec-websocket-key")) do
+          HttpServer.send_resp(conn, 400, "missing Sec-WebSocket-Key")
+        else if WsLimit.acquire(limit_name, WsLimit.default_max()) do
+          WebSocket.upgrade(conn, fn ws_sock -> run_socket(ws_sock, routes, limit_name))
+        else
+          conn
+          |> HttpServer.put_resp_header("retry-after", "1")
+          |> HttpServer.send_resp(503, "too many websocket connections")
+        end end
       else
         conn
       end
     end
+  end
+
+  -- Run one connection to its end, then give its slot back. channel_loop
+  -- returns only after a Close frame (client-sent, or the runtime's
+  -- synthesised "going away" on a reset). A panic in the loop skips the
+  -- release (no HttpServer.try_call yet): see WsLimit.
+  pfn run_socket(ws_sock, routes : ChannelRoutes(Channel.ChannelConn), limit_name : String) do
+    let conn_id = Bastion.Crypto.generate_token(16)
+    channel_loop(ws_sock, [], routes, conn_id)
+    WsLimit.release(limit_name)
   end
 
   -- ── WebSocket loop ────────────────────────────────────────────────────────

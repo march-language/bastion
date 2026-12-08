@@ -72,6 +72,7 @@ mod IslandSocket do
   import HttpServer
   alias Bastion.PubSub as PubSub
   import Vault
+  alias Bastion.WsLimit as WsLimit
 
   -- ── SocketConfiguration ──────────────────────────────────────────────────────
 
@@ -83,16 +84,25 @@ mod IslandSocket do
   --                     always allowed.  A WebSocket handshake with no Origin
   --                     header, or one whose Origin is not on the list and
   --                     does not match the Host, is rejected with 403.
-  type SocketConfig = SocketConfig(String, List(String))
+  --   max_connections — how many sockets this endpoint holds open at once
+  --                     (default 10_000). An upgrade over the limit is
+  --                     answered with 503 and `Retry-After: 1`. Counted apart
+  --                     from `HttpServer.max_connections`; see `WsLimit`.
+  type SocketConfig = SocketConfig(String, List(String), Int)
+
+  doc "Default for `SocketConfig`'s max_connections."
+  fn default_max_connections() : {Int | _ > 0} do
+    WsLimit.default_max()
+  end
 
   doc "Create a default config listening on /_bastion/ws with same-origin only."
   fn default_config() : SocketConfig do
-    SocketConfig("/_bastion/ws", Nil)
+    SocketConfig("/_bastion/ws", Nil, default_max_connections())
   end
 
   doc "Create a config with a custom WebSocket path (same-origin only)."
   fn make_config(path : String) : SocketConfig do
-    SocketConfig(path, Nil)
+    SocketConfig(path, Nil, default_max_connections())
   end
 
   doc """
@@ -103,20 +113,34 @@ mod IslandSocket do
     IslandSocket.make_config_with_origins("/_bastion/ws", ["https://admin.example.com"])
   """
   fn make_config_with_origins(path : String, origins : List(String)) : SocketConfig do
-    SocketConfig(path, origins)
+    SocketConfig(path, origins, default_max_connections())
   end
 
   doc "Return the path from a config."
   fn config_path(cfg : SocketConfig) : String do
     match cfg do
-    SocketConfig(p, _) -> p
+    SocketConfig(p, _, _) -> p
     end
   end
 
   doc "Return the allowed cross-origin list from a config."
   fn config_allowed_origins(cfg : SocketConfig) : List(String) do
     match cfg do
-    SocketConfig(_, os) -> os
+    SocketConfig(_, os, _) -> os
+    end
+  end
+
+  doc "Return a config with the open-socket limit replaced (n > 0)."
+  fn with_max_connections(cfg : SocketConfig, n : {Int | _ > 0}) : SocketConfig do
+    match cfg do
+    SocketConfig(p, os, _) -> SocketConfig(p, os, n)
+    end
+  end
+
+  doc "Return the open-socket limit from a config."
+  fn config_max_connections(cfg : SocketConfig) : {Int | _ > 0} do
+    match cfg do
+    SocketConfig(_, _, n) -> if n > 0 do n else default_max_connections() end
     end
   end
 
@@ -401,16 +425,31 @@ mod IslandSocket do
   fn plug(cfg : SocketConfig, registry : Registry needs c) : ((Conn needs c) -> (Conn needs (c, IO)) needs (c, IO)) do
     let socket_path = config_path(cfg)
     let allowed     = config_allowed_origins(cfg)
+    let max_conns   = config_max_connections(cfg)
+    let limit_name  = "island:" ++ socket_path
+    -- Open the counter now, on the thread that builds the plug, so the first
+    -- burst of upgrades never races to create it.
+    let _ = WsLimit.current(limit_name)
     fn conn -> do
       let req_path = HttpServer.path(conn)
       if req_path == socket_path do
         match origin_allowed(conn, allowed) do
-        true  -> do
-          -- A unique ID for this WebSocket connection namespaces its PubSub
-          -- subscription ids ("conn:<conn_id>:<island_id>").
-          let conn_id = Bastion.Crypto.generate_token(8)
-          WebSocket.upgrade(conn, fn ws_sock -> ws_loop(ws_sock, empty_state(), registry, conn_id))
-        end
+        true ->
+          -- The runtime drops an upgrade that carries no Sec-WebSocket-Key
+          -- without ever running the socket closure, so such a request must
+          -- not take a slot: a slot is only taken for an upgrade that will run.
+          if Option.is_none(HttpServer.get_req_header(conn, "sec-websocket-key")) do
+            HttpServer.send_resp(conn, 400, "missing Sec-WebSocket-Key")
+          else if WsLimit.acquire(limit_name, max_conns) do
+            -- A unique ID for this WebSocket connection namespaces its PubSub
+            -- subscription ids ("conn:<conn_id>:<island_id>").
+            let conn_id = Bastion.Crypto.generate_token(8)
+            WebSocket.upgrade(conn, fn ws_sock -> run_socket(ws_sock, registry, conn_id, limit_name))
+          else
+            conn
+            |> HttpServer.put_resp_header("retry-after", "1")
+            |> HttpServer.send_resp(503, "too many websocket connections")
+          end end
         false -> HttpServer.send_resp(conn, 403, "origin not allowed")
         end
       else
@@ -446,6 +485,15 @@ mod IslandSocket do
   end
 
   -- ── WebSocket loop ──────────────────────────────────────────────────────
+
+  -- Run one connection to its end, then give its slot back. ws_loop returns
+  -- only after a Close frame, which the runtime also synthesises ("going
+  -- away") when the peer resets or vanishes. A panic in the loop skips the
+  -- release (no HttpServer.try_call yet): see WsLimit.
+  pfn run_socket(ws_sock : WsSocket, registry : Registry, conn_id : String, limit_name : String) : Unit do
+    ws_loop(ws_sock, empty_state(), registry, conn_id)
+    WsLimit.release(limit_name)
+  end
 
   pfn ws_loop(ws_sock : WsSocket, store : IslandState, registry : Registry, conn_id : String) : Unit do
     match WebSocket.recv(ws_sock) do

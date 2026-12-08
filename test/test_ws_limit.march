@@ -1,0 +1,89 @@
+-- test/test_ws_limit.march — the WebSocket connection limit (Bastion.WsLimit)
+-- and its use by IslandSocket.plug.
+
+mod TestWsLimit do
+
+needs IO.Mut
+needs IO.NetListen
+needs IO.WebSocket
+needs IO.Clock
+needs IO.Console
+needs IO.FileRead
+needs IO.FileWrite
+needs IO.Process
+needs IO.Random
+
+alias Bastion.WsLimit as WsLimit
+import Bastion.Test.Conn
+import IslandSocket
+
+pfn upgrade_req() do
+  build_conn("GET", "/_bastion/ws")
+  |> put_req_header("host", "example.test")
+  |> put_req_header("origin", "http://example.test")
+  |> put_req_header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+end
+
+describe "WsLimit" do
+  test "acquire succeeds max times, then refuses" do
+    assert (WsLimit.acquire("t_fill", 3))
+    assert (WsLimit.acquire("t_fill", 3))
+    assert (WsLimit.acquire("t_fill", 3))
+    assert (!WsLimit.acquire("t_fill", 3))
+    assert (WsLimit.current("t_fill") == 3)
+  end
+
+  test "a refused acquire does not leak a slot" do
+    assert (WsLimit.acquire("t_leak", 1))
+    assert (!WsLimit.acquire("t_leak", 1))
+    assert (!WsLimit.acquire("t_leak", 1))
+    WsLimit.release("t_leak")
+    assert (WsLimit.current("t_leak") == 0)
+  end
+
+  test "release makes room again" do
+    assert (WsLimit.acquire("t_room", 1))
+    assert (!WsLimit.acquire("t_room", 1))
+    WsLimit.release("t_room")
+    assert (WsLimit.acquire("t_room", 1))
+  end
+
+  test "current never goes negative after an extra release" do
+    WsLimit.release("t_neg")
+    WsLimit.release("t_neg")
+    assert (WsLimit.current("t_neg") == 0)
+    assert (WsLimit.acquire("t_neg", 1))
+    assert (WsLimit.current("t_neg") == 1)
+  end
+
+  test "counters are independent per name" do
+    assert (WsLimit.acquire("t_a", 1))
+    assert (WsLimit.acquire("t_b", 1))
+    assert (WsLimit.current("t_a") == 1)
+  end
+end
+
+describe "WsLimit IslandSocket connection limit" do
+  test "default limit is 10000" do
+    assert (IslandSocket.config_max_connections(IslandSocket.default_config()) == 10000)
+  end
+
+  test "with_max_connections sets the limit" do
+    let cfg = IslandSocket.with_max_connections(IslandSocket.default_config(), 2)
+    assert (IslandSocket.config_max_connections(cfg) == 2)
+  end
+
+  test "a third upgrade over a limit of 2 gets 503 with Retry-After" do
+    let cfg = IslandSocket.with_max_connections(IslandSocket.default_config(), 2)
+    let plug = IslandSocket.plug(cfg, IslandSocket.new_registry())
+    let c1 = plug(upgrade_req())
+    let c2 = plug(upgrade_req())
+    let c3 = plug(upgrade_req())
+    assert (resp_status(c1) == 101)
+    assert (resp_status(c2) == 101)
+    assert (resp_status(c3) == 503)
+    assert (get_resp_header(c3, "retry-after") == Some("1"))
+  end
+end
+
+end
