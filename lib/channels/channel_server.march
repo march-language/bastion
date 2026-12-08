@@ -233,7 +233,7 @@ mod Bastion.ChannelServer do
             -- Register with PubSub so broadcasts reach this socket
             let sub_fn = fn (ev, payload_json) ->
               WebSocket.send_frame(ws_sock, TextFrame(make_push_frame(topic, ev, payload_json)))
-            let sub = PubSub.subscribe_handle(topic, sub_fn)
+            let sub = PubSub.subscribe_handle_named(topic, Channel.sub_id(joined_cc, topic), sub_fn)
             send_reply(ws_sock, topic, "ok", "{}", ref)
             Cons((topic, Channel.with_sub(joined_cc, sub), sub), active_conns)
           Err(reason) ->

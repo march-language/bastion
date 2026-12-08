@@ -12,8 +12,9 @@ alias Bastion.ChannelServer as ChannelServer
 pfn noop(_ev, _p) do () end
 
 pfn join_topic(topic, conn_id, active) do
-  let sub = PubSub.subscribe_handle(topic, fn (ev, p) -> noop(ev, p))
-  let cc = Chan.new_conn(topic, conn_id, fn (ev, p) -> noop(ev, p))
+  let cc0 = Chan.new_conn(topic, conn_id, fn (ev, p) -> noop(ev, p))
+  let sub = PubSub.subscribe_handle_named(topic, Chan.sub_id(cc0, topic), fn (ev, p) -> noop(ev, p))
+  let cc = cc0
   Cons((topic, Chan.with_sub(cc, sub), sub), active)
 end
 
@@ -53,6 +54,35 @@ describe "ChannelServer subscription handles" do
     let _ = Chan.broadcast_from(cc, "b6:ex", "ev", "{}")
     assert (Vault.get_or(c, "s1", 0) == 0)
     assert (Vault.get_or(c, "s2", 0) == 1)
+  end
+
+  test "broadcast_from on another joined topic excludes the sender; names die on close" do
+    let c = Authority.must(Vault.open("b6_counts2"))
+    let counting = fn key -> fn (_e, _p) ->
+      let _ = Vault.incr(c, key, 1)
+      ()
+    let ccA = Chan.new_conn("b6:A", "c9", fn (ev, p) -> noop(ev, p))
+    let ccB = Chan.new_conn("b6:B", "c9", fn (ev, p) -> noop(ev, p))
+    let subA = PubSub.subscribe_handle_named("b6:A", Chan.sub_id(ccA, "b6:A"), counting("a"))
+    let subB = PubSub.subscribe_handle_named("b6:B", Chan.sub_id(ccB, "b6:B"), counting("b"))
+    let _other = PubSub.subscribe_handle_named("b6:B", "conn:other:b6:B", counting("other"))
+    let ccA2 = Chan.with_sub(ccA, subA)
+    let _ = Chan.broadcast_from(ccA2, "b6:B", "ev", "{}")
+    assert (Vault.get_or(c, "b", 0) == 0)
+    assert (Vault.get_or(c, "other", 0) == 1)
+    PubSub.unsubscribe_handle(subA)
+    PubSub.unsubscribe_handle(subB)
+    assert (PubSub.subscriber_count("b6:A") == 0)
+    assert (PubSub.subscriber_count("b6:B") == 1)
+    -- the name is gone: a fresh subscription under the same sub_id works and is excluded
+    let subB2 = PubSub.subscribe_handle_named("b6:B", Chan.sub_id(ccB, "b6:B"), counting("b2"))
+    assert (PubSub.subscriber_count("b6:B") == 2)
+    let _ = Chan.broadcast_from(ccA2, "b6:B", "ev", "{}")
+    assert (Vault.get_or(c, "b2", 0) == 0)
+    assert (Vault.get_or(c, "other", 0) == 2)
+    PubSub.unsubscribe_handle(subB2)
+    PubSub.unsubscribe("b6:B", "conn:other:b6:B")
+    assert (PubSub.subscriber_count("b6:B") == 0)
   end
 end
 

@@ -89,6 +89,16 @@ mod Bastion.PubSub do
     Authority.must(Vault.open("_bastion_pubsub_names"))
   end
 
+  -- "topic#id" -> the "topic:sub_id" key in names_table, for handles made by
+  -- subscribe_handle_named, so unsubscribe_handle can drop the name entry.
+  pfn handle_names_table() : Vault(String) do
+    Authority.must(Vault.open("_bastion_pubsub_handle_names"))
+  end
+
+  pfn handle_key(topic : String, id : Int) : String do
+    topic ++ "#" ++ int_to_string(id)
+  end
+
   -- ── Writer discipline ─────────────────────────────────────────────────────
 
   -- Claim `topic`'s writer lock, yielding while another writer holds it.
@@ -167,12 +177,63 @@ mod Bastion.PubSub do
       let topics = topics_table()
       let locks = locks_table()
       lock(locks, topic)
+      drop_name(sub)
       match Vault.get(topics, topic) do
       Some(s) -> store(topics, topic, without(s, sub))
       None -> ()
       end
       unlock(locks, topic)
     end
+  end
+
+  -- Drop the names_table entry recorded for `sub`, if any.  Call with the
+  -- topic's lock held.
+  pfn drop_name(sub : Subscription) : Unit do
+    match sub do
+    Subscription(topic, id, _, _) ->
+      let hk = handle_key(topic, id)
+      let rev = handle_names_table()
+      match Vault.get(rev, hk) do
+      Some(key) ->
+        Vault.drop(rev, hk)
+        -- only drop the name if it still points at this subscriber
+        match Vault.get(names_table(), key) do
+        Some(Subscription(_, nid, _, _)) ->
+          if nid == id do Vault.drop(names_table(), key) else () end
+        None -> ()
+        end
+      None -> ()
+      end
+    end
+  end
+
+  doc """
+  Like `subscribe_handle`, and also register `sub_id` so `broadcast_from` and
+  `unsubscribe` find it by name.  `unsubscribe_handle` drops the name again.
+  An existing subscription under the same name is replaced.
+  """
+  @[no_warn_race]
+  fn subscribe_handle_named(topic : String, sub_id : String, send_fn : String -> String -> () needs c) : Subscription needs c do
+    let topics = topics_table()
+    let names = names_table()
+    let locks = locks_table()
+    let key = topic ++ ":" ++ sub_id
+    lock(locks, topic)
+    let s0 = current(topics, topic)
+    let s1 = match Vault.get(names, key) do
+      Some(old) ->
+        drop_name(old)
+        without(s0, old)
+      None -> s0
+    end
+    let id = next_id()
+    let (s2, pos) = TS.add(s1, id, send_fn)
+    store(topics, topic, s2)
+    let sub = Subscription(topic, id, pos, TS.generation(s2))
+    Vault.set(names, key, sub)
+    Vault.set(handle_names_table(), handle_key(topic, id), key)
+    unlock(locks, topic)
+    sub
   end
 
   doc """
@@ -194,7 +255,9 @@ mod Bastion.PubSub do
     lock(locks, topic)
     let s0 = current(topics, topic)
     let s1 = match Vault.get(names, key) do
-      Some(old) -> without(s0, old)
+      Some(old) ->
+        drop_name(old)
+        without(s0, old)
       None -> s0
     end
     let id = next_id()
@@ -213,6 +276,7 @@ mod Bastion.PubSub do
     lock(locks, topic)
     match Vault.get(names, key) do
     Some(sub) ->
+      drop_name(sub)
       Vault.drop(names, key)
       match Vault.get(topics, topic) do
       Some(s) -> store(topics, topic, without(s, sub))

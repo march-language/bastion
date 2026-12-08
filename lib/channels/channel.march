@@ -127,6 +127,9 @@ mod Bastion.Channel do
       conn |> Channel.broadcast_from("room:42", "typing:start", "{}")
   """
   fn broadcast_from(cc : ChannelConn needs c, topic_ : String, event : String, payload_json : String) do
+    -- Every joined topic registers this conn's sub_id by name, so the O(1)
+    -- name lookup excludes the sender on any topic; the own-topic handle is
+    -- a shortcut that skips the lookup.
     match cc.sub do
     Some(h) ->
       if topic_ == cc.topic do
