@@ -1,0 +1,45 @@
+---
+# Run after a failed bench.yml (make bench does this automatically). A separate
+# playbook, not a rescue block: each host gets its own independent run of these
+# tasks, so cleanup does not depend on which host failed or on how Ansible
+# aborted the rest. Every task tolerates errors and unreachable hosts.
+- name: Stop everything a failed bench left running
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Stop the load generator and save its journal and the control-file listing  # noqa command-instead-of-module
+      ansible.builtin.shell: >-
+        systemctl stop ws-load.service; systemctl reset-failed ws-load.service;
+        journalctl -u ws-load --no-pager -n 300 > {{ state_dir }}/ws-load.journal.log;
+        ls -lR {{ state_dir }}/run > {{ state_dir }}/run.listing.txt; true
+      changed_when: true
+      failed_when: false
+      ignore_unreachable: true
+      when: inventory_hostname in groups['clients']
+
+    - name: Stop the bench server (the droplets stay up for inspection)
+      ansible.builtin.systemd:
+        name: ws-bench
+        state: stopped
+      failed_when: false
+      ignore_unreachable: true
+      when: inventory_hostname in groups['server']
+
+    - name: Record the failure on the server
+      ansible.builtin.copy:
+        content: "{{ failure | to_nice_json }}\n"
+        dest: "{{ results_dir }}/FAILED.{{ lookup('pipe', 'date -u +%Y%m%dT%H%M%SZ') }}.json"
+        owner: "{{ bench_user }}"
+        group: "{{ bench_user }}"
+        mode: "0644"
+      vars:
+        failure:
+          error: "bench sweep failed; no complete result for the failing step"
+          hint: >-
+            see the ansible-playbook output of make bench for the failing task;
+            client journals: {{ state_dir }}/ws-load.journal.log and
+            {{ state_dir }}/run.listing.txt on each client; server: journalctl -u ws-bench
+      failed_when: false
+      ignore_unreachable: true
+      when: inventory_hostname in groups['server']

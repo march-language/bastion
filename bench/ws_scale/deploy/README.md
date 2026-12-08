@@ -219,10 +219,19 @@ by hand.
   verified how it behaves at 1M connections; if failures start at a suspiciously
   round number while the hosts look healthy, suspect it and compare with the
   bench-port rule loosened.
-- **A step failed**: the sweep stops on any host failure, stops `ws-load` and
-  `ws-bench`, and writes `FAILED.<ts>.json` on the server (`make results`
-  fetches it); client journals are in `/var/lib/ws-bench/ws-load.journal.log`
-  on each client. Droplets stay up and billing until `make down`.
+- **A step failed**: `bench.yml` aborts on the first failed host (any failure is
+  fatal for all hosts). `make bench` then runs `ansible/cleanup.yml` as a
+  separate playbook against every host, so it does not depend on which host
+  failed or how Ansible aborted the others. It stops `ws-load` on the clients
+  and `ws-bench` on the server, saves each client's `ws-load` journal and a
+  listing of the control files (`/var/lib/ws-bench/ws-load.journal.log`,
+  `/var/lib/ws-bench/run.listing.txt`), and writes
+  `/var/lib/ws-bench/results/FAILED.<timestamp>.json` on the server (it says
+  the sweep failed and where to look; the failing task is in the Ansible output
+  above it). `make results` fetches the server files and the clients' journals.
+  If you run `ansible-playbook bench.yml` by hand, run `cleanup.yml` yourself
+  after a failure. Unreachable hosts cannot be cleaned up; the droplets stay up
+  and billing until `make down`.
 - **Clients time out connecting**: run with fewer `conc` (`-e connect_conc=128`)
   or check `journalctl -u ws-load` on a client (the load generator's stderr).
 - **`march_ref ... not found`**: the default branch has not been pushed or has

@@ -12,7 +12,10 @@
   hosts: all
   become: true
   gather_facts: true
-  any_errors_fatal: true # one failed host must not leave the others waiting (and billing)
+  # One failed host aborts the others instead of leaving them waiting. Cleanup
+  # is NOT done here: Ansible's abort semantics decide which hosts still run
+  # rescue blocks. `make bench` runs cleanup.yml on any failure instead.
+  any_errors_fatal: true
   vars:
     n: 1000000
     steps: "0.01 0.1 0.5 1"
@@ -49,52 +52,9 @@
       ansible.builtin.set_fact:
         bench_prov: "{{ bench_prov_raw.content | b64decode | from_json }}"
   tasks:
-    - name: Run the sweep
-      block:
-        - name: Run each step of the sweep
-          ansible.builtin.include_tasks: step.yml
-          loop: "{{ step_ns }}"
-          loop_control:
-            loop_var: step_n
-            label: "N={{ step_n }}"
-      rescue:
-        - name: Stop the load generators and keep their journals  # noqa command-instead-of-module
-          ansible.builtin.shell: >-
-            systemctl stop ws-load.service; systemctl reset-failed ws-load.service;
-            journalctl -u ws-load --no-pager -n 300 > {{ state_dir }}/ws-load.journal.log; true
-          changed_when: true
-          ignore_unreachable: true
-          when: inventory_hostname in groups['clients']
-
-        - name: Stop the bench server (droplets stay up for inspection)
-          ansible.builtin.systemd:
-            name: ws-bench
-            state: stopped
-          failed_when: false
-          ignore_unreachable: true
-          when: inventory_hostname in groups['server']
-
-        - name: Record the failure on the server (partial result)
-          ansible.builtin.copy:
-            content: "{{ failure | to_nice_json }}\n"
-            dest: "{{ results_dir }}/FAILED.{{ run_ts | default('unknown') }}.json"
-            owner: "{{ bench_user }}"
-            group: "{{ bench_user }}"
-            mode: "0644"
-          vars:
-            failure:
-              error: "bench sweep failed; no complete result for the failing step"
-              failed_task: "{{ ansible_failed_task.name | default('unknown') }}"
-              failed_message: "{{ ansible_failed_result.msg | default(ansible_failed_result.stderr | default('')) }}"
-              hint: >-
-                client journals: {{ state_dir }}/ws-load.journal.log on each client;
-                server: journalctl -u ws-bench; control files under {{ state_dir }}/run/
-          failed_when: false
-          ignore_unreachable: true
-          when: inventory_hostname in groups['server']
-
-        - name: Fail the sweep
-          ansible.builtin.fail:
-            msg: >-
-              Sweep aborted at: {{ ansible_failed_task.name | default('unknown task') }}.
-              Servers are stopped but droplets still bill; inspect, then make down.
+    - name: Run each step of the sweep
+      ansible.builtin.include_tasks: step.yml
+      loop: "{{ step_ns }}"
+      loop_control:
+        loop_var: step_n
+        label: "N={{ step_n }}"

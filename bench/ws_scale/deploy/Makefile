@@ -49,8 +49,11 @@ up: check-token check-ref
 provision:
 	$(ANSIBLE) site.yml $(if $(MARCH_REF),-e march_ref=$(MARCH_REF))
 
+# On any failure, cleanup.yml runs against EVERY host (stops ws-load and ws-bench,
+# saves journals, writes FAILED.<ts>.json on the server), then make exits non-zero.
 bench:
-	$(ANSIBLE) bench.yml -e n=$(N) -e pushes=$(PUSHES) -e 'steps="$(STEPS)"'
+	cd ansible && { ansible-playbook bench.yml -e n=$(N) -e pushes=$(PUSHES) -e 'steps="$(STEPS)"' \
+	  || { echo "bench failed; running cleanup.yml on all hosts"; ansible-playbook cleanup.yml; exit 1; }; }
 
 results:
 	mkdir -p $(RESULTS)/$(STAMP)

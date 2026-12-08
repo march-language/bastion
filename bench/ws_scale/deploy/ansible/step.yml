@@ -191,8 +191,13 @@
         bastion_dirty: "{{ bench_prov.bastion_dirty }}"
         kernel: "{{ ansible_facts['kernel'] }}"
         clock_offset_s: >-
-          {{ dict(groups['all'] | zip(groups['all'] | map('extract', hostvars, ['clock_raw', 'stdout'])
-          | map('regex_replace', '^(?:[^,]*,){4}([^,]*),.*$', '\1') | list)) }}
+          {%- set o = {} -%}
+          {%- for h in groups['all'] -%}
+          {%- set raw = (hostvars[h]['clock_raw']['stdout'] | default('')) if hostvars[h]['clock_raw'] is defined else '' -%}
+          {%- set parts = raw.split(',') -%}
+          {%- set _ = o.update({h: (parts[4] | float if parts | length > 4 else none)}) -%}
+          {%- endfor -%}
+          {{ o }}
       server:
         rss_idle_kb: "{{ (srv_idle_raw.stdout | from_json).rss_kb }}"
         rss_conn_kb: "{{ (srv_conn_raw.stdout | from_json).rss_kb }}"
