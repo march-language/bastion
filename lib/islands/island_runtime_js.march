@@ -1311,6 +1311,18 @@ var Idiomorph = (function () {
         return;
       }
 
+      // A channel broadcast: one frame per (topic, module), byte-identical
+      // for every subscriber, so it names no island. Apply it to every
+      // instance of that module on that topic.
+      if (msg.type === 'push') {
+        for (const [, inst] of this.instances) {
+          if (inst.channelTopic === msg.topic && inst.moduleName === msg.module) {
+            inst.onServerUpdate(msg);
+          }
+        }
+        return;
+      }
+
       const instance = this.instances.get(msg.island);
       if (!instance) return;
 

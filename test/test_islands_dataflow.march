@@ -324,6 +324,97 @@ describe "Islands.form_config" do
 end
 
 -- ════════════════════════════════════════════════════════════════════════════
+-- 7b. IslandSocket shared push frames + refcounted subscriptions
+-- ════════════════════════════════════════════════════════════════════════════
+
+pfn frames() : Vault(String) do
+  Authority.must(Vault.open("_t_b5_frames"))
+end
+
+-- A send function that records the last frame under `key`.
+pfn capture(key : String) : String -> Unit do
+  fn frame -> Vault.set(frames(), key, frame)
+end
+
+pfn ignore_frame(_f : String) : Unit do () end
+
+pfn init_frame(island : String, module_name : String, topic : String) : String do
+  "{\"island\":\"" ++ island ++ "\",\"type\":\"init\",\"module\":\"" ++ module_name
+    ++ "\",\"payload\":{},\"channel\":\"" ++ topic ++ "\"}"
+end
+
+pfn destroy_frame(island : String) : String do
+  "{\"island\":\"" ++ island ++ "\",\"type\":\"destroy\"}"
+end
+
+pfn board_reg() do
+  IslandSocket.new_registry()
+  |> IslandSocket.register_with_dataflow("Board", noop_update, span_render, "server")
+  |> IslandSocket.register_with_dataflow("Card", noop_update, span_render, "server")
+end
+
+describe "IslandSocket shared push frames" do
+  test "two islands of one module on one topic hold one subscription" do
+    let reg = board_reg()
+    let sink = fn f -> ignore_frame(f)
+    let (s1, _) = IslandSocket.process_msg_live_for_test(init_frame("b-1", "Board", "t"), IslandSocket.empty_store(), reg, sink)
+    let (s2, _) = IslandSocket.process_msg_live_for_test(init_frame("b-2", "Board", "t"), s1, reg, sink)
+    assert (Bastion.PubSub.subscriber_count("t") == 1)
+    let (s3, _) = IslandSocket.process_msg_live_for_test(destroy_frame("b-1"), s2, reg, sink)
+    assert (Bastion.PubSub.subscriber_count("t") == 1)
+    let (s4, _) = IslandSocket.process_msg_live_for_test(destroy_frame("b-2"), s3, reg, sink)
+    assert (Bastion.PubSub.subscriber_count("t") == 0)
+    IslandSocket.unsubscribe_store(s4)
+  end
+
+  test "re-init onto another topic moves the reference" do
+    let reg = board_reg()
+    let sink = fn f -> ignore_frame(f)
+    let (s1, _) = IslandSocket.process_msg_live_for_test(init_frame("b-1", "Board", "b5:mv1"), IslandSocket.empty_store(), reg, sink)
+    let (s2, _) = IslandSocket.process_msg_live_for_test(init_frame("b-1", "Board", "b5:mv1"), s1, reg, sink)
+    assert (Bastion.PubSub.subscriber_count("b5:mv1") == 1)
+    let (s3, _) = IslandSocket.process_msg_live_for_test(init_frame("b-1", "Board", "b5:mv2"), s2, reg, sink)
+    assert (Bastion.PubSub.subscriber_count("b5:mv1") == 0)
+    assert (Bastion.PubSub.subscriber_count("b5:mv2") == 1)
+    let (s4, _) = IslandSocket.process_msg_live_for_test(destroy_frame("b-1"), s3, reg, sink)
+    assert (Bastion.PubSub.subscriber_count("b5:mv2") == 0)
+    IslandSocket.unsubscribe_store(s4)
+  end
+
+  test "every connection gets the same push frame bytes" do
+    let reg = board_reg()
+    let (c1, _) = IslandSocket.process_msg_live_for_test(init_frame("b-1", "Board", "b5:shared"), IslandSocket.empty_store(), reg, capture("c1"))
+    let (c1b, _) = IslandSocket.process_msg_live_for_test(init_frame("b-2", "Board", "b5:shared"), c1, reg, capture("c1"))
+    let (c2, _) = IslandSocket.process_msg_live_for_test(init_frame("b-1", "Board", "b5:shared"), IslandSocket.empty_store(), reg, capture("c2"))
+    Bastion.PubSub.broadcast("b5:shared", "island_state", "{\"n\":1}")
+    let f1 = Vault.get_or(frames(), "c1", "")
+    let f2 = Vault.get_or(frames(), "c2", "")
+    let expected = "{\"type\":\"push\",\"topic\":\"b5:shared\",\"module\":\"Board\",\"html\":\"<span>{\\\"n\\\":1}</span>\",\"state\":{\"n\":1}}"
+    assert (f1 == expected)
+    assert (f1 == f2)
+    assert (!(String.contains(f1, "\"island\"")))
+    IslandSocket.unsubscribe_store(c1b)
+    IslandSocket.unsubscribe_store(c2)
+    assert (Bastion.PubSub.subscriber_count("b5:shared") == 0)
+  end
+
+  test "abrupt close unsubscribes every handle the connection held" do
+    let reg = board_reg()
+    let sink = fn f -> ignore_frame(f)
+    let (s1, _) = IslandSocket.process_msg_live_for_test(init_frame("b-1", "Board", "b5:d1"), IslandSocket.empty_store(), reg, sink)
+    let (s2, _) = IslandSocket.process_msg_live_for_test(init_frame("b-2", "Board", "b5:d2"), s1, reg, sink)
+    let (s3, _) = IslandSocket.process_msg_live_for_test(init_frame("k-1", "Card", "b5:d1"), s2, reg, sink)
+    let (s4, _) = IslandSocket.process_msg_live_for_test(init_frame("k-2", "Card", "b5:d1"), s3, reg, sink)
+    assert (IslandSocket.subscription_count(s4) == 3)
+    assert (Bastion.PubSub.subscriber_count("b5:d1") == 2)
+    assert (Bastion.PubSub.subscriber_count("b5:d2") == 1)
+    IslandSocket.unsubscribe_store(s4)
+    assert (Bastion.PubSub.subscriber_count("b5:d1") == 0)
+    assert (Bastion.PubSub.subscriber_count("b5:d2") == 0)
+  end
+end
+
+-- ════════════════════════════════════════════════════════════════════════════
 -- 8. IslandSocket DataFlow-Aware Registry
 -- ════════════════════════════════════════════════════════════════════════════
 

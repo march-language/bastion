@@ -1,0 +1,60 @@
+-- lib/islands/json_escape.march — quote a String as a JSON string literal.
+--
+-- `quote(s)` returns exactly the bytes of `Json.to_string(Json.encode_string(s))`.
+-- Island push frames carry rendered HTML, which almost never holds a byte
+-- that needs escaping, so the fast path only has to prove that: it scans the
+-- bytes 16 at a time with U8x16 compares (a control byte < 32, `"` or `\`)
+-- and, when none is found, wraps `s` in quotes without touching it.  Any
+-- chunk that needs escaping sends the whole string to Json's own escaper,
+-- so the two can never disagree.
+
+mod Bastion.JsonEscape do
+
+  doc """
+  `s` as a quoted JSON string, byte-identical to
+  `Json.to_string(Json.encode_string(s))`.
+
+      march> Bastion.JsonEscape.quote("hi")
+      "\"hi\""
+  """
+  fn quote(s : String) : String do
+    let n = String.byte_size(s)
+    if n < 16 do
+      Json.to_string(Json.encode_string(s))
+    else
+      let arr = Bytes.to_u8_arr(Bytes.from_string(s))
+      if needs_escape(arr, 0, n) do
+        Json.to_string(Json.encode_string(s))
+      else
+        "\"" ++ s ++ "\""
+      end
+    end
+  end
+
+  -- Chunks are 16 bytes, the width of a U8x16.
+  --
+  -- True when any byte of `arr` (length `n` >= 16) from chunk index `i` on
+  -- needs escaping.  Full chunks start at 0, 16, 32, ...; the last chunk is
+  -- loaded at n - 16 so it overlaps the one before instead of running past
+  -- the end.
+  @[decreases(n - i)]
+  pfn needs_escape(arr : NativeU8Arr, i : {Int | _ >= 0}, n : {Int | _ >= 16}) : Bool do
+    if i + 16 >= n do
+      chunk_needs_escape(arr, n - 16)
+    else if chunk_needs_escape(arr, i) do
+      true
+    else
+      needs_escape(arr, i + 16, n)
+    end end
+  end
+
+  -- True when one of the 16 bytes at `i` is a control byte, `"` or `\`.
+  pfn chunk_needs_escape(arr : NativeU8Arr, i : {Int | _ >= 0}) : Bool do
+    let v = Simd.load_u8x16(arr, i)
+    let ctrl = Simd.lt_u8x16(v, Simd.splat_u8x16(32))
+    let quot = Simd.eq_u8x16(v, Simd.splat_u8x16(34))
+    let bslash = Simd.eq_u8x16(v, Simd.splat_u8x16(92))
+    Simd.any_u8x16(Simd.or_u8x16(ctrl, Simd.or_u8x16(quot, bslash)))
+  end
+
+end
