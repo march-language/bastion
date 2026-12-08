@@ -1,0 +1,56 @@
+---
+# Run the sweep: for each step N' = N * fraction, restart the server, connect N'
+# sockets spread over the clients, barrier on the server's subscriber count, fire
+# `pushes` broadcasts, and aggregate everything into one JSON on the server host
+# ({{ results_dir }}/<n>-<run_ts>.json).
+#
+#   ansible-playbook bench.yml -e n=1000000 -e pushes=10 -e steps="0.01 0.1 0.5 1"
+#
+# Linear strategy: every task finishes on all hosts before the next starts, so
+# task order is the barrier between server and clients.
+- name: Multi-host WebSocket scale sweep
+  hosts: all
+  become: true
+  gather_facts: true
+  vars:
+    n: 1000000
+    steps: "0.01 0.1 0.5 1"
+    step_ns: >-
+      {%- set out = [] -%}
+      {%- for f in steps.split() -%}
+      {%- set _ = out.append(((f | float) * (n | int)) | int) -%}
+      {%- endfor -%}
+      {{ out | unique | sort | list }}
+  pre_tasks:
+    - name: Check inputs
+      ansible.builtin.assert:
+        that:
+          - groups['server'] | length == 1
+          - groups['clients'] | length >= 1
+          - (step_ns | first) >= (groups['clients'] | length)
+          - (pushes | int) >= 1
+        fail_msg: "N is too small for this many clients, or the inventory is missing hosts (run `make up`)."
+      run_once: true
+
+    - name: Timestamp for this sweep
+      ansible.builtin.set_fact:
+        run_ts: "{{ lookup('pipe', 'date -u +%Y%m%dT%H%M%SZ') }}"
+      run_once: true
+
+    - name: Read build provenance from the server
+      ansible.builtin.slurp:
+        src: "{{ state_dir }}/provenance.json"
+      delegate_to: "{{ groups['server'][0] }}"
+      run_once: true
+      register: bench_prov_raw
+
+    - name: Remember provenance
+      ansible.builtin.set_fact:
+        bench_prov: "{{ bench_prov_raw.content | b64decode | from_json }}"
+  tasks:
+    - name: Run each step of the sweep
+      ansible.builtin.include_tasks: step.yml
+      loop: "{{ step_ns }}"
+      loop_control:
+        loop_var: step_n
+        label: "N={{ step_n }}"

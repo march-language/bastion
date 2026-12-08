@@ -1,0 +1,16 @@
+---
+- name: Install the load generator
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../load.py"
+    dest: "{{ bench_dir }}/load.py"
+    owner: "{{ bench_user }}"
+    group: "{{ bench_user }}"
+    mode: "0644"
+
+- name: Install the control-file wait helper
+  ansible.builtin.copy:
+    src: ctl_wait.sh
+    dest: "{{ bench_dir }}/ctl_wait.sh"
+    owner: "{{ bench_user }}"
+    group: "{{ bench_user }}"
+    mode: "0755"

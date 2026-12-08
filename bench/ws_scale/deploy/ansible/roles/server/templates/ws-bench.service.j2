@@ -1,0 +1,24 @@
+# Managed by Ansible (bench/ws_scale/deploy)
+[Unit]
+Description=Bastion WebSocket scale bench server (island_bench)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={{ bench_user }}
+Group={{ bench_user }}
+WorkingDirectory={{ bench_dir }}
+Environment=MARCH_HTTP_EVLOOP=1
+Environment=PORTS={{ bench_ports_csv }}
+ExecStart={{ bench_dir }}/island_bench
+LimitNOFILE={{ nofile_limit }}
+LimitNPROC=infinity
+TasksMax=infinity
+Restart=no
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=ws-bench
+
+[Install]
+WantedBy=multi-user.target

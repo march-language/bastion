@@ -8,6 +8,7 @@ and prints ONE JSON object on stdout.
                      [--pushes 3] [--server-pid PID] [--src-ips IP,IP]
                      [--src-base 2000] [--explicit-src|--no-explicit-src]
                      [--conc 256] [--platform NAME]
+                     [--index-offset OFF --control-dir DIR]   (multi-host, see below)
 
   --procs P        run P client processes, each owning a contiguous slice of
                    the N connections (use ~1 per core on a client box). The
@@ -25,6 +26,26 @@ and prints ONE JSON object on stdout.
   --server-pid     local server pid: enables RSS sampling (macOS: ps rss peak;
                    Linux: VmHWM from /proc/<pid>/status). Omit for remote
                    servers (rss fields are then null).
+
+Multi-host mode (used by bench/ws_scale/deploy; the harness coordinates several
+client boxes through files in --control-dir instead of one parent process):
+  --index-offset OFF  this box owns global connection indexes [OFF, OFF+n):
+                      island ids and the round-robin port choice use the
+                      global index, so shards of one run do not collide.
+  --control-dir DIR   connect, then wait for external triggers. Files written
+                      into DIR (atomically):
+                        connected.json   once all sockets are opened/failed
+                        ready.K          after go.K appears: every live socket
+                                         is armed to receive push K
+                        done.K.json      {t_done, dropped, alive} after push K
+                                         has reached every live socket
+                                         (t_done = wall-clock epoch seconds)
+                        result.json      final JSON (also printed on stdout)
+                        fail.json        on any error (result.json has `error`)
+                      The coordinator creates go.1 .. go.PUSHES (in order),
+                      waits for ready.K on every box, fires the broadcast
+                      itself, then waits for done.K.json. No /push or /subs
+                      request is made and no RSS is sampled by the client.
 
 Timing fields:
   server_fanout_ms  time spent inside the server's push call (integer ms from
@@ -192,7 +213,7 @@ async def worker_async(a, idx, lo, hi, pipe):
     span = slice_span(a)
     base = a.src_base + idx * span
     srcs = SrcPorts(bind_ips_for(a) or ["-"], base, base + span - 1)
-    conns = [Conn(i, a.ports[i % len(a.ports)]) for i in range(lo, hi)]
+    conns = [Conn(i, a.ports[i % len(a.ports)]) for i in range(lo + a.index_offset, hi + a.index_offset)]
     sem = asyncio.Semaphore(a.conc)
     t0 = time.time()
     res = await asyncio.gather(*(open_conn(c, sem, a, srcs, c.i) for c in conns), return_exceptions=True)
@@ -305,6 +326,10 @@ def parse():
     g.add_argument("--explicit-src", dest="explicit_src", action="store_true", default=None)
     g.add_argument("--no-explicit-src", dest="explicit_src", action="store_false")
     ap.add_argument("--platform", default=None)
+    ap.add_argument("--index-offset", dest="index_offset", type=int, default=0,
+                    help="global index of this box's first connection (multi-host runs)")
+    ap.add_argument("--control-dir", dest="control_dir", default=None,
+                    help="multi-host mode: coordinate with an external driver through files here")
     a = ap.parse_args()
     a.ports = [int(p) for p in a.ports.split(",") if p]
     a.src_ips = [x for x in a.src_ips.split(",") if x] if a.src_ips else None
@@ -337,6 +362,75 @@ def recv_from(pp, proc, timeout, expect):
             raise RunError(f"timed out after {timeout:.0f}s waiting for worker ({expect})")
 
 
+def spawn_workers(a, N, per, out):
+    ctx = mp.get_context("spawn")
+    pipes, procs = [], []
+    out["_procs"] = procs
+    for i in range(a.procs):
+        lo = i * per
+        hi = N if i == a.procs - 1 else lo + per
+        parent, child = ctx.Pipe()
+        p = ctx.Process(target=worker_main, args=(a, i, lo, hi, child), daemon=True)
+        p.start()
+        pipes.append(parent)
+        procs.append(p)
+    return pipes, procs
+
+
+def write_ctl(a, name, obj=None):
+    """Atomically create control file `name` (JSON body if obj is given)."""
+    path = os.path.join(a.control_dir, name)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(json.dumps(obj) if obj is not None else "")
+    os.replace(tmp, path)
+
+
+def wait_ctl(a, name):
+    path = os.path.join(a.control_dir, name)
+    deadline = time.time() + a.msg_timeout
+    while not os.path.exists(path):
+        if time.time() > deadline:
+            raise RunError(f"timed out after {a.msg_timeout:.0f}s waiting for control file {name}")
+        time.sleep(0.2)
+
+
+def run_controlled(a, out, pipes, procs):
+    """Multi-host mode: connect, then follow go.K / ready.K / done.K.json."""
+    os.makedirs(a.control_dir, exist_ok=True)
+    msgs = [recv_from(pp, p, a.msg_timeout, "connected") for pp, p in zip(pipes, procs)]
+    ok = sum(m[1] for m in msgs)
+    out["connected"] = ok
+    out["connect_failures"] = sum(m[2] for m in msgs)
+    out["open_s"] = round(max(m[3] for m in msgs), 2)
+    first_err = next((m[4] for m in msgs if m[4]), None)
+    if first_err:
+        out["first_error"] = first_err
+    write_ctl(a, "connected.json", {"connected": ok, "connect_failures": out["connect_failures"],
+                                    "open_s": out["open_s"], "first_error": first_err})
+    alive, details = ok, []
+    for k in range(1, a.pushes + 1):
+        wait_ctl(a, f"go.{k}")
+        for pp in pipes:
+            pp.send(("push", k))
+        for pp, p in zip(pipes, procs):
+            recv_from(pp, p, a.msg_timeout, "ready")
+        write_ctl(a, f"ready.{k}")
+        dones = [recv_from(pp, p, a.msg_timeout, "done") for pp, p in zip(pipes, procs)]
+        alive = sum(d[3] for d in dones)
+        d = {"t_done": max(x[1] for x in dones), "dropped": sum(x[2] for x in dones), "alive": alive}
+        details.append(d)
+        write_ctl(a, f"done.{k}.json", d)
+    for pp in pipes:
+        try:
+            pp.send(("quit",))
+        except Exception:
+            pass
+    out["receive_failures"] = ok - alive
+    out["alive_at_end"] = alive
+    out["push_detail"] = details
+
+
 def run(a, out):
     N = a.n
     if a.procs < 1 or not a.ports:
@@ -356,17 +450,9 @@ def run(a, out):
         sampler = RssSampler(a.server_pid)
         out["_sampler"] = sampler
         sampler.start()
-    ctx = mp.get_context("spawn")
-    pipes, procs = [], []
-    out["_procs"] = procs
-    for i in range(a.procs):
-        lo = i * per
-        hi = N if i == a.procs - 1 else lo + per
-        parent, child = ctx.Pipe()
-        p = ctx.Process(target=worker_main, args=(a, i, lo, hi, child), daemon=True)
-        p.start()
-        pipes.append(parent)
-        procs.append(p)
+    pipes, procs = spawn_workers(a, N, per, out)
+    if a.control_dir:
+        return run_controlled(a, out, pipes, procs)
 
     msgs = [recv_from(pp, p, a.msg_timeout, "connected") for pp, p in zip(pipes, procs)]
     ok = sum(m[1] for m in msgs)
@@ -451,6 +537,14 @@ def main():
             if p.is_alive():
                 p.terminate()
     print(json.dumps(out))
+    if a.control_dir:
+        try:
+            os.makedirs(a.control_dir, exist_ok=True)
+            if rc:
+                write_ctl(a, "fail.json", {"error": out.get("error")})
+            write_ctl(a, "result.json", out)
+        except OSError:
+            pass
     sys.exit(rc)
 
 

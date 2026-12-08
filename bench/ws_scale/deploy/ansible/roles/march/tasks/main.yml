@@ -1,0 +1,105 @@
+---
+- name: Install the C toolchain and libraries March needs (mirrors March CI on ubuntu-24.04)
+  ansible.builtin.apt:
+    name:
+      - build-essential
+      - clang
+      - llvm-dev
+      - libbrotli-dev
+      - libzstd-dev
+      - libgmp-dev
+      - libffi-dev
+      - libssl-dev
+      - zlib1g-dev
+      - libev-dev
+      - pkg-config
+      - m4
+      - unzip
+      - bubblewrap
+      - opam
+    update_cache: true
+    cache_valid_time: 3600
+    lock_timeout: 600
+
+- name: Check libblake3 (not packaged for Ubuntu 24.04)
+  ansible.builtin.stat:
+    path: /usr/local/lib/libblake3.so
+  register: march_blake3
+
+- name: Build and install libblake3
+  when: not march_blake3.stat.exists
+  block:
+    - name: Fetch BLAKE3 sources
+      ansible.builtin.git:
+        repo: https://github.com/BLAKE3-team/BLAKE3.git
+        dest: /usr/local/src/BLAKE3
+        version: "{{ blake3_ref }}"
+        depth: 1
+
+    - name: Compile libblake3.so (same file list as March's build.yml)
+      ansible.builtin.shell: |
+        set -e
+        gcc -O2 -shared -fPIC -o libblake3.so \
+          blake3.c blake3_dispatch.c blake3_portable.c \
+          blake3_sse2_x86-64_unix.S blake3_sse41_x86-64_unix.S \
+          blake3_avx2_x86-64_unix.S blake3_avx512_x86-64_unix.S
+        install -m 0755 libblake3.so /usr/local/lib/libblake3.so
+        install -m 0644 blake3.h /usr/local/include/blake3.h
+        ldconfig
+      args:
+        chdir: /usr/local/src/BLAKE3/c
+        executable: /bin/bash
+      changed_when: true
+
+- name: Check that the requested March ref exists upstream (clear error before a long build)  # noqa command-instead-of-module
+  ansible.builtin.command: >-
+    git ls-remote --exit-code {{ march_repo }}
+    refs/heads/{{ march_ref }} refs/tags/{{ march_ref }}
+  register: march_lsremote
+  changed_when: false
+  failed_when: march_lsremote.rc != 0
+  when: march_ref is not match('^[0-9a-f]{7,40}$')
+
+- name: Check out March at the requested ref
+  ansible.builtin.git:
+    repo: "{{ march_repo }}"
+    dest: "{{ bench_home }}/march-src"
+    version: "{{ march_ref }}"
+    force: true
+  become: true
+  become_user: "{{ bench_user }}"
+  environment:
+    HOME: "{{ bench_home }}"
+  register: march_checkout
+
+- name: Record the exact March commit
+  ansible.builtin.set_fact:
+    march_sha: "{{ march_checkout.after }}"
+    march_install_name: "bench-{{ march_checkout.after[:12] }}"
+
+- name: Install the build script
+  ansible.builtin.copy:
+    src: build_march.sh
+    dest: "{{ bench_dir }}/build_march.sh"
+    owner: "{{ bench_user }}"
+    group: "{{ bench_user }}"
+    mode: "0755"
+
+- name: Build March + forge (opam switch, dune; 30-60 minutes the first time)
+  ansible.builtin.command:
+    argv:
+      - "{{ bench_dir }}/build_march.sh"
+      - "{{ bench_home }}/march-src"
+      - "{{ march_install_name }}"
+      - "{{ march_sha }}|ocaml-{{ ocaml_version }}|dune-{{ dune_version }}|menhir-{{ menhir_version }}|jsoo-{{ jsoo_version }}"
+  become: true
+  become_user: "{{ bench_user }}"
+  environment:
+    HOME: "{{ bench_home }}"
+    OCAML_VERSION: "{{ ocaml_version }}"
+    DUNE_VERSION: "{{ dune_version }}"
+    MENHIR_VERSION: "{{ menhir_version }}"
+    JSOO_VERSION: "{{ jsoo_version }}"
+  async: 14400
+  poll: 30
+  changed_when: true

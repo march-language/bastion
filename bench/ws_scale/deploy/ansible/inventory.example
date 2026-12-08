@@ -1,0 +1,17 @@
+# Shape of the inventory Terraform writes to inventory.ini (documentation and
+# syntax-check only; contains no real addresses).
+[server]
+bench-server ansible_host=192.0.2.10 private_ip=10.110.0.2
+
+[clients]
+ws-scale-client-1 ansible_host=192.0.2.11 private_ip=10.110.0.3
+ws-scale-client-2 ansible_host=192.0.2.12 private_ip=10.110.0.4
+
+[all:vars]
+ansible_user=root
+tf_march_ref=perf/ws-green-threads
+tf_bench_port_first=9000
+tf_bench_port_count=16
+tf_server_size=m-4vcpu-32gb
+tf_client_size=c-8
+tf_region=nyc3

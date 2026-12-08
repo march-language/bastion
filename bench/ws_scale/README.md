@@ -79,8 +79,14 @@ Timing keys are medians over the pushes.
   connection. Runs at 20k-100k need a runtime change that has not landed yet.
 - `--procs P` gives each process a contiguous slice of N; the parent
   synchronises pushes so `all_received_ms` spans all slices. Use about one per
-  client core. Several client *machines* are not coordinated (planned for the
-  deploy kit).
+  client core. Several client *machines* are coordinated by the deploy kit
+  (`--index-offset`, `--control-dir`, `push.py`): see `deploy/`.
+
+## Reproduce the 1M run on DigitalOcean
+
+`deploy/` has Terraform (server + client droplets, VPC, firewall) and Ansible
+(kernel tuning, March toolchain build, deploy, multi-client sweep) behind a
+Makefile: `make all N=1000000 PUSHES=10`. See `deploy/README.md`.
 
 ## Linux 1M-connection procedure
 

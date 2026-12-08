@@ -1,0 +1,44 @@
+---
+# One broadcast (included from step.yml with k = 1..pushes).
+- name: Clients arm the push
+  ansible.builtin.file:
+    path: "{{ ctl_dir }}/go.{{ k }}"
+    state: touch
+    owner: "{{ bench_user }}"
+    group: "{{ bench_user }}"
+    mode: "0644"
+    modification_time: preserve
+    access_time: preserve
+  when: inventory_hostname in groups['clients']
+
+- name: Wait until every client is ready for the push
+  ansible.builtin.command: "{{ bench_dir }}/ctl_wait.sh {{ ctl_dir }} ready.{{ k }} 600"
+  changed_when: false
+  when: inventory_hostname in groups['clients']
+
+- name: Broadcast from the server host
+  ansible.builtin.command: "python3 -I {{ bench_dir }}/push.py --port {{ bench_port_first }} --seq {{ k }}"
+  register: push_raw
+  changed_when: true
+  when: inventory_hostname == srv
+
+- name: Record the broadcast
+  ansible.builtin.set_fact:
+    push_list: "{{ push_list + [push_raw.stdout | from_json] }}"
+  when: inventory_hostname == srv
+
+- name: Wait until every client has seen the push
+  ansible.builtin.command: "{{ bench_dir }}/ctl_wait.sh {{ ctl_dir }} done.{{ k }}.json {{ (push_timeout_s | int) + 120 }}"
+  changed_when: false
+  when: inventory_hostname in groups['clients']
+
+- name: Read the clients receipt times
+  ansible.builtin.slurp:
+    src: "{{ ctl_dir }}/done.{{ k }}.json"
+  register: done_raw
+  when: inventory_hostname in groups['clients']
+
+- name: Record receipt times
+  ansible.builtin.set_fact:
+    done_list: "{{ done_list + [done_raw.content | b64decode | from_json] }}"
+  when: inventory_hostname in groups['clients']
