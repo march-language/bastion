@@ -50,9 +50,27 @@ mod Bastion.WsLimit do
 
   let table_name = "bastion:ws_limit"
 
-  doc "The default connection ceiling for one WebSocket endpoint."
-  fn default_max() : {Int | _ > 0} do
+  let default_key = "_default_max"
+
+  doc "The ceiling used when nothing sets one: 10_000."
+  fn builtin_default_max() : {Int | _ > 0} do
     10000
+  end
+
+  doc """
+  The process-wide default ceiling for one WebSocket endpoint: the value last
+  recorded by `set_default_max` (`BastionServer` records `Opts.max_ws_connections`
+  at startup), or 10_000 when none was recorded. Endpoints without an explicit
+  limit read it when their plug is built.
+  """
+  fn default_max() : {Int | _ > 0} do
+    let n = Vault.get_or(table(), default_key, 0)
+    if n > 0 do n else builtin_default_max() end
+  end
+
+  doc "Record the process-wide default ceiling (n > 0). Explicit per-endpoint limits still win."
+  fn set_default_max(n : {Int | _ > 0}) : Unit do
+    Vault.set(table(), default_key, n)
   end
 
   pfn table() : Vault(Int) do
@@ -88,6 +106,16 @@ mod Bastion.WsLimit do
     else
       ()
     end
+  end
+
+  doc """
+  Run `body` (a socket loop) to its end, then release the slot `name` that
+  the caller took with `acquire`. Every socket loop returns only when its
+  connection is over, so this is the single place a slot is given back.
+  """
+  fn hold(name : String, body : () -> Unit needs c) : Unit needs c do
+    body()
+    release(name)
   end
 
   doc "How many slots the counter `name` currently holds."

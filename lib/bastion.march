@@ -30,9 +30,11 @@ mod Bastion do
   --   max_connections — maximum number of concurrent connections
   --   idle_timeout    — seconds before an idle connection is closed
   --   max_ws_connections — open upgraded WebSockets allowed per endpoint
-  --                     (default 10_000). Upgraded sockets are not counted in
-  --                     max_connections; apply this with
-  --                     `IslandSocket.with_max_connections`.
+  --                     (default 10_000). BastionServer records it at startup
+  --                     as the process-wide default (`WsLimit.default_max`),
+  --                     used by every island/channel socket without an
+  --                     explicit `IslandSocket.with_max_connections`. Upgraded
+  --                     sockets are not counted in max_connections.
   type Opts = Opts(Int, Int, Int, Int)
 
   doc "Returns a default Opts with the given port, 1000 max connections, 60s idle timeout, and 10000 max WebSocket connections."

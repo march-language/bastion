@@ -84,25 +84,25 @@ mod IslandSocket do
   --                     always allowed.  A WebSocket handshake with no Origin
   --                     header, or one whose Origin is not on the list and
   --                     does not match the Host, is rejected with 403.
-  --   max_connections — how many sockets this endpoint holds open at once
-  --                     (default 10_000). An upgrade over the limit is
-  --                     answered with 503 and `Retry-After: 1`. Counted apart
-  --                     from `HttpServer.max_connections`; see `WsLimit`.
+  --   max_connections — how many sockets this endpoint holds open at once.
+  --                     0 means "unset": the process-wide `WsLimit.default_max()`
+  --                     applies (10_000, or `Opts.max_ws_connections` once
+  --                     BastionServer has started). `with_max_connections`
+  --                     sets an explicit limit, which always wins. An upgrade
+  --                     over the limit is answered with 503 and
+  --                     `Retry-After: 1`. Counted apart from
+  --                     `HttpServer.max_connections`; see `WsLimit`.
   type SocketConfig = SocketConfig(String, List(String), Int)
 
-  doc "Default for `SocketConfig`'s max_connections."
-  fn default_max_connections() : {Int | _ > 0} do
-    WsLimit.default_max()
-  end
 
   doc "Create a default config listening on /_bastion/ws with same-origin only."
   fn default_config() : SocketConfig do
-    SocketConfig("/_bastion/ws", Nil, default_max_connections())
+    SocketConfig("/_bastion/ws", Nil, 0)
   end
 
   doc "Create a config with a custom WebSocket path (same-origin only)."
   fn make_config(path : String) : SocketConfig do
-    SocketConfig(path, Nil, default_max_connections())
+    SocketConfig(path, Nil, 0)
   end
 
   doc """
@@ -113,7 +113,7 @@ mod IslandSocket do
     IslandSocket.make_config_with_origins("/_bastion/ws", ["https://admin.example.com"])
   """
   fn make_config_with_origins(path : String, origins : List(String)) : SocketConfig do
-    SocketConfig(path, origins, default_max_connections())
+    SocketConfig(path, origins, 0)
   end
 
   doc "Return the path from a config."
@@ -137,10 +137,10 @@ mod IslandSocket do
     end
   end
 
-  doc "Return the open-socket limit from a config."
+  doc "Return the effective open-socket limit: the explicit one, else the process-wide default."
   fn config_max_connections(cfg : SocketConfig) : {Int | _ > 0} do
     match cfg do
-    SocketConfig(_, _, n) -> if n > 0 do n else default_max_connections() end
+    SocketConfig(_, _, n) -> if n > 0 do n else WsLimit.default_max() end
     end
   end
 
@@ -486,13 +486,12 @@ mod IslandSocket do
 
   -- ── WebSocket loop ──────────────────────────────────────────────────────
 
-  -- Run one connection to its end, then give its slot back. ws_loop returns
+  -- Run one connection to its end, then give its slot back (WsLimit.hold). ws_loop returns
   -- only after a Close frame, which the runtime also synthesises ("going
   -- away") when the peer resets or vanishes. A panic in the loop skips the
   -- release (no HttpServer.try_call yet): see WsLimit.
   pfn run_socket(ws_sock : WsSocket, registry : Registry, conn_id : String, limit_name : String) : Unit do
-    ws_loop(ws_sock, empty_state(), registry, conn_id)
-    WsLimit.release(limit_name)
+    WsLimit.hold(limit_name, fn -> ws_loop(ws_sock, empty_state(), registry, conn_id))
   end
 
   pfn ws_loop(ws_sock : WsSocket, store : IslandState, registry : Registry, conn_id : String) : Unit do

@@ -141,8 +141,7 @@ mod Bastion.ChannelServer do
   -- release (no HttpServer.try_call yet): see WsLimit.
   pfn run_socket(ws_sock, routes : ChannelRoutes(Channel.ChannelConn), limit_name : String) do
     let conn_id = Bastion.Crypto.generate_token(16)
-    channel_loop(ws_sock, [], routes, conn_id)
-    WsLimit.release(limit_name)
+    WsLimit.hold(limit_name, fn -> channel_loop(ws_sock, [], routes, conn_id))
   end
 
   -- ── WebSocket loop ────────────────────────────────────────────────────────

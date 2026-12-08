@@ -17,8 +17,8 @@ alias Bastion.WsLimit as WsLimit
 import Bastion.Test.Conn
 import IslandSocket
 
-pfn upgrade_req() do
-  build_conn("GET", "/_bastion/ws")
+pfn upgrade_req(path) do
+  build_conn("GET", path)
   |> put_req_header("host", "example.test")
   |> put_req_header("origin", "http://example.test")
   |> put_req_header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
@@ -74,15 +74,63 @@ describe "WsLimit IslandSocket connection limit" do
   end
 
   test "a third upgrade over a limit of 2 gets 503 with Retry-After" do
-    let cfg = IslandSocket.with_max_connections(IslandSocket.default_config(), 2)
+    let path = "/t_503"
+    let cfg = IslandSocket.with_max_connections(IslandSocket.make_config(path), 2)
     let plug = IslandSocket.plug(cfg, IslandSocket.new_registry())
-    let c1 = plug(upgrade_req())
-    let c2 = plug(upgrade_req())
-    let c3 = plug(upgrade_req())
+    let c1 = plug(upgrade_req(path))
+    let c2 = plug(upgrade_req(path))
+    let c3 = plug(upgrade_req(path))
     assert (resp_status(c1) == 101)
     assert (resp_status(c2) == 101)
     assert (resp_status(c3) == 503)
     assert (get_resp_header(c3, "retry-after") == Some("1"))
+    WsLimit.release("island:" ++ path)
+    WsLimit.release("island:" ++ path)
+  end
+
+  test "a socket whose loop ends gives its slot back" do
+    let path = "/t_release"
+    let name = "island:" ++ path
+    let cfg = IslandSocket.with_max_connections(IslandSocket.make_config(path), 1)
+    let plug = IslandSocket.plug(cfg, IslandSocket.new_registry())
+    assert (resp_status(plug(upgrade_req(path))) == 101)
+    assert (resp_status(plug(upgrade_req(path))) == 503)
+    assert (WsLimit.current(name) == 1)
+    -- The socket loop's body returns when the connection ends (a Close frame,
+    -- or the runtime's synthesised "going away" on a reset); hold then releases.
+    WsLimit.hold(name, fn -> ())
+    assert (WsLimit.current(name) == 0)
+    assert (resp_status(plug(upgrade_req(path))) == 101)
+    WsLimit.release(name)
+  end
+
+  test "a request without Sec-WebSocket-Key takes no slot" do
+    let path = "/t_nokey"
+    let cfg = IslandSocket.with_max_connections(IslandSocket.make_config(path), 1)
+    let plug = IslandSocket.plug(cfg, IslandSocket.new_registry())
+    let c = plug(build_conn("GET", path)
+                 |> put_req_header("host", "example.test")
+                 |> put_req_header("origin", "http://example.test"))
+    assert (resp_status(c) == 400)
+    assert (WsLimit.current("island:" ++ path) == 0)
+  end
+
+  test "set_default_max changes default_max and what a default config enforces" do
+    assert (WsLimit.default_max() == 10000)
+    WsLimit.set_default_max(1)
+    assert (WsLimit.default_max() == 1)
+    let path = "/t_default"
+    let cfg = IslandSocket.make_config(path)
+    assert (IslandSocket.config_max_connections(cfg) == 1)
+    let plug = IslandSocket.plug(cfg, IslandSocket.new_registry())
+    assert (resp_status(plug(upgrade_req(path))) == 101)
+    assert (resp_status(plug(upgrade_req(path))) == 503)
+    -- an explicit limit still wins over the recorded default
+    let wide = IslandSocket.with_max_connections(cfg, 5)
+    assert (IslandSocket.config_max_connections(wide) == 5)
+    WsLimit.release("island:" ++ path)
+    WsLimit.set_default_max(10000)
+    assert (WsLimit.default_max() == 10000)
   end
 end
 
