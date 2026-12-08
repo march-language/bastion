@@ -1639,6 +1639,51 @@ end
 -- The production path is exercised by integration tests that drive a real
 -- HTTP server.
 
+-- Static.serve over a real directory.  The test run is not MARCH_ENV=prod, so
+-- these exercise the per-request lookup; the prod file index is covered by
+-- the same request_rel_path / in_prefix helpers.
+pfn static_fixture() : String do
+  let root = "/tmp/bastion_static_test"
+  let _ = Dir.mkdir_p(root ++ "/css")
+  let _ = File.write(root ++ "/hello.txt", "hi")
+  let _ = File.write(root ++ "/css/app.css", "body{}")
+  root
+end
+
+describe "Static.serve" do
+  test "serves a file under the root" do
+    let plug = Static.serve(static_fixture())
+    let out  = plug(make_get("/hello.txt"))
+    assert (HttpServer.halted(out))
+    assert (HttpServer.resp_body(out) == "hi")
+  end
+  test "serves a nested file" do
+    let plug = Static.serve(static_fixture())
+    assert (HttpServer.resp_body(plug(make_get("/css/app.css"))) == "body{}")
+  end
+  test "passes a missing file through" do
+    let plug = Static.serve(static_fixture())
+    assert (not (HttpServer.halted(plug(make_get("/plaintext")))))
+  end
+  test "passes a directory through" do
+    let plug = Static.serve(static_fixture())
+    assert (not (HttpServer.halted(plug(make_get("/css")))))
+  end
+  test "passes the root itself through" do
+    let plug = Static.serve(static_fixture())
+    assert (not (HttpServer.halted(plug(make_get("/")))))
+  end
+  test "serves a file below the prefix" do
+    let plug = Static.serve_with_prefix(static_fixture(), "/static")
+    assert (HttpServer.resp_body(plug(make_get("/static/hello.txt"))) == "hi")
+  end
+  test "passes paths outside the prefix through" do
+    let plug = Static.serve_with_prefix(static_fixture(), "/static")
+    assert (not (HttpServer.halted(plug(make_get("/hello.txt")))))
+    assert (not (HttpServer.halted(plug(make_get("/statichello.txt")))))
+  end
+end
+
 describe "ErrorView.render HTML escaping" do
   test "escapes angle brackets in the message" do
     let html = ErrorView.render(404, "<script>alert(1)</script>")
