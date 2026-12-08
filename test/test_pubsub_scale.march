@@ -1,0 +1,180 @@
+-- test/test_pubsub_scale.march — Bastion.PubSub at scale: exactly-once
+-- delivery across the parallel fan-out, broadcast_from exclusion, concurrent
+-- subscribe/unsubscribe on one topic, a slow subscriber, and topic isolation.
+
+mod TestPubSubScale do
+
+needs IO.Mut
+needs IO.Spawn
+needs IO.Clock
+
+alias Bastion.PubSub as PubSub
+
+pfn cells(name) : Vault(Int) do
+  Authority.must(Vault.open(name))
+end
+
+pfn cell(c, i) : Int do
+  Vault.get_or(c, int_to_string(i), 0)
+end
+
+-- subscribe n subscribers to `topic`, subscriber i counting into cell i
+pfn subscribe_counting(topic, c, n) do
+  List.each(List.range(0, n), fn i ->
+    PubSub.subscribe(topic, "conn:s" ++ int_to_string(i) ++ ":" ++ topic, fn (_ev, _p) ->
+      let _ = Vault.incr(c, int_to_string(i), 1)
+      ()))
+end
+
+pfn topic_present(topic) : Bool do
+  let t : Vault(Bastion.TopicSubs.Subs(String -> String -> ())) = Authority.must(Vault.open("_bastion_pubsub_topics"))
+  match Vault.get(t, topic) do
+  Some(_) -> true
+  None -> false
+  end
+end
+
+-- slots [0, group) are the first delivery worker's range: the 512-slot chunks
+-- of PubSubModel.ranges, merged so there are at most sys_cpu_count() workers.
+pfn first_group_end(n) : Int do
+  let k = (n + 511) / 512
+  let cpu = sys_cpu_count()
+  let w = if cpu < k do (if cpu < 1 do 1 else cpu end) else k end
+  let per = k / w + (if k % w > 0 do 1 else 0 end)
+  per * 512
+end
+
+describe "PubSubScale" do
+  test "every subscriber gets exactly one delivery (parallel path)" do
+    let c = cells("_t_pss_once")
+    subscribe_counting("pss:once", c, 2000)
+    assert (PubSub.subscriber_count("pss:once") == 2000)
+    PubSub.broadcast("pss:once", "e", "{}")
+    let bad = List.filter(List.range(0, 2000), fn i -> cell(c, i) != 1)
+    assert (bad == [])
+  end
+
+  test "broadcast_from skips only the excluded subscriber" do
+    let c = cells("_t_pss_from")
+    subscribe_counting("pss:from", c, 2000)
+    PubSub.broadcast_from("conn:s7:pss:from", "pss:from", "e", "{}")
+    assert (cell(c, 7) == 0)
+    let bad = List.filter(List.range(0, 2000), fn i -> i != 7 && cell(c, i) != 1)
+    assert (bad == [])
+  end
+
+  test "concurrent subscribe and unsubscribe lose nothing and leave no topic" do
+    let topic = "pss:conc"
+    let f = fn (_ev, _p) -> ()
+    let sid = fn (t, j) -> "conn:t" ++ int_to_string(t) ++ "x" ++ int_to_string(j) ++ ":" ++ topic
+    let subs = List.map(List.range(0, 8), fn t ->
+      Authority.must(Task.async(fn () ->
+        List.each(List.range(0, 500), fn j -> PubSub.subscribe(topic, sid(t, j), f)))))
+    let _ = Task.await_many(subs)
+    assert (PubSub.subscriber_count(topic) == 4000)
+    assert (topic_present(topic))
+    let unsubs = List.map(List.range(0, 8), fn t ->
+      Authority.must(Task.async(fn () ->
+        List.each(List.range(0, 500), fn j -> PubSub.unsubscribe(topic, sid(t, j))))))
+    let _ = Task.await_many(unsubs)
+    assert (PubSub.subscriber_count(topic) == 0)
+    assert (!PubSub.has_subscribers(topic))
+    assert (!topic_present(topic))
+  end
+
+  test "a slow subscriber does not delay subscribers in other worker ranges" do
+    let topic = "pss:slow"
+    let ts = cells("_t_pss_slow")
+    -- subscriber 0 sleeps 200 ms; every subscriber records when it ran
+    PubSub.subscribe(topic, "conn:slow:" ++ topic, fn (_ev, _p) ->
+      let _ = sleep_ms(200)
+      Vault.set(ts, "0", Authority.must(System.now_ms())))
+    List.each(List.range(1, 2000), fn i ->
+      PubSub.subscribe(topic, "conn:f" ++ int_to_string(i) ++ ":" ++ topic, fn (_ev, _p) ->
+        Vault.set(ts, int_to_string(i), Authority.must(System.now_ms()))))
+    PubSub.broadcast(topic, "e", "{}")
+    let slow_at = cell(ts, 0)
+    let g = first_group_end(2000)
+    assert (g < 2000)
+    assert (slow_at > 0)
+    -- Every subscriber outside the slow one's worker range ran before it
+    -- finished. Inside its own range [0, g) delivery is sequential, so the
+    -- subscribers after it in that range do wait for it; that is not a
+    -- guarantee PubSub makes and is not asserted.
+    let late = List.filter(List.range(g, 2000), fn i -> cell(ts, i) == 0 || cell(ts, i) >= slow_at)
+    assert (late == [])
+  end
+
+  test "broadcasting to one topic does not invoke another topic's subscribers" do
+    let c = cells("_t_pss_iso")
+    List.each(List.range(0, 1000), fn i ->
+      PubSub.subscribe("pss:isoA", "conn:a" ++ int_to_string(i) ++ ":pss:isoA", fn (_ev, _p) ->
+        let _ = Vault.incr(c, "A", 1)
+        ()))
+    PubSub.subscribe("pss:isoB", "conn:b:pss:isoB", fn (_ev, _p) ->
+      let _ = Vault.incr(c, "B", 1)
+      ())
+    PubSub.broadcast("pss:isoB", "e", "{}")
+    assert (Vault.get_or(c, "A", 0) == 0)
+    assert (Vault.get_or(c, "B", 0) == 1)
+  end
+
+  test "handles subscribe and unsubscribe" do
+    let c = cells("_t_pss_handle")
+    let h1 = PubSub.subscribe_handle("pss:h", fn (_ev, _p) ->
+      let _ = Vault.incr(c, "1", 1)
+      ())
+    let h2 = PubSub.subscribe_handle("pss:h", fn (_ev, _p) ->
+      let _ = Vault.incr(c, "2", 1)
+      ())
+    assert (PubSub.subscriber_count("pss:h") == 2)
+    PubSub.broadcast("pss:h", "e", "{}")
+    PubSub.unsubscribe_handle(h1)
+    PubSub.unsubscribe_handle(h1)
+    PubSub.broadcast("pss:h", "e", "{}")
+    assert (Vault.get_or(c, "1", 0) == 1)
+    assert (Vault.get_or(c, "2", 0) == 2)
+    PubSub.broadcast_from_handle(h2, "e", "{}")
+    assert (Vault.get_or(c, "2", 0) == 2)
+    PubSub.unsubscribe_handle(h2)
+    assert (!topic_present("pss:h"))
+  end
+
+  test "worker_ranges cover the slots once, in order, with at most cpu ranges" do
+    List.each([0, 1, 511, 512, 513, 2000, 100000], fn n ->
+      let rs = PubSub.worker_ranges(n)
+      let next = List.fold_left(rs, 0, fn (at, r) ->
+        let (lo, hi) = r
+        if lo == at && hi > lo do hi else -1 end)
+      assert (next == n)
+      assert (List.length(rs) <= sys_cpu_count() || n == 0)
+      assert (List.length(rs) == (if n == 0 do 0 else (if sys_cpu_count() < (n + 511) / 512 do sys_cpu_count() else (n + 511) / 512 end) end)))
+  end
+
+  test "resubscribing a sub_id replaces its send_fn" do
+    let c = cells("_t_pss_replace")
+    PubSub.subscribe("pss:rep", "conn:r:pss:rep", fn (_ev, _p) ->
+      let _ = Vault.incr(c, "old", 1)
+      ())
+    PubSub.subscribe("pss:rep", "conn:r:pss:rep", fn (_ev, _p) ->
+      let _ = Vault.incr(c, "new", 1)
+      ())
+    assert (PubSub.subscriber_count("pss:rep") == 1)
+    PubSub.broadcast("pss:rep", "e", "{}")
+    assert (Vault.get_or(c, "old", 0) == 0)
+    assert (Vault.get_or(c, "new", 0) == 1)
+  end
+
+  test "unsubscribe_all drops a connection's subscriptions on every topic" do
+    let f = fn (_ev, _p) -> ()
+    PubSub.subscribe("pss:ua1", "conn:ua:pss:ua1", f)
+    PubSub.subscribe("pss:ua2", "conn:ua:pss:ua2", f)
+    PubSub.subscribe("pss:ua2", "conn:other:pss:ua2", f)
+    PubSub.unsubscribe_all("ua")
+    assert (PubSub.subscriber_count("pss:ua1") == 0)
+    assert (PubSub.subscriber_count("pss:ua2") == 1)
+    assert (!topic_present("pss:ua1"))
+  end
+end
+
+end

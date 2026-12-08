@@ -1,12 +1,38 @@
--- lib/pubsub.march — In-process publish/subscribe for Bastion.
+-- lib/channels/pubsub.march — In-process publish/subscribe for Bastion.
 --
 -- PubSub provides topic-based broadcast within a single node.  It is the
--- delivery layer for Channel broadcasts and any other real-time fan-out the
--- framework or user code needs.
+-- delivery layer for Channel broadcasts, island server pushes and any other
+-- real-time fan-out the framework or user code needs.
 --
--- Subscriptions are stored in a Vault table keyed by "topic:sub_id".
--- The value is the send_fn callback.  To iterate all subs for a topic,
--- we use Vault.all() and filter by the topic prefix.
+-- ── Storage ───────────────────────────────────────────────────────────────────
+--
+--   _bastion_pubsub_topics  topic → Bastion.TopicSubs.Subs(send_fn), a
+--                           persistent copy-on-write snapshot of the topic's
+--                           subscribers.  A topic with no live subscriber has
+--                           no key.
+--   _bastion_pubsub_locks   topic → 1 while a writer holds that topic.
+--   _bastion_pubsub_ids     "next" → the subscriber id counter (Vault.incr).
+--   _bastion_pubsub_names   "topic:sub_id" → Subscription, the side table
+--                           behind the string sub_id API.
+--
+-- ── Writers ───────────────────────────────────────────────────────────────────
+--
+-- Every change to a topic runs with that topic's writer lock held
+-- (`Vault.put_new` claims it, `task_yield` while another writer has it):
+-- read the snapshot, apply TopicSubs.add / remove / maybe_compact, then
+-- `Vault.set` the new snapshot, or `Vault.drop` it when no live subscriber
+-- is left, and release.  `Vault.update` is not atomic, so it is not used.
+-- The side-table entry for a string sub_id is changed under the same lock.
+--
+-- ── Delivery ──────────────────────────────────────────────────────────────────
+--
+-- A broadcast reads the topic's snapshot once and never takes the lock, so it
+-- never waits for writers and a writer never waits for it.  Up to 512 live
+-- subscribers are delivered on the calling task.  Above that the slots are
+-- cut into 512-slot chunks (PubSubModel.ranges, proved to cover every slot
+-- exactly once, in order), adjacent chunks are merged so there are at most
+-- sys_cpu_count() workers, and each worker delivers its range on its own task.
+-- A slow send_fn delays the rest of its own worker's range, not other ranges.
 --
 -- ── Usage ─────────────────────────────────────────────────────────────────────
 --
@@ -15,6 +41,10 @@
 --   Bastion.PubSub.subscribe(topic, sub_id, fn event -> fn payload_json ->
 --     WebSocket.send_frame(ws, TextFrame(make_frame(topic, event, payload_json)))
 --   )
+--
+--   -- Or hold a handle instead of naming the subscription:
+--   let sub = Bastion.PubSub.subscribe_handle(topic, send_fn)
+--   Bastion.PubSub.unsubscribe_handle(sub)
 --
 --   -- Broadcast from a channel handler:
 --   Bastion.PubSub.broadcast("room:42", "message:new", "{\"body\":\"hello\"}")
@@ -27,15 +57,118 @@ mod Bastion.PubSub do
   -- emitted code must stay within its own `needs`. Declared here so
   -- downstream projects can `forge build` against a current toolchain.
   needs IO.Mut
+  needs IO.Spawn
 
-  -- Vault table: "topic:sub_id" → send_fn (String -> String -> ())
-  let table_name = "_bastion_pubsub"
+  alias Bastion.TopicSubs as TS
+  alias Bastion.PubSubModel as PM
 
-  pfn subs_table() : Vault(String -> String -> ()) do
-    Authority.must(Vault.open(table_name))
+  -- A subscription handle: (topic, subscriber id, slot position, generation).
+  type Subscription = Subscription(String, Int, Int, Int)
+
+  -- Live subscribers at or under which a broadcast stays on the calling task.
+  let parallel_threshold = 512
+
+  pfn topics_table() : Vault(Bastion.TopicSubs.Subs(String -> String -> ())) do
+    Authority.must(Vault.open("_bastion_pubsub_topics"))
+  end
+
+  pfn locks_table() : Vault(Int) do
+    Authority.must(Vault.open("_bastion_pubsub_locks"))
+  end
+
+  pfn ids_table() : Vault(Int) do
+    Authority.must(Vault.open("_bastion_pubsub_ids"))
+  end
+
+  pfn names_table() : Vault(Subscription) do
+    Authority.must(Vault.open("_bastion_pubsub_names"))
+  end
+
+  -- ── Writer discipline ─────────────────────────────────────────────────────
+
+  -- Claim `topic`'s writer lock, yielding while another writer holds it.
+  @[no_warn_recursion]
+  pfn lock(locks : Vault(Int), topic : String) : Unit do
+    if Vault.put_new(locks, topic, 1) do
+      ()
+    else
+      let _ = task_yield()
+      lock(locks, topic)
+    end
+  end
+
+  pfn unlock(locks : Vault(Int), topic : String) : Unit do
+    Vault.drop(locks, topic)
+  end
+
+  -- The topic's snapshot, or an empty one.  Call with the lock held.
+  pfn current(topics : Vault(Bastion.TopicSubs.Subs(String -> String -> ())), topic : String) : Bastion.TopicSubs.Subs(String -> String -> ()) do
+    match Vault.get(topics, topic) do
+    Some(s) -> s
+    None -> TS.empty()
+    end
+  end
+
+  -- Publish a snapshot; a topic with no live subscriber loses its key.
+  -- Call with the lock held.
+  pfn store(topics : Vault(Bastion.TopicSubs.Subs(String -> String -> ())), topic : String, s : Bastion.TopicSubs.Subs(String -> String -> ())) : Unit do
+    if TS.live_count(s) == 0 do
+      Vault.drop(topics, topic)
+    else
+      Vault.set(topics, topic, s)
+    end
+  end
+
+  -- Remove the subscription `sub` from `s` and compact when worthwhile.
+  pfn without(s : Bastion.TopicSubs.Subs(String -> String -> ()), sub : Subscription) : Bastion.TopicSubs.Subs(String -> String -> ()) do
+    match sub do
+    Subscription(_, id, pos, gen) ->
+      let p = if pos < 0 do 0 else pos end
+      TS.maybe_compact(TS.remove(s, id, p, gen))
+    end
+  end
+
+  -- A fresh subscriber id; ids only grow, so TopicSubs.add always appends.
+  pfn next_id() : Int do
+    Vault.incr(ids_table(), "next", 1)
   end
 
   -- ── Subscription management ───────────────────────────────────────────────
+
+  doc """
+  Subscribe to a topic and get a handle for `unsubscribe_handle`.
+
+  send_fn — fn(event)(payload_json) called on each broadcast to this topic
+  """
+  fn subscribe_handle(topic : String, send_fn : String -> String -> () needs c) : Subscription needs c do
+    let topics = topics_table()
+    let locks = locks_table()
+    lock(locks, topic)
+    let id = next_id()
+    let (s, pos) = TS.add(current(topics, topic), id, send_fn)
+    store(topics, topic, s)
+    let sub = Subscription(topic, id, pos, TS.generation(s))
+    unlock(locks, topic)
+    sub
+  end
+
+  doc """
+  Remove the subscription behind a handle.  Unsubscribing a handle twice, or
+  one whose topic is gone, changes nothing.
+  """
+  fn unsubscribe_handle(sub : Subscription) : Unit do
+    match sub do
+    Subscription(topic, _, _, _) ->
+      let topics = topics_table()
+      let locks = locks_table()
+      lock(locks, topic)
+      match Vault.get(topics, topic) do
+      Some(s) -> store(topics, topic, without(s, sub))
+      None -> ()
+      end
+      unlock(locks, topic)
+    end
+  end
 
   doc """
   Subscribe to a topic with a delivery callback.
@@ -45,37 +178,67 @@ mod Bastion.PubSub do
 
   If sub_id is already subscribed, the old send_fn is replaced.
   """
-  fn subscribe(topic : String, sub_id : String, send_fn : String -> String -> () needs c) do
-    let table = subs_table()
-    Vault.set(table, topic ++ ":" ++ sub_id, send_fn)
+  -- The read and write of `names` below both happen under the topic's
+  -- writer lock, and every writer of a "topic:..." key takes that lock.
+  @[no_warn_race]
+  fn subscribe(topic : String, sub_id : String, send_fn : String -> String -> () needs c) : Unit needs c do
+    let topics = topics_table()
+    let names = names_table()
+    let locks = locks_table()
+    let key = topic ++ ":" ++ sub_id
+    lock(locks, topic)
+    let s0 = current(topics, topic)
+    let s1 = match Vault.get(names, key) do
+      Some(old) -> without(s0, old)
+      None -> s0
+    end
+    let id = next_id()
+    let (s2, pos) = TS.add(s1, id, send_fn)
+    store(topics, topic, s2)
+    let sub = Subscription(topic, id, pos, TS.generation(s2))
+    Vault.set(names, key, sub)
+    unlock(locks, topic)
+  end
+
+  -- Drop the side-table entry `key` of `topic` and its subscriber.
+  pfn unsubscribe_key(topic : String, key : String) : Unit do
+    let topics = topics_table()
+    let names = names_table()
+    let locks = locks_table()
+    lock(locks, topic)
+    match Vault.get(names, key) do
+    Some(sub) ->
+      Vault.drop(names, key)
+      match Vault.get(topics, topic) do
+      Some(s) -> store(topics, topic, without(s, sub))
+      None -> ()
+      end
+    None -> ()
+    end
+    unlock(locks, topic)
   end
 
   doc """
   Unsubscribe from a topic.  No-op if sub_id is not registered.
   """
-  fn unsubscribe(topic : String, sub_id : String) do
-    let table = subs_table()
-    Vault.drop(table, topic ++ ":" ++ sub_id)
+  fn unsubscribe(topic : String, sub_id : String) : Unit do
+    unsubscribe_key(topic, topic ++ ":" ++ sub_id)
   end
 
   doc """
   Remove all subscriptions held by a connection across every topic.
   Call this when a WebSocket connection closes to avoid stale send_fns.
+  Removes every string-named subscription whose "topic:sub_id" key contains
+  ":conn:<conn_id>:"; only the sub_id side table is scanned.
   """
-  fn unsubscribe_all(conn_id : String) do
-    let table  = subs_table()
-    let all    = Vault.all(table)
-    let prefix = "conn:" ++ conn_id ++ ":"
-    List.each(all, fn pair ->
-      let (key, _) = pair
-      -- key format is "topic:sub_id" and sub_id starts with "conn:conn_id:"
-      -- We need to check if the sub portion starts with the conn prefix
-      -- sub_id is the part after the first colon sequence
-      -- Simplest: store sub_id with no separator ambiguity
-      -- key = topic ++ ":" ++ sub_id; sub_id contains "conn:" prefix
-      -- We delete if the key contains ":" ++ prefix anywhere
-      if String.contains(key, ":" ++ prefix) do
-        Vault.drop(table, key)
+  fn unsubscribe_all(conn_id : String) : Unit do
+    let marker = ":conn:" ++ conn_id ++ ":"
+    List.each(Vault.all(names_table()), fn pair ->
+      let (key, sub) = pair
+      if String.contains(key, marker) do
+        match sub do
+        Subscription(topic, _, _, _) -> unsubscribe_key(topic, key)
+        end
       else ()
       end
     )
@@ -88,8 +251,8 @@ mod Bastion.PubSub do
 
       Bastion.PubSub.broadcast("room:42", "message:new", "{\"body\":\"hi\"}")
   """
-  fn broadcast(topic : String, event : String, payload_json : String) do
-    deliver(topic, None, event, payload_json)
+  fn broadcast(topic : String, event : String, payload_json : String) : Unit do
+    deliver(topic, -1, event, payload_json)
   end
 
   doc """
@@ -97,49 +260,97 @@ mod Bastion.PubSub do
 
       Bastion.PubSub.broadcast_from(sub_id, "room:42", "typing:start", "{}")
   """
-  fn broadcast_from(exclude_sub_id : String, topic : String, event : String, payload_json : String) do
-    deliver(topic, Some(exclude_sub_id), event, payload_json)
+  fn broadcast_from(exclude_sub_id : String, topic : String, event : String, payload_json : String) : Unit do
+    let exclude = match Vault.get(names_table(), topic ++ ":" ++ exclude_sub_id) do
+      Some(Subscription(_, id, _, _)) -> id
+      None -> -1
+    end
+    deliver(topic, exclude, event, payload_json)
+  end
+
+  doc """
+  Broadcast an event to every subscriber of the handle's topic except the
+  handle's own subscriber.
+  """
+  fn broadcast_from_handle(sub : Subscription, event : String, payload_json : String) : Unit do
+    match sub do
+    Subscription(topic, id, _, _) -> deliver(topic, id, event, payload_json)
+    end
   end
 
   -- ── Internal delivery ─────────────────────────────────────────────────────
 
-  pfn deliver(topic : String, exclude : Option(String), event : String, payload_json : String) do
-    let table  = subs_table()
-    let all    = Vault.all(table)
-    let prefix = topic ++ ":"
-    let plen   = String.byte_size(prefix)
-    List.each(all, fn pair ->
-      let (key, send_fn) = pair
-      let klen = String.byte_size(key)
-      if klen > plen && String.slice_bytes(key, 0, plen) == prefix do
-        let sub_id = String.slice_bytes(key, plen, klen - plen)
-        let skip = match exclude do
-          None    -> false
-          Some(x) -> x == sub_id
-        end
-        if !skip do
-          let _ = send_fn(event, payload_json)
-          ()
-        else ()
-        end
-      else ()
+  -- Call every live send_fn in slots [lo, hi) except subscriber `exclude`.
+  pfn deliver_range(s : Bastion.TopicSubs.Subs(String -> String -> ()), lo : {Int | _ >= 0}, hi : {Int | _ >= lo}, exclude : Int, event : String, payload_json : String) : Unit do
+    TS.fold_range(s, lo, hi, (), fn (acc, id, send_fn) ->
+      if id == exclude do
+        acc
+      else
+        let _ = send_fn(event, payload_json)
+        acc
+      end)
+  end
+
+  -- Merge `rs` into `w` groups of adjacent ranges whose sizes differ by at
+  -- most one range: the first `extra` groups take `per + 1` ranges.
+  @[no_warn_recursion]
+  pfn merge_ranges(rs : List((Int, Int)), per : Int, extra : Int) : List((Int, Int)) do
+    match rs do
+    Nil -> Nil
+    Cons((lo, _), _) ->
+      let take = if extra > 0 do per + 1 else per end
+      let n = if take < 1 do 1 else take end
+      let hi = List.fold_left(List.take(rs, n), lo, fn (_, r) ->
+        let (_, h) = r
+        h)
+      Cons((lo, hi), merge_ranges(List.drop(rs, n), per, extra - 1))
+    end
+  end
+
+  doc """
+  The slot ranges a parallel broadcast over `slots` slots hands to its
+  workers: the 512-slot chunks of `PubSubModel.ranges(0, slots, 512)`, with
+  adjacent chunks merged so there are min(sys_cpu_count(), ceil(slots / 512))
+  ranges.  Together they cover [0, slots) exactly once, in order.
+  """
+  fn worker_ranges(slots : {Int | _ >= 0}) : List((Int, Int)) do
+    -- 512 slots per delivery chunk
+    let chunks = PM.ranges(0, slots, 512)
+    let k = List.length(chunks)
+    let cpu = sys_cpu_count()
+    let w0 = if cpu < k do cpu else k end
+    let w = if w0 < 1 do 1 else w0 end
+    merge_ranges(chunks, k / w, k % w)
+  end
+
+  pfn deliver(topic : String, exclude : Int, event : String, payload_json : String) : Unit do
+    match Vault.get(topics_table(), topic) do
+    None -> ()
+    Some(s) ->
+      let slots = TS.slot_count(s)
+      let n = if slots < 0 do 0 else slots end
+      if TS.live_count(s) <= parallel_threshold do
+        deliver_range(s, 0, n, exclude, event, payload_json)
+      else
+        let tasks = List.map(worker_ranges(n), fn r ->
+          let (lo, hi) = r
+          let lo2 = if lo < 0 do 0 else lo end
+          let hi2 = if hi < lo2 do lo2 else hi end
+          Authority.must(Task.async(fn () -> deliver_range(s, lo2, hi2, exclude, event, payload_json))))
+        let _ = Task.await_many(tasks)
+        ()
       end
-    )
+    end
   end
 
   -- ── Introspection (useful for tests) ─────────────────────────────────────
 
-  doc "Return the number of active subscribers for a topic."
-  fn subscriber_count(topic : String) : Int do
-    let table  = subs_table()
-    let all    = Vault.all(table)
-    let prefix = topic ++ ":"
-    let plen   = String.byte_size(prefix)
-    List.length(List.filter(all, fn pair ->
-      let (key, _) = pair
-      let klen = String.byte_size(key)
-      klen > plen && String.slice_bytes(key, 0, plen) == prefix
-    ))
+  doc "Return the number of active subscribers for a topic, in O(1)."
+  fn subscriber_count(topic : String) : {Int | _ >= 0} do
+    match Vault.get(topics_table(), topic) do
+    Some(s) -> TS.live_count(s)
+    None -> 0
+    end
   end
 
   doc "Return true if any subscriber is registered for a topic."
