@@ -104,4 +104,4 @@ doc     = "Start an interactive console with app context"
 ".march.html" = "bastion lower"
 
 [deps]
-depot = { registry = "forge", version = "0.4.1" }
+depot = { registry = "forge", version = "0.6.0" }
