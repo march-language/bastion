@@ -12,6 +12,16 @@
 --   - Conditional GET (If-None-Match) is honoured; 304 is returned when
 --     the client's ETag matches.
 --
+-- File lookup:
+--   - With MARCH_ENV=prod (or production) the plug lists the files under the
+--     root once, when it is built, and answers every other request without
+--     touching the filesystem.  Restart the server to pick up files added to
+--     the root after it started (a deploy does).
+--   - In any other environment every request that could name a file reads
+--     it from disk, so files added or changed while the server runs are
+--     served straight away.
+--   - With a URL prefix, requests outside the prefix pass through untouched.
+--
 -- Asset manifest:
 --   Forge writes priv/static/manifest.json mapping logical asset names to
 --   their fingerprinted URLs.  Static.path/1, Static.css_tag/1, and
@@ -26,6 +36,9 @@
 
 mod Static do
   needs IO.FileRead
+  -- Reads MARCH_ENV once, when a plug is built, to decide whether to
+  -- snapshot the root's file list.
+  needs IO.Process
 
   needs IO.NetListen
   import HttpServer
@@ -69,59 +82,204 @@ mod Static do
     serve_with_config(StaticConfig(root, prefix))
   end
 
-  doc "Return a plug that serves static files using the given StaticConfig."
+  doc """
+  Return a plug that serves static files using the given StaticConfig.
+
+  With MARCH_ENV=prod the files under the root are listed once, here, and
+  requests for anything else never touch the filesystem.  Otherwise each
+  request is looked up on disk, so new and changed files show up at once.
+  """
   fn serve_with_config(cfg : StaticConfig) : ((Conn needs c) -> (Conn needs c) needs (c, IO.FileRead)) do
-    fn conn -> handle(cfg, conn)
+    match prod_env() do
+    true -> do
+      let index = match cfg do StaticConfig(root, _) -> build_index(root) end
+      fn conn -> handle_indexed(cfg, index, conn)
+    end
+    false ->
+      fn conn -> handle(cfg, conn)
+    end
   end
 
   -- ── Internal request handling ──────────────────────────────────────
 
+  -- True when MARCH_ENV says production.  Anything else, including an
+  -- unreadable MARCH_ENV, keeps the always-correct per-request lookup.
+  pfn prod_env() : Bool do
+    match Process.env("MARCH_ENV") do
+    Ok(Some(e)) -> do
+      let lower = String.to_lowercase(e)
+      lower == "prod" || lower == "production"
+    end
+    _ -> false
+    end
+  end
+
+  -- Uncached: every candidate request reads the file from disk.
   pfn handle(cfg : StaticConfig, conn : Conn) : Conn do
     match cfg do
-    StaticConfig(root, prefix) -> do
-      let req_path  = HttpServer.path(conn)
-      -- Percent-decode BEFORE the traversal check, then never transform the
-      -- path again.  Checking first and decoding later (or serving the raw
-      -- path while some lower layer decodes) lets "%2e%2e" sneak past the
-      -- ".." rejection.  Order: strip prefix → decode → normalise → reject.
-      let rel_path  = strip_and_normalise(Uri.decode(url_path(req_path, prefix)))
-      -- Reject any path containing a ".." segment, backslash, or NUL before
-      -- reading the file.  Without this check an attacker could request
-      -- /static/../../etc/passwd and escape the configured root directory.
-      -- "/" and paths ending in "/" name a directory, not a file. Pass them on:
-      -- reading the root directory can succeed with empty content, which would
-      -- answer the home page with an empty 200.
-      match is_unsafe_path(rel_path) || rel_path == "" || String.ends_with(rel_path, "/") do
-      true  -> conn
-      false ->
-        let file_path = root ++ "/" ++ rel_path
-        match Bastion.Fs.read(file_path) do
-        Ok(contents) -> do
-          let mime = mime_type(file_path)
-          let etag = compute_etag(file_path, contents)
-          let cc   = cache_control_for(file_path)
-          -- Honour conditional GET: return 304 when ETag matches.
-          match HttpServer.get_req_header(conn, "if-none-match") do
-          Some(client_etag) ->
-            match Bastion.Etag.matches(client_etag, etag) do
-            true -> do
-              conn
-              |> HttpServer.put_resp_header("etag", etag)
-              |> HttpServer.put_resp_header("cache-control", cc)
-              |> HttpServer.send_resp(304, "")
-            end
-            false ->
-              send_file(conn, contents, mime, etag, cc)
-            end
-          None ->
-            send_file(conn, contents, mime, etag, cc)
-          end
-        end
-        Err(_) ->
-          conn
+    StaticConfig(root, prefix) ->
+      match request_rel_path(HttpServer.path(conn), prefix) do
+      None -> conn
+      Some(rel_path) ->
+        match is_unsafe_path(rel_path) do
+        true  -> conn
+        false -> serve_file(conn, root ++ "/" ++ rel_path)
         end
       end
     end
+  end
+
+  -- Cached (prod): only paths in the startup listing reach the filesystem.
+  pfn handle_indexed(cfg : StaticConfig, index : Set(String), conn : Conn) : Conn do
+    match cfg do
+    StaticConfig(root, prefix) ->
+      match request_rel_path(HttpServer.path(conn), prefix) do
+      None -> conn
+      Some(rel_path) ->
+        match Set.contains(index, rel_path, Map.str_cmp) do
+        false -> conn
+        true  ->
+          -- The listing never holds a ".." segment, but keep the check so
+          -- the traversal guard does not depend on how the index was built.
+          match is_unsafe_path(rel_path) do
+          true  -> conn
+          false -> serve_file(conn, root ++ "/" ++ rel_path)
+          end
+        end
+      end
+    end
+  end
+
+  -- The request path relative to the root, or None when the request cannot
+  -- name a file under it.
+  --
+  -- Percent-decode BEFORE the traversal check, then never transform the path
+  -- again.  Checking first and decoding later (or serving the raw path while
+  -- some lower layer decodes) lets "%2e%2e" sneak past the ".." rejection.
+  -- Order: strip prefix → decode → normalise → reject.  Callers still run
+  -- is_unsafe_path on the result before reading anything.
+  --
+  -- "/" and paths ending in "/" name a directory, not a file, so they give
+  -- None: reading the root directory can succeed with empty content, which
+  -- would answer the home page with an empty 200.
+  pfn request_rel_path(req_path : String, prefix : String) : Option(String) do
+    match in_prefix(req_path, prefix) do
+    false -> None
+    true  -> do
+      let raw = strip_and_normalise(url_path(req_path, prefix))
+      -- Uri.decode leaves a path without "%" unchanged; skip the scan.
+      let rel_path = if String.contains(raw, "%") do Uri.decode(raw) else raw end
+      match rel_path == "" || String.ends_with(rel_path, "/") do
+      true  -> None
+      false -> Some(rel_path)
+      end
+    end
+    end
+  end
+
+  -- With no prefix every path is a candidate.  With one, only the prefix
+  -- itself and paths below it ("/static" matches "/static/app.css", not
+  -- "/staticky").
+  pfn in_prefix(req_path : String, prefix : String) : Bool do
+    match String.is_empty(prefix) do
+    true  -> true
+    false ->
+      match String.starts_with(req_path, prefix) do
+      false -> false
+      true  -> do
+        let n = String.byte_size(prefix)
+        String.ends_with(prefix, "/")
+          || String.byte_size(req_path) == n
+          || String.slice_bytes(req_path, n, 1) == "/"
+      end
+      end
+    end
+  end
+
+  -- Read file_path and answer with it, or pass the conn on if it cannot be
+  -- read.  Rejecting unsafe paths is the caller's job.
+  pfn serve_file(conn : Conn, file_path : String) : Conn do
+    match Bastion.Fs.read(file_path) do
+    -- A directory reads as empty content.  Only an empty read pays for the
+    -- extra check, so "/css" does not answer with an empty 200.
+    Ok("") when is_dir(file_path) -> conn
+    Ok(contents) -> do
+      let mime = mime_type(file_path)
+      let etag = compute_etag(file_path, contents)
+      let cc   = cache_control_for(file_path)
+      -- Honour conditional GET: return 304 when ETag matches.
+      match HttpServer.get_req_header(conn, "if-none-match") do
+      Some(client_etag) ->
+        match Bastion.Etag.matches(client_etag, etag) do
+        true -> do
+          conn
+          |> HttpServer.put_resp_header("etag", etag)
+          |> HttpServer.put_resp_header("cache-control", cc)
+          |> HttpServer.send_resp(304, "")
+        end
+        false ->
+          send_file(conn, contents, mime, etag, cc)
+        end
+      None ->
+        send_file(conn, contents, mime, etag, cc)
+      end
+    end
+    Err(_) ->
+      conn
+    end
+  end
+
+  pfn is_dir(path : String) : Bool do
+    match Dir.exists(path) do
+    Ok(found) -> found
+    Err(_)    -> false
+    end
+  end
+
+  -- ── File index (prod) ─────────────────────────────────────────────
+
+  -- Every file under root, as a path relative to it ("css/app.css").  A
+  -- missing or unreadable root gives an empty index, so nothing is served:
+  -- the same outcome as the uncached lookup.  Directories nest at most
+  -- max_index_depth deep, which also stops a symlink loop.
+  let max_index_depth = 32
+
+  pfn build_index(root : String) : Set(String) do
+    index_walk(Cons((root, "", 0), Nil), Set.empty())
+  end
+
+  -- Depth-first walk over a stack of (directory, its path relative to the
+  -- root, depth) still to list.  Every call is a tail call.
+  pfn index_walk(stack : List((String, String, Int)), acc : Set(String)) : Set(String) do
+    match stack do
+    Nil -> acc
+    Cons((dir, rel_prefix, depth), rest) ->
+      match depth > max_index_depth do
+      true  -> index_walk(rest, acc)
+      false ->
+        match Dir.list(dir) do
+        Ok(Ok(names)) -> index_names(names, dir, rel_prefix, depth, rest, acc)
+        _             -> index_walk(rest, acc)
+        end
+      end
+    end
+  end
+
+  pfn index_names(names : List(String), dir : String, rel_prefix : String, depth : Int, stack : List((String, String, Int)), acc : Set(String)) : Set(String) do
+    match names do
+    Nil -> index_walk(stack, acc)
+    Cons(name, more) ->
+      match name == "." || name == ".." do
+      true  -> index_names(more, dir, rel_prefix, depth, stack, acc)
+      false -> do
+        let full = dir ++ "/" ++ name
+        let rel  = rel_prefix ++ name
+        match is_dir(full) do
+        true  -> index_names(more, dir, rel_prefix, depth, Cons((full, rel ++ "/", depth + 1), stack), acc)
+        false -> index_names(more, dir, rel_prefix, depth, stack, Set.insert(acc, rel, Map.str_cmp))
+        end
+      end
+      end
     end
   end
 
