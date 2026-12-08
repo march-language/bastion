@@ -394,6 +394,60 @@ fn release_m(s : LimitState) : LimitState            -- count-1, floored at 0
 - [ ] **Step 4: Run 1M on a Linux box** with at least 32 GB RAM and 16 cores, and record RSS, `kb_per_conn` and fan-out time in `specs/performance.md`. If no box is available, record the 100k numbers and the extrapolation, marked as an extrapolation.
 - [ ] **Step 5: Commit.** `git commit -m "bench: WebSocket scale harness and results"`
 
+### Task B9: Reproducible 1M run on DigitalOcean (Terraform + Ansible)
+
+Goal: anyone with a DigitalOcean token can stand up the server and load-generator droplets, deploy the B8 harness, tune the kernel, run a sweep up to 1M, collect results and tear everything down, using a handful of documented commands.
+
+**Files:**
+- Create: `bench/ws_scale/deploy/terraform/{main.tf,variables.tf,outputs.tf,versions.tf,inventory.tftpl}`
+- Create: `bench/ws_scale/deploy/ansible/{site.yml,ansible.cfg,group_vars/all.yml}`, plus roles `tune` (kernel/limits), `march` (toolchain), `server` (build and run the bench app), `loadgen` (client).
+- Create: `bench/ws_scale/deploy/Makefile`, `bench/ws_scale/deploy/README.md`
+- Modify: `bench/ws_scale/README.md` (link to deploy/)
+
+**Interfaces:**
+- Consumes: B8's `island_bench.march`, `load.py`, `run.sh`, and its JSON result keys (`kb_per_conn`, `server_fanout_ms`, `all_received_ms`, `us_per_conn`).
+- Produces (Make targets, run from `bench/ws_scale/deploy/`):
+  - `make up`: `terraform apply`, then write the Ansible inventory.
+  - `make provision`: `ansible-playbook site.yml`.
+  - `make bench N=1000000 PUSHES=10`: run the sweep and leave results on the server.
+  - `make results`: copy the results JSON into `bench/ws_scale/results/<timestamp>/`.
+  - `make down`: `terraform destroy`.
+  - `make all` runs up, provision, bench and results, and prints a reminder that droplets keep billing until `make down`.
+- Produces (Terraform variables, with defaults):
+  - `do_token` (sensitive, from `DIGITALOCEAN_TOKEN`), `ssh_key_fingerprints` (list, required), `region = "nyc3"`;
+  - `server_size = "m-4vcpu-32gb"`, `client_size = "c-8"`, `client_count = 4`, `image = "ubuntu-24-04-x64"`;
+  - `allowed_ssh_cidr` (required; no `0.0.0.0/0` default);
+  - `march_ref` (git ref of the March toolchain to build; default: the release tag that contains A1 and A2, or the `perf/ws-green-threads` branch until it ships).
+- Network: every droplet sits in a new VPC. A firewall allows SSH only from `allowed_ssh_cidr`, and allows the bench ports only from inside the VPC. Load traffic uses private IPs.
+
+**Decisions:**
+- **Getting past the ~64k port limit per destination:** the server listens on `K = 16` ports, one HttpServer per port serving the same app, so one client IP can open about 16 × 60k connections. `island_bench.march` accepts a port list; add that if B8 didn't. `load.py` processes spread across server ports, and each droplet runs `nproc` processes. If running several HttpServers in one process turns out not to be possible, fall back to `client_count = ceil(N / 60_000)` droplets, and record which approach was used.
+- **Tuning** (`tune` role, applied to every host):
+  - sysctls (in `/etc/sysctl.d/90-ws-scale.conf`):
+    - `fs.nr_open = fs.file-max = 2_200_000`;
+    - `net.ipv4.ip_local_port_range = 1024 65535`;
+    - `net.core.somaxconn = 65535`, `net.ipv4.tcp_max_syn_backlog = 65535`;
+    - `net.core.netdev_max_backlog = 65535`;
+    - `net.ipv4.tcp_mem` sized to 50% of RAM;
+    - `net.ipv4.tcp_rmem`/`tcp_wmem = 4096 16384 4194304`.
+  - limits: `nofile 2_100_000` in limits.d, and `LimitNOFILE=2100000` in the server's systemd unit.
+- **March toolchain:** build from source at `march_ref`. Find out whether the march repo has a Linux install path (an install script or release tarball), use it if so, and record the approach in deploy/README.md. Pin every version (OCaml/opam switch, dune, March ref).
+- **Server:** a systemd unit `ws-bench.service` with `MARCH_HTTP_EVLOOP=1`. It runs as a non-root `bench` user and logs to the journal. `run.sh` records peak RSS from `/proc/<pid>/status` (`VmHWM`).
+- **Results JSON:** B8's keys, plus `n`, `droplet sizes`, `march_ref`, `bastion_commit`, `kernel` and `server_rss_peak_kb`.
+- **Secrets:** no token or IP in committed files. `terraform.tfvars` and the state files are git-ignored, and `terraform.tfvars.example` is committed.
+
+- [ ] **Step 1: Write the Terraform** and run `terraform fmt -check && terraform init -backend=false && terraform validate`. Expected: valid. If terraform isn't installed locally, say so in the report and check the HCL with `tflint` or a careful read instead. Never run `apply`: it creates billed resources and needs the user's token.
+- [ ] **Step 2: Write the Ansible roles** and run `ansible-playbook --syntax-check site.yml` and `ansible-lint` (via `uvx` if not installed). Expected: no errors.
+- [ ] **Step 3: Local smoke test of the server and loadgen roles** against a disposable local Ubuntu 24.04 target, if one is available (Docker or a VM): provision, then `make bench N=2000` against it. If no target is available, say so; the user's first real run is then the integration test, and README gets a "first run" checklist.
+- [ ] **Step 4: README.** Cover:
+  - prerequisites (DO account, token, SSH key, terraform ≥ 1.6, ansible-core ≥ 2.16);
+  - estimated hourly cost of the default fleet;
+  - the commands in order;
+  - how to read the results;
+  - tear-down, and a warning about forgotten droplets;
+  - troubleshooting (connection resets at the 64k-port limit, `EMFILE`, conntrack — the firewall role must not enable conntrack on the bench ports, or set `nf_conntrack_max` ≥ 2.2M).
+- [ ] **Step 5: shellcheck** every script, then commit: `git commit -m "bench: Terraform + Ansible to reproduce the 1M WebSocket run on DigitalOcean"`
+
 ---
 
 ## Order and dependencies
@@ -403,3 +457,4 @@ fn release_m(s : LimitState) : LimitState            -- count-1, floored at 0
 - **B2 → B3 → B4 → B5 / B6:** can start now on v0.9.0.
 - **B7:** needs a March release containing A1 and A2.
 - **B8:** after A2 and B5. Step 4 needs a Linux box.
+- **B9:** after B8. Running it needs the user's DigitalOcean token; this plan only writes and validates it.
