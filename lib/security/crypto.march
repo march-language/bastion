@@ -56,13 +56,11 @@ mod Bastion.Crypto do
       Cons(h, t) -> go(t, Cons(h, acc))
       end
     end
-    go(xs, Nil)
+    go(xs, [])
   end
 
   pfn hex_nibble(n) do
-    if n < 10 do int_to_string(n)
-    else char_from_int(87 + n)
-    end
+    if n < 10 do int_to_string(n) else char_from_int(87 + n) end
   end
 
   pfn byte_to_hex(n) do
@@ -79,15 +77,20 @@ mod Bastion.Crypto do
       Cons(n, rest) -> go(rest, Cons(byte_to_hex(n), acc))
       end
     end
-    go(Bytes.to_list(b), Nil)
+    go(Bytes.to_list(b), [])
   end
 
   pfn hex_char_val(c) do
     let code = char_to_int(c)
-    if code >= 48 && code <= 57 do code - 48
-    else if code >= 97 && code <= 102 do code - 87
-    else if code >= 65 && code <= 70 do code - 55
-    else -1 end end end
+    if code >= 48 && code <= 57 do
+      code - 48
+    else
+      if code >= 97 && code <= 102 do
+        code - 87
+      else
+        if code >= 65 && code <= 70 do code - 55 else -1 end
+      end
+    end
   end
 
   pfn hex_str_to_bytes(s) do
@@ -95,15 +98,15 @@ mod Bastion.Crypto do
     fn go(cs, acc) do
       match cs do
       Nil -> Some(rev_list(acc))
-      Cons(hi, Cons(lo, rest)) ->
+      Cons(hi, Cons(lo, rest)) -> do
         let h = hex_char_val(hi)
         let l = hex_char_val(lo)
-        if h < 0 || l < 0 do None
-        else go(rest, Cons(h * 16 + l, acc)) end
+        if h < 0 || l < 0 do None else go(rest, Cons(h * 16 + l, acc)) end
+      end
       _ -> None
       end
     end
-    go(chars, Nil)
+    go(chars, [])
   end
 
   pfn to_url_safe_b64(s) do
@@ -113,7 +116,9 @@ mod Bastion.Crypto do
       let len = string_byte_length(t)
       if len > 0 && string_slice(t, len - 1, 1) == "=" do
         strip_pad(string_slice(t, 0, len - 1))
-      else t end
+      else
+        t
+      end
     end
     strip_pad(s2)
   end
@@ -123,13 +128,15 @@ mod Bastion.Crypto do
     let s2 = String.replace_all(s1, "_", "/")
     let len = string_byte_length(s2)
     let rem = len % 4
-    if rem == 0 do s2
-    else if rem == 2 do s2 ++ "=="
-    else if rem == 3 do s2 ++ "="
-    else s2 end end end
+    if rem == 0 do
+      s2
+    else
+      if rem == 2 do s2 ++ "==" else if rem == 3 do s2 ++ "=" else s2 end end
+    end
   end
 
   let pw_iterations = 600000
+
   let pw_dklen = 32
 
   -- ── Random ────────────────────────────────────────────────────────────────
@@ -140,31 +147,33 @@ mod Bastion.Crypto do
       Bastion.Crypto.random_bytes(16)  -- Bytes with 16 random bytes
   """
   fn random_bytes(n : Int) : Bytes do
-    match hex_str_to_bytes(random_hex_digits(n * 2)) do
-    Some(xs) -> Bytes.from_list(xs)
-    None     -> Bytes.empty()
-    end
+    if n <= 0 do Bytes.empty() else Authority.must(Crypto.random_bytes(n)) end
   end
 
-  -- Random bytes come from UUID.v4, not the stdlib's Crypto.random_bytes:
-  -- this module is itself named Crypto, which hides the stdlib module of the
-  -- same name inside bastion, and the raw stdlib_random_bytes builtin is
-  -- internal to the standard library as of March 0.8.0. A v4 UUID carries 122
-  -- bits from the runtime CSPRNG; dropping the version digit and the digit
-  -- that holds the variant bits leaves 30 uniformly random hex digits.
-  pfn uuid_random_hex() : String do
-    let h = String.replace_all(UUID.to_string(Authority.must(UUID.v4())), "-", "")
-    string_slice(h, 0, 12) ++ string_slice(h, 13, 3) ++ string_slice(h, 17, 15)
-  end
+  -- Random bytes come straight from the stdlib's Crypto.random_bytes (the
+  -- runtime CSPRNG: arc4random_buf on macOS, /dev/urandom elsewhere). This
+  -- module is Bastion.Crypto, so the stdlib Crypto is no longer hidden, and
+  -- the module already `needs IO.Random`, so Authority.must only fails where
+  -- every random draw would. This used to take 122 bits at a time from
+  -- UUID.v4, formatted as text, stripped and parsed back from hex: about 17x
+  -- slower for 16 bytes.
 
-  -- `n` random lowercase hex digits.
-  pfn random_hex_digits(n : Int) : String do
-    fn go(acc) do
-      if string_byte_length(acc) >= n do string_slice(acc, 0, n)
-      else go(acc ++ uuid_random_hex())
+  -- Every byte value's two lowercase hex digits, at offset 2 * byte.
+  let hex_pairs =
+    "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
+
+  -- Lowercase hex of `b`, two digits per byte. Each pair is a 2-byte slice,
+  -- which fits an inline string, so the only allocations are the list cells
+  -- and the joined result (Bytes.to_hex builds each digit as its own string).
+  pfn hex_of_bytes(b : Bytes) : String do
+    fn go(i, acc) do
+      if i < 0 do
+        acc
+      else
+        go(i - 1, Cons(string_slice(hex_pairs, Bytes.get(b, i) * 2, 2), acc))
       end
     end
-    go("")
+    string_join(go(Bytes.length(b) - 1, []), "")
   end
 
   doc """
@@ -173,7 +182,7 @@ mod Bastion.Crypto do
       Bastion.Crypto.random_hex(16)  -- 32-char lowercase hex string
   """
   fn random_hex(n : Int) : String do
-    random_hex_digits(n * 2)
+    hex_of_bytes(random_bytes(n))
   end
 
   doc """
@@ -261,9 +270,15 @@ mod Bastion.Crypto do
     let salt_bytes = random_bytes(16)
     let salt_hex = bytes_to_hex(salt_bytes)
     match pbkdf2_sha256(plain, salt_bytes, pw_iterations, pw_dklen) do
-    Ok(hash_bytes) ->
+    Ok(hash_bytes) -> do
       let hash_hex = bytes_to_hex(hash_bytes)
-      "pbkdf2:sha256:" ++ int_to_string(pw_iterations) ++ ":" ++ salt_hex ++ ":" ++ hash_hex
+      "pbkdf2:sha256:" ++
+      int_to_string(pw_iterations) ++
+      ":" ++
+      salt_hex ++
+      ":" ++
+      hash_hex
+    end
     Err(_) -> ""
     end
   end
@@ -276,22 +291,26 @@ mod Bastion.Crypto do
   fn verify_password(plain : String, stored : String) : Bool do
     let parts = string_split(stored, ":")
     match parts do
-    Cons("pbkdf2", Cons("sha256", Cons(iter_str, Cons(salt_hex, Cons(hash_hex, Nil))))) ->
+    Cons("pbkdf2", Cons("sha256", Cons(iter_str, Cons(salt_hex, Cons(hash_hex, Nil))))) -> do
       match string_to_int(iter_str) do
       None -> false
-      Some(iters) ->
+      Some(iters) -> do
         match hex_str_to_bytes(salt_hex) do
         None -> false
-        Some(byte_list) ->
+        Some(byte_list) -> do
           let salt_bytes = Bytes.from_list(byte_list)
           match pbkdf2_sha256(plain, salt_bytes, iters, pw_dklen) do
-          Ok(new_bytes) ->
+          Ok(new_bytes) -> do
             let new_hex = bytes_to_hex(new_bytes)
             secure_compare(new_hex, hash_hex)
+          end
           Err(_) -> false
           end
         end
+        end
       end
+      end
+    end
     _ -> false
     end
   end
@@ -312,11 +331,12 @@ mod Bastion.Crypto do
     fn go(acs, bcs, diff) do
       match (acs, bcs) do
       (Nil, Nil) -> diff
-      (Cons(x, xr), Cons(y, yr)) ->
+      (Cons(x, xr), Cons(y, yr)) -> do
         let d = if x == y do 0 else 1 end
         go(xr, yr, diff + d)
-      (Cons(_, xr), Nil) -> go(xr, Nil, diff + 1)
-      (Nil, Cons(_, yr)) -> go(Nil, yr, diff + 1)
+      end
+      (Cons(_, xr), Nil) -> go(xr, [], diff + 1)
+      (Nil, Cons(_, yr)) -> go([], yr, diff + 1)
       end
     end
     let total = go(a_chars, b_chars, 0)
@@ -325,22 +345,22 @@ mod Bastion.Crypto do
 
   -- ── Base64 ────────────────────────────────────────────────────────────────
 
-  doc "Base64-encode `data` using the standard alphabet (padded with `=`)."
+  doc """Base64-encode `data` using the standard alphabet (padded with `=`)."""
   fn base64_encode(data : String) : String do
     stdlib_base64_encode(data)
   end
 
-  doc "Decode a standard Base64 string to bytes."
+  doc """Decode a standard Base64 string to bytes."""
   fn base64_decode(s : String) : Result(Bytes, String) do
     stdlib_base64_decode(s)
   end
 
-  doc "Base64-encode `data` using the URL-safe alphabet (no padding, `-`/`_`)."
+  doc """Base64-encode `data` using the URL-safe alphabet (no padding, `-`/`_`)."""
   fn base64_url_encode(data : String) : String do
     to_url_safe_b64(stdlib_base64_encode(data))
   end
 
-  doc "Decode a URL-safe Base64 string to bytes."
+  doc """Decode a URL-safe Base64 string to bytes."""
   fn base64_url_decode(s : String) : Result(Bytes, String) do
     stdlib_base64_decode(from_url_safe_b64(s))
   end
