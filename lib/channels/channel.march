@@ -44,7 +44,8 @@ mod Bastion.Channel do
     assigns : List((String, String)),
     topic   : String,
     conn_id : String,
-    push_fn : String -> String -> ()
+    push_fn : String -> String -> (),
+    sub     : Option(Bastion.PubSub.Subscription)
   }
 
   -- ── Constructor (framework-internal) ─────────────────────────────────────
@@ -54,7 +55,16 @@ mod Bastion.Channel do
   accepted; user code does not normally need to call this directly.
   """
   fn new_conn(topic : String, conn_id : String, push_fn : String -> String -> () needs c) : (ChannelConn needs c) do
-    { assigns: [], topic: topic, conn_id: conn_id, push_fn: push_fn }
+    { assigns: [], topic: topic, conn_id: conn_id, push_fn: push_fn, sub: None }
+  end
+
+  doc """
+  Attach the PubSub subscription handle for this conn's topic.  Called by
+  Bastion.ChannelServer after a join is accepted; lets `broadcast_from`
+  exclude this connection.
+  """
+  fn with_sub(cc : ChannelConn needs c, sub : Bastion.PubSub.Subscription) : (ChannelConn needs c) do
+    { cc with sub: Some(sub) }
   end
 
   -- ── Assigns ───────────────────────────────────────────────────────────────
@@ -117,7 +127,16 @@ mod Bastion.Channel do
       conn |> Channel.broadcast_from("room:42", "typing:start", "{}")
   """
   fn broadcast_from(cc : ChannelConn needs c, topic_ : String, event : String, payload_json : String) do
-    Bastion.PubSub.broadcast_from(sub_id_for(cc, topic_), topic_, event, payload_json)
+    match cc.sub do
+    Some(h) ->
+      if topic_ == cc.topic do
+        Bastion.PubSub.broadcast_from_handle(h, event, payload_json)
+      else
+        Bastion.PubSub.broadcast_from(sub_id_for(cc, topic_), topic_, event, payload_json)
+      end
+    None ->
+      Bastion.PubSub.broadcast_from(sub_id_for(cc, topic_), topic_, event, payload_json)
+    end
     cc
   end
 
