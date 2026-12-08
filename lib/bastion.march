@@ -35,17 +35,21 @@ mod Bastion do
   --                     used by every island/channel socket without an
   --                     explicit `IslandSocket.with_max_connections`. Upgraded
   --                     sockets are not counted in max_connections.
-  type Opts = Opts(Int, Int, Int, Int)
+  --   max_broadcast_workers — cap on the parallel workers one PubSub broadcast
+  --                     uses (default `PubSub.builtin_default_max_workers()`).
+  --                     BastionServer records it at startup with
+  --                     `PubSub.set_max_workers`.
+  type Opts = Opts(Int, Int, Int, Int, Int)
 
-  doc "Returns a default Opts with the given port, 1000 max connections, 60s idle timeout, and 10000 max WebSocket connections."
+  doc "Returns a default Opts with the given port, 1000 max connections, 60s idle timeout, 10000 max WebSocket connections, and the default broadcast worker cap."
   fn default_opts(port : Int) : Opts do
-    Opts(port, 1000, 60, 10000)
+    Opts(port, 1000, 60, 10000, Bastion.PubSub.builtin_default_max_workers())
   end
 
   doc "Returns the port from an Opts value."
   fn opts_port(opts : Opts) : Int do
     match opts do
-    Opts(port, _, _, _) -> port
+    Opts(port, _, _, _, _) -> port
     end
   end
 
@@ -57,35 +61,49 @@ mod Bastion do
   doc "Returns a new Opts with the port replaced."
   fn with_port(opts : Opts, port : Int) : Opts do
     match opts do
-    Opts(_, mc, it, mw) -> Opts(port, mc, it, mw)
+    Opts(_, mc, it, mw, bw) -> Opts(port, mc, it, mw, bw)
     end
   end
 
   doc "Returns a new Opts with max_connections replaced."
   fn with_max_connections(opts : Opts, n : Int) : Opts do
     match opts do
-    Opts(port, _, it, mw) -> Opts(port, n, it, mw)
+    Opts(port, _, it, mw, bw) -> Opts(port, n, it, mw, bw)
     end
   end
 
   doc "Returns a new Opts with idle_timeout (in seconds) replaced."
   fn with_idle_timeout(opts : Opts, secs : Int) : Opts do
     match opts do
-    Opts(port, mc, _, mw) -> Opts(port, mc, secs, mw)
+    Opts(port, mc, _, mw, bw) -> Opts(port, mc, secs, mw, bw)
     end
   end
 
   doc "Returns the max_ws_connections limit from an Opts value."
   fn opts_max_ws_connections(opts : Opts) : {Int | _ > 0} do
     match opts do
-    Opts(_, _, _, n) -> if n > 0 do n else 10000 end
+    Opts(_, _, _, n, _) -> if n > 0 do n else 10000 end
     end
   end
 
   doc "Returns a new Opts with max_ws_connections replaced."
   fn with_max_ws_connections(opts : Opts, n : {Int | _ > 0}) : Opts do
     match opts do
-    Opts(port, mc, it, _) -> Opts(port, mc, it, n)
+    Opts(port, mc, it, _, bw) -> Opts(port, mc, it, n, bw)
+    end
+  end
+
+  doc "Returns the cap on parallel PubSub broadcast workers from an Opts value."
+  fn opts_max_broadcast_workers(opts : Opts) : {Int | _ > 0} do
+    match opts do
+    Opts(_, _, _, _, n) -> if n > 0 do n else Bastion.PubSub.builtin_default_max_workers() end
+    end
+  end
+
+  doc "Returns a new Opts with the cap on parallel PubSub broadcast workers replaced."
+  fn with_max_broadcast_workers(opts : Opts, n : {Int | _ > 0}) : Opts do
+    match opts do
+    Opts(port, mc, it, mw, _) -> Opts(port, mc, it, mw, n)
     end
   end
 

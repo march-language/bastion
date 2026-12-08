@@ -62,6 +62,37 @@ Timing keys are medians over the pushes.
   250 ms `ps -o rss` samples. RSS fields are `null` for a remote server (no
   `--server-pid`).
 
+### Broadcast worker cap
+
+`PubSub` can deliver one broadcast on several workers
+(`PubSub.set_max_workers(n)`, `Bastion.with_max_broadcast_workers(opts, n)`).
+`island_bench` reads `PUBSUB_MAX_WORKERS=<n>` at startup so a sweep needs no
+rebuild:
+
+```bash
+PUBSUB_MAX_WORKERS=2 PUSHES=5 ./run.sh ./island_bench 8000
+```
+
+The default cap is **1** (serial delivery). Median `server_fanout_ms`,
+2026-12-08, macOS arm64 14 cores, PROCS=1, PUSHES=5, five interleaved rounds
+on a heavily loaded machine (load average 80-680, so compare within a round):
+
+| N | workers | round 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|---|
+| 1000 | 1 | 50 | 98 | 67 | 62 | 52 |
+| 1000 | 2 | 35 | 48 | 48 | 47 | 28 |
+| 1000 | 4 | 23 | 45 | 45 | 32 | 34 |
+| 8000 | 1 | 308 | 2251 | 852 | 1168 | 483 |
+| 8000 | 2 | 324 | 3237 | 2085 | 1923 | 846 |
+| 8000 | 4 | 530 | 2499 | 4477 | 3023 | 2798 |
+
+Each send is a blocking `WebSocket.send_frame` on its socket's OS thread, and
+concurrent loopback writes serialize in the kernel, so extra workers only add
+contention at large N (see `.superpowers/sdd/2026-12-08-websocket-scale/perf-regression-report.md`).
+Once broadcasts use non-blocking queued sends (`WebSocket.send_queued`, a
+later runtime release), a worker only appends to a queue: raise the default
+and re-run this sweep.
+
 ### Source ports
 
 - Single client IP on loopback (the default): `load.py` binds explicit source

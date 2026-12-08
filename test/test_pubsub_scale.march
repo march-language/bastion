@@ -49,6 +49,14 @@ pfn broadcast_outcome(topic) : Result(Bool, String) do
     true, ())
 end
 
+-- expected number of worker ranges for n slots: min(max_workers, cpu, ceil(n/512))
+pfn expected_workers(n) : Int do
+  let k = (n + 511) / 512
+  let cap = PubSub.max_workers()
+  let cpu = if cap < sys_cpu_count() do cap else sys_cpu_count() end
+  if n == 0 do 0 else (if cpu < k do cpu else k end) end
+end
+
 pfn subscribe_panicking(topic, n) do
   PubSub.subscribe(topic, "conn:boom:" ++ topic, fn (_ev, _p) -> panic("send_fn boom"))
   List.each(List.range(1, n), fn i ->
@@ -60,7 +68,11 @@ describe "PubSubScale" do
     let c = cells("_t_pss_once")
     subscribe_counting("pss:once", c, 2000)
     assert (PubSub.subscriber_count("pss:once") == 2000)
+    -- 4 workers so the parallel path runs whatever the default cap is
+    let saved = PubSub.max_workers()
+    PubSub.set_max_workers(4)
     PubSub.broadcast("pss:once", "e", "{}")
+    PubSub.set_max_workers(saved)
     let bad = List.filter(List.range(0, 2000), fn i -> cell(c, i) != 1)
     assert (bad == [])
   end
@@ -68,7 +80,10 @@ describe "PubSubScale" do
   test "broadcast_from skips only the excluded subscriber" do
     let c = cells("_t_pss_from")
     subscribe_counting("pss:from", c, 2000)
+    let saved = PubSub.max_workers()
+    PubSub.set_max_workers(4)
     PubSub.broadcast_from("conn:s7:pss:from", "pss:from", "e", "{}")
+    PubSub.set_max_workers(saved)
     assert (cell(c, 7) == 0)
     let bad = List.filter(List.range(0, 2000), fn i -> i != 7 && cell(c, i) != 1)
     assert (bad == [])
@@ -103,9 +118,14 @@ describe "PubSubScale" do
     List.each(List.range(1, 2000), fn i ->
       PubSub.subscribe(topic, "conn:f" ++ int_to_string(i) ++ ":" ++ topic, fn (_ev, _p) ->
         Vault.set(ts, int_to_string(i), Authority.must(System.now_ms()))))
-    PubSub.broadcast(topic, "e", "{}")
-    let slow_at = cell(ts, 0)
+    -- run with 4 workers (when the machine has the CPUs) so there are other
+    -- ranges to check; restore the cap before asserting
+    let saved = PubSub.max_workers()
+    PubSub.set_max_workers(4)
     let g = first_group_end(2000)
+    PubSub.broadcast(topic, "e", "{}")
+    PubSub.set_max_workers(saved)
+    let slow_at = cell(ts, 0)
     assert (slow_at > 0)
     -- With one worker (a single-CPU runner) every slot shares the slow
     -- subscriber's range, so there is no other range to check.
@@ -152,7 +172,7 @@ describe "PubSubScale" do
     assert (!topic_present("pss:h"))
   end
 
-  test "worker_ranges cover the slots once, in order, with at most cpu ranges" do
+  test "worker_ranges cover the slots once, in order, with at most min(max_workers, cpu) ranges" do
     List.each([0, 1, 511, 512, 513, 2000, 100000], fn n ->
       let rs = PubSub.worker_ranges(n)
       let next = List.fold_left(rs, 0, fn (at, r) ->
@@ -160,7 +180,34 @@ describe "PubSubScale" do
         if lo == at && hi > lo do hi else -1 end)
       assert (next == n)
       assert (List.length(rs) <= sys_cpu_count() || n == 0)
-      assert (List.length(rs) == (if n == 0 do 0 else (if sys_cpu_count() < (n + 511) / 512 do sys_cpu_count() else (n + 511) / 512 end) end)))
+      assert (List.length(rs) <= PubSub.max_workers() || n == 0)
+      assert (List.length(rs) == expected_workers(n)))
+  end
+
+  test "set_max_workers changes the number of worker ranges" do
+    let saved = PubSub.max_workers()
+    PubSub.set_max_workers(1)
+    let one = List.length(PubSub.worker_ranges(100000))
+    let one_cap = PubSub.max_workers()
+    PubSub.set_max_workers(3)
+    let three = List.length(PubSub.worker_ranges(100000))
+    let three_small = List.length(PubSub.worker_ranges(600))
+    PubSub.set_max_workers(1000)
+    let many = List.length(PubSub.worker_ranges(100000))
+    PubSub.set_max_workers(saved)
+    assert (one == 1)
+    assert (one_cap == 1)
+    assert (three == (if sys_cpu_count() < 3 do sys_cpu_count() else 3 end))
+    assert (three_small == (if sys_cpu_count() < 2 do 1 else 2 end))
+    -- 100000 slots are 196 chunks, so a cap of 1000 leaves the CPU count
+    assert (many == (if sys_cpu_count() < 196 do sys_cpu_count() else 196 end))
+    assert (PubSub.max_workers() == saved)
+  end
+
+  test "default broadcast worker cap" do
+    assert (PubSub.builtin_default_max_workers() == 1)
+    assert (Bastion.opts_max_broadcast_workers(Bastion.default_opts(4000)) == 1)
+    assert (Bastion.opts_max_broadcast_workers(Bastion.with_max_broadcast_workers(Bastion.default_opts(4000), 3)) == 3)
   end
 
   -- The panicking subscriber is in slot 0, which the parallel path delivers
@@ -170,8 +217,11 @@ describe "PubSubScale" do
   test "a panicking send_fn surfaces the same way on small and parallel topics" do
     subscribe_panicking("pss:boom_small", 10)
     subscribe_panicking("pss:boom_big", 2000)
+    let saved = PubSub.max_workers()
+    PubSub.set_max_workers(4)
     let small = broadcast_outcome("pss:boom_small")
     let big = broadcast_outcome("pss:boom_big")
+    PubSub.set_max_workers(saved)
     assert (Result.is_err(small))
     assert (Result.is_err(big))
     match (small, big) do

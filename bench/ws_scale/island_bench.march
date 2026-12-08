@@ -66,11 +66,24 @@ mod IslandBench do
       |> HttpServer.listen())
   end
 
+  -- PUBSUB_MAX_WORKERS=<n>: override the broadcast worker cap without a
+  -- rebuild (used to choose PubSub's default; see README).
+  pfn apply_workers_env() : Unit do
+    match Process.env("PUBSUB_MAX_WORKERS") do
+    Ok(Some(s)) -> match string_to_int(String.trim(s)) do
+      Some(n) -> if n > 0 do Bastion.PubSub.set_max_workers(n) else () end
+      None -> ()
+      end
+    _ -> ()
+    end
+  end
+
   fn main() do
+    apply_workers_env()
     let ports = ports_from_env()
     let reg = IslandSocket.new_registry()
               |> IslandSocket.register_with_dataflow("Board", upd, rnd, "server")
-    let _ = println("listening " ++ String.join(List.map(ports, int_to_string), ","))
+    let _ = println("listening " ++ String.join(List.map(ports, int_to_string), ",") ++ " max_workers=" ++ int_to_string(Bastion.PubSub.max_workers()))
     match ports do
     Cons(p, Nil) -> serve(p, reg)
     _ -> do

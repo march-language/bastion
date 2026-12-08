@@ -31,7 +31,21 @@
 -- subscribers are delivered on the calling task.  Above that the slots are
 -- cut into 512-slot chunks (PubSubModel.ranges, proved to cover every slot
 -- exactly once, in order), adjacent chunks are merged so there are at most
--- sys_cpu_count() workers, and each worker delivers its range on its own task.
+-- min(max_workers(), sys_cpu_count()) workers, and each worker delivers its
+-- range on its own task.
+--
+-- The worker cap defaults to 1, so by default every broadcast is delivered
+-- serially on the calling task.  Today a send_fn is a blocking
+-- WebSocket.send_frame on a thread-per-socket backend, and on macOS loopback
+-- concurrent writers serialize in the kernel: bench/ws_scale at 8000 island
+-- sockets measured median fan-out 308-2251 ms with 1 worker against 324-3237
+-- ms with 2 and 530-4477 ms with 4 (1 worker best in all 5 interleaved
+-- rounds).  At 1000 sockets more workers help (about 50-98 ms with 1, 28-48
+-- with 2, 23-45 with 4), but by tens of milliseconds, against hundreds lost
+-- at 8000.  Raise the cap (`set_max_workers`, or
+-- `Bastion.with_max_broadcast_workers`) once broadcasts use non-blocking
+-- queued sends (`WebSocket.send_queued`, B7), when a worker only appends to a
+-- queue and parallel delivery should pay off; re-measure with bench/ws_scale.
 -- A slow send_fn delays the rest of its own worker's range, not other ranges.
 -- The first range runs on the calling task and the rest on spawned tasks.
 -- A send_fn panic in the first range unwinds the caller, as on the serial
@@ -72,6 +86,33 @@ mod Bastion.PubSub do
 
   -- Live subscribers at or under which a broadcast stays on the calling task.
   let parallel_threshold = 512
+
+  pfn config_table() : Vault(Int) do
+    Authority.must(Vault.open("_bastion_pubsub_config"))
+  end
+
+  doc """
+  The broadcast worker cap used when nothing sets one: 1.  Chosen from
+  bench/ws_scale measurements; see the module header.
+  """
+  fn builtin_default_max_workers() : {Int | _ > 0} do
+    1
+  end
+
+  doc """
+  The process-wide cap on parallel broadcast workers: the value last recorded
+  by `set_max_workers` (`BastionServer` records `Opts.max_broadcast_workers`
+  at startup), or `builtin_default_max_workers()`.
+  """
+  fn max_workers() : {Int | _ > 0} do
+    let n = Vault.get_or(config_table(), "max_workers", 0)
+    if n > 0 do n else builtin_default_max_workers() end
+  end
+
+  doc "Record the process-wide cap on parallel broadcast workers (n > 0; 1 means every broadcast is delivered on the calling task)."
+  fn set_max_workers(n : {Int | _ > 0}) : Unit do
+    Vault.set(config_table(), "max_workers", n)
+  end
 
   pfn topics_table() : Vault(Bastion.TopicSubs.Subs(String -> String -> ())) do
     Authority.must(Vault.open("_bastion_pubsub_topics"))
@@ -379,14 +420,17 @@ mod Bastion.PubSub do
   doc """
   The slot ranges a parallel broadcast over `slots` slots hands to its
   workers: the 512-slot chunks of `PubSubModel.ranges(0, slots, 512)`, with
-  adjacent chunks merged so there are min(sys_cpu_count(), ceil(slots / 512))
-  ranges.  Together they cover [0, slots) exactly once, in order.
+  adjacent chunks merged so there are
+  min(max_workers(), sys_cpu_count(), ceil(slots / 512)) ranges.  Together
+  they cover [0, slots) exactly once, in order.
   """
   fn worker_ranges(slots : {Int | _ >= 0}) : List((Int, Int)) do
     -- 512 slots per delivery chunk
     let chunks = PM.ranges(0, slots, 512)
     let k = List.length(chunks)
-    let cpu = sys_cpu_count()
+    let cpu0 = sys_cpu_count()
+    let cap = max_workers()
+    let cpu = if cap < cpu0 do cap else cpu0 end
     let w0 = if cpu < k do cpu else k end
     let w = if w0 < 1 do 1 else w0 end
     merge_ranges(chunks, k / w, k % w)
