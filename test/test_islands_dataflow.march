@@ -44,14 +44,14 @@ pfn multiline_render(_s : String) : String do
   "<div class=\"a\">\n\t<p>one \\ two</p>\r\n</div>"
 end
 
--- The "payload" string of a server frame, or why the frame is not JSON.
+-- The "html" string of a server update frame, or why the frame is not JSON.
 pfn frame_payload(frame : String) : String do
   match Json.parse(frame) do
   Err(_) -> "not JSON: " ++ frame
   Ok(value) ->
-    match Json.get(value, "payload") do
-    Some(JsonValue.Str(payload)) -> payload
-    _                            -> "no string payload: " ++ frame
+    match Json.get(value, "html") do
+    Some(JsonValue.Str(html)) -> html
+    _                         -> "no string html: " ++ frame
     end
   end
 end
@@ -507,19 +507,19 @@ describe "IslandSocket bidirectional message flow" do
     let init_msg = "{\"island\":\"c-1\",\"type\":\"init\",\"module\":\"Counter\",\"payload\":{\"count\":0}}"
     let (new_store, responses) = IslandSocket.process_msg_for_test(init_msg, store, reg)
     assert (IslandSocket.has_island(new_store, "c-1"))
-    assert_contains(first_resp(responses), "\"type\":\"render\"", "render response type")
+    assert_contains(first_resp(responses), "\"type\":\"update\"", "update response type")
     assert_contains(first_resp(responses), "\"island\":\"c-1\"", "correct island id in render")
     assert_contains(first_resp(responses), ">0</span>", "initial SSR content in render")
   end
 
-  test "init message returns state response alongside render" do
+  test "init message returns state in the same frame as the render" do
     let reg = IslandSocket.new_registry()
               |> IslandSocket.register("Counter", fn p -> counter_update_fn(p), fn s -> counter_render_fn(s))
     let store = IslandSocket.empty_store()
     let init_msg = "{\"island\":\"c-1\",\"type\":\"init\",\"module\":\"Counter\",\"payload\":{\"count\":0}}"
     let (_, responses) = IslandSocket.process_msg_for_test(init_msg, store, reg)
-    assert_contains(second_resp(responses), "\"type\":\"state\"", "state response type")
-    assert_contains(second_resp(responses), "\"island\":\"c-1\"", "correct island id in state")
+    assert_contains(first_resp(responses), "\"state\":{\"count\":0}", "state in the update frame")
+    assert (second_resp(responses) == "")
   end
 
   -- ── Client→Server: msg event updates state ───────────────────────────────
@@ -543,8 +543,7 @@ describe "IslandSocket bidirectional message flow" do
       "{\"island\":\"c-1\",\"type\":\"init\",\"module\":\"Counter\",\"payload\":{\"count\":0}}", store, reg)
     let (_, responses) = IslandSocket.process_msg_for_test(
       "{\"island\":\"c-1\",\"type\":\"msg\",\"payload\":\"Increment\"}", s1, reg)
-    assert_contains(second_resp(responses), "\"type\":\"state\"", "state response type")
-    assert_contains(second_resp(responses), "\"count\":1", "updated count in state JSON")
+    assert_contains(first_resp(responses), "\"state\":{\"count\":1}", "updated count in state JSON")
   end
 
   -- ── State stays in sync after multiple round-trips ────────────────────────
@@ -623,8 +622,80 @@ describe "IslandSocket bidirectional message flow" do
       store, reg)
     let child_event = "{\"island\":\"p-1\",\"type\":\"child_event\",\"event\":\"item_toggled\",\"payload\":\"\\\"item-42\\\"\"}"
     let (_, responses) = IslandSocket.process_msg_for_test(child_event, s1, reg)
-    assert_contains(first_resp(responses), "\"type\":\"render\"", "parent re-rendered after child event")
+    assert_contains(first_resp(responses), "\"type\":\"update\"", "parent re-rendered after child event")
     assert_contains(first_resp(responses), "\"island\":\"p-1\"", "correct parent island in render response")
+  end
+
+  -- ── Fast paths ───────────────────────────────────────────────────────────
+
+  test "local msg (rendered in the browser) gets state only, no html" do
+    let reg = IslandSocket.new_registry()
+              |> IslandSocket.register("Counter", fn p -> counter_update_fn(p), fn s -> counter_render_fn(s))
+    let (s1, _) = IslandSocket.process_msg_for_test(
+      "{\"island\":\"c-1\",\"type\":\"init\",\"module\":\"Counter\",\"payload\":{\"count\":0}}",
+      IslandSocket.empty_store(), reg)
+    let (s2, responses) = IslandSocket.process_msg_for_test(
+      "{\"island\":\"c-1\",\"type\":\"msg\",\"payload\":\"Increment\",\"local\":true}", s1, reg)
+    assert_contains(first_resp(responses), "\"state\":{\"count\":1}", "authoritative state sent")
+    assert (!(String.contains(first_resp(responses), "\"html\"")))
+    -- The server still advanced its state.
+    let (_, r3) = IslandSocket.process_msg_for_test(
+      "{\"island\":\"c-1\",\"type\":\"msg\",\"payload\":\"Increment\"}", s2, reg)
+    assert_contains(first_resp(r3), ">2</span>", "server state advanced on the local msg")
+  end
+
+  test "server-mode island with unchanged state sends nothing" do
+    let reg = IslandSocket.new_registry()
+              |> IslandSocket.register_with_dataflow("Board", noop_update, span_render, "server")
+    let (s1, _) = IslandSocket.process_msg_for_test(
+      "{\"island\":\"b-1\",\"type\":\"init\",\"module\":\"Board\",\"payload\":{}}",
+      IslandSocket.empty_store(), reg)
+    let (_, responses) = IslandSocket.process_msg_for_test(
+      "{\"island\":\"b-1\",\"type\":\"msg\",\"payload\":\"Noop\"}", s1, reg)
+    assert (List.length(responses) == 0)
+  end
+
+  test "client-mode island with unchanged state still gets the authoritative render" do
+    let reg = IslandSocket.new_registry()
+              |> IslandSocket.register("Card", noop_update, span_render)
+    let (s1, _) = IslandSocket.process_msg_for_test(
+      "{\"island\":\"k-1\",\"type\":\"init\",\"module\":\"Card\",\"payload\":{}}",
+      IslandSocket.empty_store(), reg)
+    let (_, responses) = IslandSocket.process_msg_for_test(
+      "{\"island\":\"k-1\",\"type\":\"msg\",\"payload\":\"Noop\"}", s1, reg)
+    assert_contains(first_resp(responses), "<span>{}</span>", "render sent")
+  end
+
+  test "a batched frame dispatches every message in order" do
+    let reg = IslandSocket.new_registry()
+              |> IslandSocket.register("Counter", fn p -> counter_update_fn(p), fn s -> counter_render_fn(s))
+    let frame = "[{\"island\":\"a-1\",\"type\":\"init\",\"module\":\"Counter\",\"payload\":{\"count\":0}},"
+             ++ "{\"island\":\"b-1\",\"type\":\"init\",\"module\":\"Counter\",\"payload\":{\"count\":10}},"
+             ++ "{\"island\":\"a-1\",\"type\":\"msg\",\"payload\":\"Increment\"}]"
+    let (store, responses) = IslandSocket.process_msg_for_test(frame, IslandSocket.empty_store(), reg)
+    assert (IslandSocket.has_island(store, "a-1"))
+    assert (IslandSocket.has_island(store, "b-1"))
+    assert (List.length(responses) == 3)
+    assert_contains(first_resp(responses), "\"island\":\"a-1\"", "first response is a-1's init")
+    assert_contains(second_resp(responses), ">10</span>", "second response is b-1's init")
+    match responses do
+    Cons(_, Cons(_, Cons(third, _))) -> assert_contains(third, ">1</span>", "a-1 incremented after its init")
+    _ -> Bastion.Test.fail("expected three responses")
+    end
+  end
+
+  test "init re-registration replaces the entry in place" do
+    let reg = IslandSocket.new_registry()
+              |> IslandSocket.register("Counter", fn p -> counter_update_fn(p), fn s -> counter_render_fn(s))
+    let (s1, _) = IslandSocket.process_msg_for_test(
+      "{\"island\":\"a-1\",\"type\":\"init\",\"module\":\"Counter\",\"payload\":{\"count\":0}}",
+      IslandSocket.empty_store(), reg)
+    let (s2, _) = IslandSocket.process_msg_for_test(
+      "{\"island\":\"a-1\",\"type\":\"init\",\"module\":\"Counter\",\"payload\":{\"count\":2}}", s1, reg)
+    let (s3, _) = IslandSocket.process_msg_for_test(
+      "{\"island\":\"a-1\",\"type\":\"destroy\"}", s2, reg)
+    -- One entry: destroying it once leaves none behind.
+    assert (!(IslandSocket.has_island(s3, "a-1")))
   end
 
   -- ── Lifecycle: destroy removes island ────────────────────────────────────

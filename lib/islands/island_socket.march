@@ -4,37 +4,51 @@
 -- handle_child_event function. The socket routes messages between the browser
 -- and the registered handlers.
 --
+-- Framing: a frame holds one JSON message or a JSON array of them. The
+-- browser coalesces everything it sends in one tick into a single frame,
+-- and the server answers each frame with a single frame (an object, or an
+-- array when several islands were touched).
+--
 -- Client messages (JSON):
 --
---   {"island":"Counter-1","type":"init","module":"Counter","payload":{...}}
---     Register a new island instance with initial state.
+--   {"island":"Counter-1","type":"init","module":"Counter","payload":{...},"channel":"room:1"}
+--     Register (or re-register) an island instance with initial state.
+--     "channel" is optional: subscribe the instance to that PubSub topic.
 --
---   {"island":"Counter-1","type":"msg","payload":"Increment"}
---     Forward a message to an existing island instance.
+--   {"island":"Counter-1","type":"msg","payload":"Increment"[,"local":true]}
+--     Forward a message to an existing island instance. "local" means the
+--     browser already ran update+render in WASM: the server skips its render
+--     and answers with state only.
 --
---   {"island":"Counter-1","type":"child_event","event":"item_toggled","payload":{...}}
+--   {"island":"Counter-1","type":"child_event","event":"item_toggled","payload":{...}[,"local":true]}
 --     A child island dispatched an event upward. Route to the parent island's
 --     handle_child_event function. The "island" field here is the PARENT's ID.
 --
 --   {"island":"Counter-1","type":"optimistic","payload":{...}}
 --     Client sends locally-computed state for CRDT reconciliation.
 --
+--   {"island":"Counter-1","type":"channel_push","topic":"room:1","payload":{...}}
+--     Last-write-wins sync: broadcast to the topic's other subscribers.
+--
 --   {"island":"Counter-1","type":"destroy"}
 --     Remove an island instance.
 --
 -- Server responses (JSON):
 --
---   {"island":"Counter-1","type":"render","payload":"<html>..."}
---     Server-rendered HTML after a state change.
+--   {"island":"Counter-1","type":"update","html":"<...>","state":{...}[,"handoff":true]}
+--     Rendered HTML and the new state in one frame. "handoff" (on init of a
+--     client-mode island) tells the browser to load the WASM module.
 --
---   {"island":"Counter-1","type":"state","payload":{...}}
---     State update (sent alongside render for client-side state tracking).
+--   {"island":"Counter-1","type":"update","state":{...}}
+--     State only: the answer to a "local" message.
 --
---   {"island":"Counter-1","type":"merge","payload":{...}}
+--   {"island":"Counter-1","type":"merge","html":"<...>","payload":{...}}
 --     Merged state (CRDT reconciliation response).
 --
---   {"island":"child-id","type":"props","payload":{...}}
---     Parent pushes new props to a child island after its own state changed.
+--   {"island":"Counter-1","type":"error","payload":{"code":"..."}}
+--
+-- A server-mode island whose update leaves its state unchanged gets no
+-- response at all (its render is a function of state).
 --
 -- Usage:
 --
@@ -58,15 +72,6 @@ mod IslandSocket do
   import HttpServer
   alias Bastion.PubSub as PubSub
   import Vault
-
-  -- Vault table for island→channel topic mappings (keyed by "conn_id:island_id").
-  -- Used to clean up PubSub subscriptions when an island is destroyed or the
-  -- WebSocket connection closes.
-  let channel_map_table = "_bastion_island_channel_map"
-
-  pfn channel_map() : Vault(String) do
-    Authority.must(Vault.open(channel_map_table))
-  end
 
   -- ── SocketConfiguration ──────────────────────────────────────────────────────
 
@@ -274,11 +279,15 @@ mod IslandSocket do
 
   -- ── Island State Store ─────────────────────────────────────────────────
   --
-  -- Per-connection state: maps island instance IDs to their current state
-  -- (as JSON strings) and module name.
+  -- Per-connection state: maps island instance IDs to their current state.
+  -- Each entry caches its resolved handler, so a msg/child_event/optimistic
+  -- frame never searches the registry, and records the channel topic the
+  -- island subscribed to, so destroy/close unsubscribe exactly that pair
+  -- (no global table scan).
 
-  type IslandEntry = IslandEntry(String, String)
-  -- IslandEntry(module_name, state_json)
+  -- IslandEntry(module_name, handler_opt, state_json, channel_topic)
+  --   channel_topic is "" when the island has no channel.
+  type IslandEntry = IslandEntry(String, Option(IslandHandler), String, String)
 
   type IslandState = IslandState(List((String, IslandEntry)))
   -- List of (instance_id, entry) pairs
@@ -302,23 +311,35 @@ mod IslandSocket do
 
   pfn put_island(store : IslandState, id : String, entry : IslandEntry) : IslandState do
     match store do
-    IslandState(entries) ->
-      IslandState(put_entry(entries, id, entry))
+    IslandState(entries) -> IslandState(put_entry(entries, id, entry))
     end
   end
 
+  -- Replace in place: copies only the cells before the match (no reverse +
+  -- append of the whole list). New ids go on the front.
   pfn put_entry(entries : List((String, IslandEntry)), id : String, entry : IslandEntry) : List((String, IslandEntry)) do
-    put_entry_loop(entries, id, entry, Nil)
+    if has_entry(entries, id) do
+      replace_entry(entries, id, entry)
+    else
+      Cons((id, entry), entries)
+    end
   end
 
-  pfn put_entry_loop(entries : List((String, IslandEntry)), id : String, entry : IslandEntry, acc : List((String, IslandEntry))) : List((String, IslandEntry)) do
+  pfn has_entry(entries : List((String, IslandEntry)), id : String) : Bool do
     match entries do
-    Nil -> List.reverse(Cons((id, entry), acc))
+    Nil -> false
+    Cons((k, _), rest) -> if k == id do true else has_entry(rest, id) end
+    end
+  end
+
+  pfn replace_entry(entries : List((String, IslandEntry)), id : String, entry : IslandEntry) : List((String, IslandEntry)) do
+    match entries do
+    Nil -> Nil
     Cons((k, v), rest) ->
       if k == id do
-        List.append(List.reverse(acc), Cons((id, entry), rest))
+        Cons((id, entry), rest)
       else
-        put_entry_loop(rest, id, entry, Cons((k, v), acc))
+        Cons((k, v), replace_entry(rest, id, entry))
       end
     end
   end
@@ -340,23 +361,28 @@ mod IslandSocket do
   pfn remove_island(store : IslandState, id : String) : IslandState do
     match store do
     IslandState(entries) ->
-      IslandState(remove_entry(entries, id))
+      if has_entry(entries, id) do IslandState(remove_entry(entries, id)) else store end
     end
   end
 
   pfn remove_entry(entries : List((String, IslandEntry)), id : String) : List((String, IslandEntry)) do
-    remove_entry_loop(entries, id, Nil)
+    match entries do
+    Nil -> Nil
+    Cons((k, v), rest) ->
+      if k == id do rest else Cons((k, v), remove_entry(rest, id)) end
+    end
   end
 
-  pfn remove_entry_loop(entries : List((String, IslandEntry)), id : String, acc : List((String, IslandEntry))) : List((String, IslandEntry)) do
-    match entries do
-    Nil -> List.reverse(acc)
-    Cons((k, v), rest) ->
-      if k == id do
-        List.append(List.reverse(acc), rest)
-      else
-        remove_entry_loop(rest, id, Cons((k, v), acc))
-      end
+  pfn entry_channel(entry : IslandEntry) : String do
+    match entry do
+    IslandEntry(_, _, _, topic) -> topic
+    end
+  end
+
+  pfn island_channel(store : IslandState, id : String) : String do
+    match get_island(store, id) do
+    Some(entry) -> entry_channel(entry)
+    None        -> ""
     end
   end
 
@@ -380,8 +406,8 @@ mod IslandSocket do
       if req_path == socket_path do
         match origin_allowed(conn, allowed) do
         true  -> do
-          -- Generate a unique ID for this WebSocket connection so we can clean
-          -- up all PubSub subscriptions when the connection closes.
+          -- A unique ID for this WebSocket connection namespaces its PubSub
+          -- subscription ids ("conn:<conn_id>:<island_id>").
           let conn_id = Bastion.Crypto.generate_token(8)
           WebSocket.upgrade(conn, fn ws_sock -> ws_loop(ws_sock, empty_state(), registry, conn_id))
         end
@@ -427,13 +453,7 @@ mod IslandSocket do
       let new_store = handle_text(ws_sock, text, store, registry, conn_id)
       ws_loop(ws_sock, new_store, registry, conn_id)
     end
-    WsFrame.Close(_, _) -> do
-      -- Remove all PubSub subscriptions created by this connection.
-      -- sub_ids follow the pattern "conn:<conn_id>:<island_id>" which matches
-      -- PubSub.unsubscribe_all's prefix scan.
-      let _ = PubSub.unsubscribe_all(conn_id)
-      cleanup_channel_vault(conn_id)
-    end
+    WsFrame.Close(_, _) -> unsubscribe_store(store, conn_id)
     Ping -> do
       WebSocket.send_frame(ws_sock, Pong)
       ws_loop(ws_sock, store, registry, conn_id)
@@ -442,221 +462,297 @@ mod IslandSocket do
     end
   end
 
+  -- Drop every PubSub subscription this connection's islands hold. The store
+  -- knows each (topic, island) pair, so this is exact: no scan of the global
+  -- subscription table.
+  pfn unsubscribe_store(store : IslandState, conn_id : String) : Unit do
+    match store do
+    IslandState(entries) ->
+      List.each(entries, fn pair ->
+        match pair do
+        (island_id, entry) -> do
+          let topic = entry_channel(entry)
+          if !(String.is_empty(topic)) do
+            let _ = PubSub.unsubscribe(topic, sub_id_for(conn_id, island_id))
+            ()
+          else () end
+        end
+        end
+      )
+    end
+  end
+
+  pfn sub_id_for(conn_id : String, island_id : String) : String do
+    "conn:" ++ conn_id ++ ":" ++ island_id
+  end
+
   -- ── Message dispatch ────────────────────────────────────────────────────
+  --
+  -- A frame holds one message object or a JSON array of them (the client
+  -- coalesces everything it sends in one tick into a single frame). The
+  -- frame is parsed once; every response the messages produce goes back in
+  -- ONE frame (a bare object when there is one, an array otherwise).
 
   pfn handle_text(ws_sock : WsSocket, text : String, store : IslandState, registry : Registry, conn_id : String) : IslandState do
     match Json.parse(text) do
     Err(_) -> store
-    Ok(msg) -> do
-      let msg_type  = json_string_field(msg, "type")
-      let island_id = json_string_field(msg, "island")
-
-      -- ── channel_push: Client→server LWW state sync ─────────────────────
-      -- The client updates its local state and wants other subscribers of the
-      -- same channel topic to receive the new state.  We broadcast via PubSub,
-      -- excluding the sender so they don't receive their own update back.
-      -- This message does not affect server-side island state; skip dispatch.
-      if msg_type == "channel_push" do
-        let topic   = json_string_field(msg, "topic")
-        let payload = extract_payload(msg)
-        if !(String.is_empty(topic)) do
-          let sender_sub = "conn:" ++ conn_id ++ ":" ++ island_id
-          let _ = PubSub.broadcast_from(sender_sub, topic, "island_state", payload)
-          ()
-        else () end
-        store
-      else
-        -- ── Normal dispatch ───────────────────────────────────────────────
-        let (new_store, responses) = dispatch_text(text, store, registry)
-
-        -- ── PubSub side effects ───────────────────────────────────────────
-        -- init with channel: subscribe this island instance to the PubSub topic
-        -- so that server pushes (and LWW updates from other clients) reach it.
-        let _ = if msg_type == "init" do
-          let channel_topic = json_string_field(msg, "channel")
-          let module_name   = json_string_field(msg, "module")
-          if !(String.is_empty(channel_topic)) do
-            match find_handler(registry, module_name) do
-            Some(handler) -> do
-              let render_fn = extract_render_fn(handler)
-              let sub_id    = "conn:" ++ conn_id ++ ":" ++ island_id
-              -- Capture island_id and render_fn in the send_fn closure.
-              -- The _event argument is ignored — any push to the topic is a
-              -- state update regardless of event name.
-              let send_fn   = fn (_event, payload_json) -> do
-                let html = render_fn(payload_json)
-                WebSocket.send_frame(ws_sock, TextFrame(make_render_json(island_id, html)))
-                WebSocket.send_frame(ws_sock, TextFrame(make_state_json(island_id, payload_json)))
-              end
-              let _ = PubSub.subscribe(channel_topic, sub_id, send_fn)
-              store_island_channel(conn_id, island_id, channel_topic)
-            end
-            None -> ()
-            end
-          else () end
-        else if msg_type == "destroy" do
-          -- Unsubscribe this specific island instance from its channel topic.
-          match get_island_channel(conn_id, island_id) do
-          Some(topic) -> do
-            let sub_id = "conn:" ++ conn_id ++ ":" ++ island_id
-            let _ = PubSub.unsubscribe(topic, sub_id)
-            remove_island_channel(conn_id, island_id)
-          end
-          None -> ()
-          end
-        else () end end
-
-        send_all(ws_sock, responses)
-        new_store
-      end
+    Ok(parsed) -> do
+      let (new_store, rev_responses) = match parsed do
+        JsonValue.Array(msgs) -> handle_many(ws_sock, msgs, store, registry, conn_id, Nil)
+        msg -> handle_one(ws_sock, msg, store, registry, conn_id, Nil)
+        end
+      send_batch(ws_sock, List.reverse(rev_responses))
+      new_store
     end
     end
   end
 
-  pfn send_all(ws_sock : WsSocket, msgs : List(String)) : Unit do
+  pfn handle_many(ws_sock : WsSocket, msgs : List(JsonValue), store : IslandState, registry : Registry, conn_id : String, acc : List(String)) : (IslandState, List(String)) do
+    match msgs do
+    Nil -> (store, acc)
+    Cons(msg, rest) -> do
+      let (s2, acc2) = handle_one(ws_sock, msg, store, registry, conn_id, acc)
+      handle_many(ws_sock, rest, s2, registry, conn_id, acc2)
+    end
+    end
+  end
+
+  -- Handle one parsed message: the pure dispatch plus its PubSub effects.
+  -- Responses are pushed onto `acc` (reversed).
+  pfn handle_one(ws_sock : WsSocket, msg : JsonValue, store : IslandState, registry : Registry, conn_id : String, acc : List(String)) : (IslandState, List(String)) do
+    let msg_type  = json_string_field(msg, "type")
+    let island_id = json_string_field(msg, "island")
+    match msg_type do
+    -- ── channel_push: client→server LWW state sync ──────────────────────
+    -- Broadcast to the topic's other subscribers, excluding the sender.
+    -- Does not touch server-side island state.
+    "channel_push" -> do
+      let topic = json_string_field(msg, "topic")
+      if !(String.is_empty(topic)) do
+        let _ = PubSub.broadcast_from(sub_id_for(conn_id, island_id), topic, "island_state", extract_payload(msg))
+        ()
+      else () end
+      (store, acc)
+    end
+    "destroy" -> do
+      let topic = island_channel(store, island_id)
+      if !(String.is_empty(topic)) do
+        let _ = PubSub.unsubscribe(topic, sub_id_for(conn_id, island_id))
+        ()
+      else () end
+      (handle_destroy(island_id, store), acc)
+    end
+    "init" -> do
+      -- A re-init (reconnect, re-hydration) may move the island to another
+      -- topic: drop the old subscription first.
+      let old_topic = island_channel(store, island_id)
+      let (new_store, responses) = dispatch_msg(msg, msg_type, island_id, store, registry)
+      let new_topic = island_channel(new_store, island_id)
+      if !(String.is_empty(old_topic)) && old_topic != new_topic do
+        let _ = PubSub.unsubscribe(old_topic, sub_id_for(conn_id, island_id))
+        ()
+      else () end
+      if !(String.is_empty(new_topic)) do
+        match get_island(new_store, island_id) do
+        Some(IslandEntry(module_name, Some(handler), _, _)) ->
+          subscribe_island(ws_sock, conn_id, island_id, module_name, new_topic, handler)
+        _ -> ()
+        end
+      else () end
+      (new_store, push_all(responses, acc))
+    end
+    _ -> do
+      let (new_store, responses) = dispatch_msg(msg, msg_type, island_id, store, registry)
+      (new_store, push_all(responses, acc))
+    end
+    end
+  end
+
+  pfn push_all(xs : List(String), acc : List(String)) : List(String) do
+    match xs do
+    Nil -> acc
+    Cons(x, rest) -> push_all(rest, Cons(x, acc))
+    end
+  end
+
+  -- Subscribe an island instance to its channel topic. Every push to the
+  -- topic is a state update: re-render and send one update frame.
+  --
+  -- All subscribers of the same module on a topic receive the same payload,
+  -- so the rendered HTML is shared through a short-lived cache keyed by
+  -- module + topic: a broadcast to N connections renders once, not N times.
+  pfn subscribe_island(ws_sock : WsSocket, conn_id : String, island_id : String, module_name : String, topic : String, handler : IslandHandler) : Unit do
+    let render_fn = extract_render_fn(handler)
+    let cache_key = module_name ++ "|" ++ topic
+    let send_fn = fn (_event, payload_json) -> do
+      let html = render_cached(cache_key, render_fn, payload_json)
+      WebSocket.send_frame(ws_sock, TextFrame(make_update_json(island_id, html, payload_json)))
+    end
+    let _ = PubSub.subscribe(topic, sub_id_for(conn_id, island_id), send_fn)
+    ()
+  end
+
+  -- Vault table: "module|topic" (module names cannot contain |) → (payload_json, html) of the last push.
+  let render_cache_table = "_bastion_island_render_cache"
+
+  -- Long enough to cover one fan-out; short so idle topics don't pin HTML.
+  let render_cache_ttl_secs = 2
+
+  pfn render_cache() : Vault((String, String)) do
+    Authority.must(Vault.open(render_cache_table))
+  end
+
+  pfn render_cached(key : String, render_fn : String -> String, payload_json : String) : String do
+    let table = render_cache()
+    match Vault.get(table, key) do
+    Some((cached_payload, cached_html)) ->
+      if cached_payload == payload_json do
+        cached_html
+      else
+        render_and_cache(table, key, render_fn, payload_json)
+      end
+    None -> render_and_cache(table, key, render_fn, payload_json)
+    end
+  end
+
+  pfn render_and_cache(table : Vault((String, String)), key : String, render_fn : String -> String, payload_json : String) : String do
+    let html = render_fn(payload_json)
+    let _ = Vault.set_ttl(table, key, (payload_json, html), render_cache_ttl_secs)
+    html
+  end
+
+  -- Send all responses as ONE frame: a single object as-is, several as a
+  -- JSON array. One frame = one write syscall and one JSON.parse in the
+  -- browser, however many islands a message touched.
+  pfn send_batch(ws_sock : WsSocket, msgs : List(String)) : Unit do
     match msgs do
     Nil -> ()
-    Cons(m, rest) -> do
-      WebSocket.send_frame(ws_sock, TextFrame(m))
-      send_all(ws_sock, rest)
+    Cons(m, Nil) -> WebSocket.send_frame(ws_sock, TextFrame(m))
+    _ -> WebSocket.send_frame(ws_sock, TextFrame("[" ++ String.join(msgs, ",") ++ "]"))
+    end
+  end
+
+  -- Pure dispatch of a whole frame (one message or an array of them).
+  pfn dispatch_text(text : String, store : IslandState, registry : Registry) : (IslandState, List(String)) do
+    match Json.parse(text) do
+    Ok(JsonValue.Array(msgs)) -> do
+      let (s2, rev) = dispatch_many(msgs, store, registry, Nil)
+      (s2, List.reverse(rev))
+    end
+    Ok(msg) -> dispatch_msg(msg, json_string_field(msg, "type"), json_string_field(msg, "island"), store, registry)
+    Err(_) -> (store, [])
+    end
+  end
+
+  pfn dispatch_many(msgs : List(JsonValue), store : IslandState, registry : Registry, acc : List(String)) : (IslandState, List(String)) do
+    match msgs do
+    Nil -> (store, acc)
+    Cons(msg, rest) -> do
+      let (s2, responses) = dispatch_msg(msg, json_string_field(msg, "type"), json_string_field(msg, "island"), store, registry)
+      dispatch_many(rest, s2, registry, push_all(responses, acc))
     end
     end
   end
 
-  pfn dispatch_text(text : String, store : IslandState, registry : Registry) : (IslandState, List(String)) do
-    match Json.parse(text) do
-    Ok(msg) -> do
-      let island_id = json_string_field(msg, "island")
-      let msg_type  = json_string_field(msg, "type")
-      let payload   = extract_payload(msg)
-      match msg_type do
-      "init"        -> handle_init_pure(msg, payload, island_id, store, registry)
-      "msg"         -> handle_msg_pure(payload, island_id, store, registry)
-      "child_event" -> handle_child_event_pure(msg, payload, island_id, store, registry)
-      "optimistic"  -> handle_optimistic_pure(payload, island_id, store, registry)
-      "destroy"     -> (handle_destroy(island_id, store), [])
-      _             -> (store, [])
-      end
-    end
-    Err(_) -> (store, [])
+  pfn dispatch_msg(msg : JsonValue, msg_type : String, island_id : String, store : IslandState, registry : Registry) : (IslandState, List(String)) do
+    match msg_type do
+    "init"        -> handle_init_pure(msg, island_id, store, registry)
+    "msg"         -> handle_msg_pure(msg, island_id, store)
+    "child_event" -> handle_child_event_pure(msg, island_id, store)
+    "optimistic"  -> handle_optimistic_pure(extract_payload(msg), island_id, store)
+    "destroy"     -> (handle_destroy(island_id, store), [])
+    _             -> (store, [])
     end
   end
 
   -- ── Pure message handlers ───────────────────────────────────────────────
   --
   -- These return (new_state, response_messages) without performing I/O.
-  -- Used both by the live WebSocket loop (via dispatch_text) and by
-  -- process_msg_for_test for deterministic testing.
+  -- Used both by the live WebSocket loop and by process_msg_for_test.
 
-  pfn handle_init_pure(msg : JsonValue, payload : String, island_id : String, store : IslandState, registry : Registry) : (IslandState, List(String)) do
+  pfn handle_init_pure(msg : JsonValue, island_id : String, store : IslandState, registry : Registry) : (IslandState, List(String)) do
     let module_name = json_string_field(msg, "module")
-    let entry = IslandEntry(module_name, payload)
-    let new_store = put_island(store, island_id, entry)
-    match find_handler(registry, module_name) do
-    Some(handler) -> do
-      match handler do
-      IslandHandler(_, dataflow, _, render_fn, _, _) -> do
-        let html = render_fn(payload)
-        -- Client-mode islands: include handoff:true so the JS runtime loads
-        -- the island's WASM module and handles subsequent events locally.
-        let render_msg = if dataflow == "client" do
-          make_render_handoff_json(island_id, html)
-        else
-          make_render_json(island_id, html)
-        end
-        (new_store, [render_msg, make_state_json(island_id, payload)])
-      end
-      end
+    let topic       = json_string_field(msg, "channel")
+    let payload     = extract_payload(msg)
+    let handler_opt = find_handler(registry, module_name)
+    let new_store   = put_island(store, island_id, IslandEntry(module_name, handler_opt, payload, topic))
+    match handler_opt do
+    Some(IslandHandler(_, dataflow, _, render_fn, _, _)) -> do
+      let html = render_fn(payload)
+      -- Client-mode islands: handoff:true tells the JS runtime to load the
+      -- island's WASM module and handle subsequent events locally.
+      (new_store, [make_update_full_json(island_id, html, payload, dataflow == "client")])
     end
     None -> (new_store, [make_state_json(island_id, payload)])
     end
   end
 
-  pfn handle_msg_pure(msg_payload : String, island_id : String, store : IslandState, registry : Registry) : (IslandState, List(String)) do
+  pfn handle_msg_pure(msg : JsonValue, island_id : String, store : IslandState) : (IslandState, List(String)) do
     match get_island(store, island_id) do
-    Some(entry) -> do
-      match entry do
-      IslandEntry(module_name, current_state) -> do
-        match find_handler(registry, module_name) do
-        Some(handler) -> do
-          match handler do
-          IslandHandler(_, _, update_fn, render_fn, _, _) -> do
-            -- Run update: (current_state_json, msg_json) -> new_state_json
-            let new_state = update_fn((current_state, msg_payload))
-            let new_store = put_island(store, island_id, IslandEntry(module_name, new_state))
-            let html = render_fn(new_state)
-            (new_store, [make_render_json(island_id, html), make_state_json(island_id, new_state)])
-          end
-          end
-        end
-        -- Handler not registered for this module (e.g. the island was
-        -- unregistered between init and msg).  Previously we echoed the
-        -- *incoming* msg_payload back as state, which both mis-represented
-        -- authoritative state and gave clients a state-injection surface.
-        -- Keep state unchanged and send an error message instead.
-        None -> (store, [make_error_json(island_id, "handler_not_registered")])
-        end
+    Some(IslandEntry(module_name, handler_opt, current_state, topic)) ->
+      match handler_opt do
+      Some(IslandHandler(_, dataflow, update_fn, render_fn, _, _)) -> do
+        let new_state = update_fn((current_state, extract_payload(msg)))
+        let new_store = put_island(store, island_id, IslandEntry(module_name, handler_opt, new_state, topic))
+        if dataflow == "server" && new_state == current_state do
+          -- render is a function of state: nothing changed, nothing to send.
+          (new_store, [])
+        else if json_flag(msg, "local") do
+          -- The browser already ran update+render in WASM: skip the server
+          -- render and send only the authoritative state for reconciliation.
+          (new_store, [make_state_json(island_id, new_state)])
+        else
+          (new_store, [make_update_json(island_id, render_fn(new_state), new_state)])
+        end end
       end
+      -- Handler not registered for this module.  Keep state unchanged and
+      -- send an error rather than echoing the client's payload back as
+      -- state (a state-injection surface).
+      None -> (store, [make_error_json(island_id, "handler_not_registered")])
       end
-    end
     None -> (store, [])
     end
   end
 
-  pfn handle_child_event_pure(msg : JsonValue, event_payload_ : String, parent_id : String, store : IslandState, registry : Registry) : (IslandState, List(String)) do
-    let event_name_ = json_string_field(msg, "event")
+  pfn handle_child_event_pure(msg : JsonValue, parent_id : String, store : IslandState) : (IslandState, List(String)) do
     match get_island(store, parent_id) do
-    Some(entry) -> do
-      match entry do
-      IslandEntry(module_name, current_state) -> do
-        match find_handler(registry, module_name) do
-        Some(handler) -> do
-          match handler do
-          IslandHandler(_, _, _, render_fn, _, child_fn_opt) -> do
-            let new_state = match child_fn_opt do
-              Some(child_fn) -> child_fn((current_state, event_name_, event_payload_))
-              None           -> current_state
-              end
-            let new_store = put_island(store, parent_id, IslandEntry(module_name, new_state))
-            let html = render_fn(new_state)
-            (new_store, [make_render_json(parent_id, html), make_state_json(parent_id, new_state)])
+    Some(IslandEntry(module_name, handler_opt, current_state, topic)) ->
+      match handler_opt do
+      Some(IslandHandler(_, dataflow, _, render_fn, _, child_fn_opt)) -> do
+        let new_state = match child_fn_opt do
+          Some(child_fn) -> child_fn((current_state, json_string_field(msg, "event"), extract_payload(msg)))
+          None           -> current_state
           end
-          end
-        end
-        None -> (store, [])
-        end
+        let new_store = put_island(store, parent_id, IslandEntry(module_name, handler_opt, new_state, topic))
+        if dataflow == "server" && new_state == current_state do
+          (new_store, [])
+        else if json_flag(msg, "local") do
+          (new_store, [make_state_json(parent_id, new_state)])
+        else
+          (new_store, [make_update_json(parent_id, render_fn(new_state), new_state)])
+        end end
       end
+      None -> (store, [])
       end
-    end
     None -> (store, [])
     end
   end
 
-  pfn handle_optimistic_pure(client_state : String, island_id : String, store : IslandState, registry : Registry) : (IslandState, List(String)) do
+  pfn handle_optimistic_pure(client_state : String, island_id : String, store : IslandState) : (IslandState, List(String)) do
     match get_island(store, island_id) do
-    Some(entry) -> do
-      match entry do
-      IslandEntry(module_name, server_state) -> do
-        match find_handler(registry, module_name) do
-        Some(handler) -> do
-          match handler do
-          IslandHandler(_, _, _, render_fn, merge_opt, _) -> do
-            -- Apply merge: use custom merge fn if registered, else server-wins
-            let merged_state = match merge_opt do
-              Some(merge_fn) -> merge_fn((client_state, server_state))
-              None           -> server_state
-              end
-            let new_store = put_island(store, island_id, IslandEntry(module_name, merged_state))
-            let html = render_fn(merged_state)
-            (new_store, [make_render_json(island_id, html), make_merge_json(island_id, merged_state)])
+    Some(IslandEntry(module_name, handler_opt, server_state, topic)) ->
+      match handler_opt do
+      Some(IslandHandler(_, _, _, render_fn, merge_opt, _)) -> do
+        -- Apply merge: use custom merge fn if registered, else server-wins
+        let merged_state = match merge_opt do
+          Some(merge_fn) -> merge_fn((client_state, server_state))
+          None           -> server_state
           end
-          end
-        end
-        None -> (store, [make_merge_json(island_id, client_state)])
-        end
+        let new_store = put_island(store, island_id, IslandEntry(module_name, handler_opt, merged_state, topic))
+        (new_store, [make_merge_json(island_id, render_fn(merged_state), merged_state)])
       end
+      None -> (store, [make_merge_json(island_id, "", client_state)])
       end
-    end
     None -> (store, [])
     end
   end
@@ -668,8 +764,9 @@ mod IslandSocket do
   -- ── Test helper ─────────────────────────────────────────────────────────
 
   doc """
-  Process a single JSON message against the given store and registry,
-  returning the new store and a list of JSON response strings.
+  Process one client frame (a JSON message, or an array of them) against the
+  given store and registry, returning the new store and the JSON response
+  strings (the live socket sends them back as one frame).
 
   This is the pure, side-effect-free equivalent of the live WebSocket loop.
   Use it in tests to exercise the full bidirectional message protocol without
@@ -681,13 +778,11 @@ mod IslandSocket do
     let store = IslandSocket.empty_store()
     let init = "{\"island\":\"c-1\",\"type\":\"init\",\"module\":\"Counter\",\"payload\":{\"count\":0}}"
     let (store2, responses) = IslandSocket.process_msg_for_test(init, store, reg)
-    -- responses contains render + state JSON strings
+    -- responses contains one update frame (html + state)
   """
-  fn process_msg_for_test(text : String, store : IslandState, registry : Registry needs c) : (IslandState, List(String)) needs c do
+  fn process_msg_for_test(text : String, store : IslandState needs c, registry : Registry needs c) : ((IslandState needs c), List(String)) needs c do
     dispatch_text(text, store, registry)
   end
-
-  -- ── PubSub / channel-map helpers ────────────────────────────────────────
 
   -- Extract the render function from an IslandHandler.
   pfn extract_render_fn(h : IslandHandler) : (String -> String) do
@@ -696,63 +791,35 @@ mod IslandSocket do
     end
   end
 
-  -- Store a conn_id+island_id → channel_topic mapping so we can unsubscribe
-  -- from the right topic when the island is destroyed.
-  pfn store_island_channel(conn_id : String, island_id : String, topic : String) do
-    let table = channel_map()
-    let _ = Vault.set(table, conn_id ++ ":" ++ island_id, topic)
-    ()
-  end
-
-  -- Retrieve the channel topic stored for a given conn+island pair.
-  pfn get_island_channel(conn_id : String, island_id : String) : Option(String) do
-    let table = channel_map()
-    Vault.get(table, conn_id ++ ":" ++ island_id)
-  end
-
-  -- Remove the channel-map entry for a single island (called on destroy).
-  pfn remove_island_channel(conn_id : String, island_id : String) do
-    let table = channel_map()
-    let _ = Vault.drop(table, conn_id ++ ":" ++ island_id)
-    ()
-  end
-
-  -- Remove all channel-map entries for a connection (called on WS close).
-  pfn cleanup_channel_vault(conn_id : String) do
-    let table  = channel_map()
-    let prefix = conn_id ++ ":"
-    let keys   = Vault.keys(table)
-    List.each(keys, fn key ->
-      if String.starts_with(key, prefix) do
-        let _ = Vault.drop(table, key)
-        ()
-      else () end
-    )
-  end
-
   -- ── JSON response builders ───────────────────────────────────────────────
+  --
+  --   {"island":id,"type":"update","html":"…","state":{…}[,"handoff":true]}
+  --     HTML and state in one frame: one parse and one morph in the browser.
+  --   {"island":id,"type":"update","state":{…}}
+  --     State only (the browser rendered locally, or no handler is known).
+  --   {"island":id,"type":"merge","html":"…","payload":{…}}
+  --   {"island":id,"type":"error","payload":{"code":"…"}}
 
-  pfn make_render_json(island_id : String, html : String) : String do
-    "{\"island\":" ++ json_string(island_id) ++ ",\"type\":\"render\",\"payload\":" ++ json_string(html) ++ "}"
+  pfn make_update_json(island_id : String, html : String, state_json : String) : String do
+    make_update_full_json(island_id, html, state_json, false)
   end
 
-  -- Like make_render_json but adds "handoff":true, telling the JS runtime to
-  -- load the island's WASM module and take over subsequent updates locally.
-  pfn make_render_handoff_json(island_id : String, html : String) : String do
-    "{\"island\":" ++ json_string(island_id) ++ ",\"type\":\"render\",\"payload\":" ++ json_string(html) ++ ",\"handoff\":true}"
+  pfn make_update_full_json(island_id : String, html : String, state_json : String, handoff : Bool) : String do
+    let tail = if handoff do ",\"handoff\":true}" else "}" end
+    "{\"island\":" ++ json_string(island_id) ++ ",\"type\":\"update\",\"html\":" ++ json_string(html) ++ ",\"state\":" ++ state_json ++ tail
   end
 
   pfn make_state_json(island_id : String, state_json : String) : String do
-    "{\"island\":" ++ json_string(island_id) ++ ",\"type\":\"state\",\"payload\":" ++ state_json ++ "}"
+    "{\"island\":" ++ json_string(island_id) ++ ",\"type\":\"update\",\"state\":" ++ state_json ++ "}"
   end
 
-  pfn make_merge_json(island_id : String, state_json : String) : String do
-    "{\"island\":" ++ json_string(island_id) ++ ",\"type\":\"merge\",\"payload\":" ++ state_json ++ "}"
+  pfn make_merge_json(island_id : String, html : String, state_json : String) : String do
+    let html_part = if String.is_empty(html) do "" else ",\"html\":" ++ json_string(html) end
+    "{\"island\":" ++ json_string(island_id) ++ ",\"type\":\"merge\"" ++ html_part ++ ",\"payload\":" ++ state_json ++ "}"
   end
 
   -- Error frame for client diagnostics.  The "code" field is a short
-  -- machine-readable identifier (e.g. "handler_not_registered"); front-end
-  -- code can surface it without having to parse human prose.
+  -- machine-readable identifier (e.g. "handler_not_registered").
   pfn make_error_json(island_id : String, code : String) : String do
     "{\"island\":" ++ json_string(island_id) ++ ",\"type\":\"error\",\"payload\":{\"code\":" ++ json_string(code) ++ "}}"
   end
@@ -766,12 +833,17 @@ mod IslandSocket do
     end
   end
 
+  -- True when `key` is present and truthy (true or a non-zero number).
+  pfn json_flag(obj : JsonValue, key : String) : Bool do
+    match Json.get(obj, key) do
+    Some(JsonValue.Bool(b))   -> b
+    Some(JsonValue.Number(n)) -> n != 0.0
+    _                         -> false
+    end
+  end
+
   -- Extract the "payload" field from an already-parsed JsonValue and
-  -- serialise it back to JSON text.  Using Json.get + Json.to_string avoids
-  -- the old substring-based extraction which assumed the payload key was
-  -- always last and trimmed exactly one byte from the end — a fragile
-  -- assumption that broke whenever the payload was a nested object or the
-  -- message had trailing whitespace.
+  -- serialise it back to JSON text.
   pfn extract_payload(msg : JsonValue) : String do
     match Json.get(msg, "payload") do
     Some(v) -> Json.to_string(v)
