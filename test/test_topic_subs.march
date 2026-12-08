@@ -1,0 +1,160 @@
+-- test/test_topic_subs.march — Bastion.TopicSubs checked against the verified
+-- Bastion.PubSubModel: any sequence of add / remove / compact leaves the same
+-- live subscribers, in the same order, as the model.
+
+mod TestTopicSubs do
+
+alias Bastion.TopicSubs as TS
+alias Bastion.PubSubModel as PM
+
+type Op = OpAdd | OpRemove(Int) | OpCompact
+
+-- (subs, model, next id, handles) — a handle is (id, pos, gen) as returned by add.
+pfn step(st, op) do
+  let (s, m, next, hs) = st
+  match op do
+  OpAdd ->
+    let (s2, pos) = TS.add(s, next, next * 10)
+    (s2, PM.msubscribe(m, next), next + 1, Cons((next, pos, TS.generation(s)), hs))
+  OpRemove(k) ->
+    let n = List.length(hs)
+    if n == 0 do
+      st
+    else
+      let (id, pos, gen) = List.nth(hs, k % n)
+      (TS.remove(s, id, pos, gen), PM.munsubscribe(m, id), next, hs)
+    end
+  OpCompact -> (TS.compact(s), PM.mcompact(m), next, hs)
+  end
+end
+
+pfn run(ops) do
+  List.fold_left(ops, (TS.empty(), [], 0, []), step)
+end
+
+pfn op_gen() do
+  Gen.one_of([
+    Gen.constant(OpAdd),
+    Gen.map(Gen.int(0, 1000), fn k -> OpRemove(k)),
+    Gen.constant(OpCompact)
+  ])
+end
+
+pfn sum_live(s) do
+  TS.fold_range(s, 0, TS.slot_count(s), 0, fn (acc, id, _) -> acc + id)
+end
+
+describe "TopicSubs model" do
+  test "live ids match the model after any op sequence" do
+    Check.all(Gen.list(op_gen()), fn ops ->
+      let (s, m, _, _) = run(ops)
+      PM.mlive(TS.to_model(s)) == PM.mlive(m)
+    )
+  end
+
+  test "live_count equals the number of live ids" do
+    Check.all(Gen.list(op_gen()), fn ops ->
+      let (s, _, _, _) = run(ops)
+      TS.live_count(s) == List.length(PM.mlive(TS.to_model(s)))
+    )
+  end
+
+  test "live ids stay strictly increasing" do
+    Check.all(Gen.list(op_gen()), fn ops ->
+      let (s, _, _, _) = run(ops)
+      PM.sorted_strict(PM.mlive(TS.to_model(s)))
+    )
+  end
+
+  test "slot_count is live plus dead" do
+    Check.all(Gen.list(op_gen()), fn ops ->
+      let (s, _, _, _) = run(ops)
+      TS.slot_count(s) == List.length(TS.to_model(s))
+    )
+  end
+end
+
+describe "TopicSubs" do
+  test "empty has no slots" do
+    let s = TS.empty()
+    assert (TS.live_count(s) == 0)
+    assert (TS.slot_count(s) == 0)
+  end
+
+  test "add returns increasing positions and keeps the old snapshot" do
+    let (s1, p1) = TS.add(TS.empty(), 1, "a")
+    let (s2, p2) = TS.add(s1, 2, "b")
+    assert (p1 == 0)
+    assert (p2 == 1)
+    assert (TS.live_count(s1) == 1)
+    assert (TS.live_count(s2) == 2)
+  end
+
+  test "remove by position with a matching generation" do
+    let (s1, p1) = TS.add(TS.empty(), 1, "a")
+    let (s2, _) = TS.add(s1, 2, "b")
+    let s3 = TS.remove(s2, 1, p1, TS.generation(s2))
+    assert (TS.live_count(s3) == 1)
+    assert (TS.slot_count(s3) == 2)
+    assert (PM.mlive(TS.to_model(s3)) == [2])
+    assert (PM.mlive(TS.to_model(s2)) == [1, 2])
+  end
+
+  test "remove with a stale generation falls back to a search by id" do
+    let (s1, p1) = TS.add(TS.empty(), 1, "a")
+    let (s2, p2) = TS.add(s1, 2, "b")
+    let g0 = TS.generation(s2)
+    let s3 = TS.compact(TS.remove(s2, 1, p1, g0))
+    assert (TS.generation(s3) != g0)
+    -- id 2 moved from slot 1 to slot 0; the stale position must not matter
+    let s4 = TS.remove(s3, 2, p2, g0)
+    assert (TS.live_count(s4) == 0)
+  end
+
+  test "removing twice or removing an unknown id is a no-op" do
+    let (s1, p1) = TS.add(TS.empty(), 1, "a")
+    let g = TS.generation(s1)
+    let s2 = TS.remove(s1, 1, p1, g)
+    let s3 = TS.remove(s2, 1, p1, g)
+    let s4 = TS.remove(s3, 99, 0, g)
+    assert (TS.live_count(s4) == 0)
+    assert (TS.slot_count(s4) == 1)
+  end
+
+  test "maybe_compact leaves a small snapshot alone" do
+    let (s1, p1) = TS.add(TS.empty(), 1, "a")
+    let s2 = TS.maybe_compact(TS.remove(s1, 1, p1, TS.generation(s1)))
+    assert (TS.slot_count(s2) == 1)
+    assert (TS.generation(s2) == TS.generation(s1))
+  end
+
+  test "fold_range visits live slots in a range, in order" do
+    let s0 = List.fold_left(List.range(0, 6), TS.empty(), fn (s, i) ->
+      let (s2, _) = TS.add(s, i, i)
+      s2)
+    let s1 = TS.remove(s0, 2, 2, TS.generation(s0))
+    let ids = TS.fold_range(s1, 1, 5, [], fn (acc, id, _) -> Cons(id, acc))
+    assert (ids == [4, 3, 1])
+  end
+
+  test "fold_range clamps hi to the slot count" do
+    let (s1, _) = TS.add(TS.empty(), 7, 7)
+    assert (TS.fold_range(s1, 0, 100, 0, fn (acc, id, _) -> acc + id) == 7)
+  end
+
+  test "10_000 adds then 9_000 removes compact below 2_000 slots" do
+    let s0 = List.fold_left(List.range(0, 10000), TS.empty(), fn (s, i) ->
+      let (s2, _) = TS.add(s, i, i)
+      s2)
+    let g = TS.generation(s0)
+    let s1 = List.fold_left(List.range(0, 9000), s0, fn (s, i) -> TS.remove(s, i, i, g))
+    assert (TS.live_count(s1) == 1000)
+    assert (TS.slot_count(s1) == 10000)
+    let s2 = TS.maybe_compact(s1)
+    assert (TS.slot_count(s2) < 2000)
+    assert (TS.live_count(s2) == 1000)
+    assert (sum_live(s2) == sum_live(s1))
+  end
+end
+
+end
