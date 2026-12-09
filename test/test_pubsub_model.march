@@ -33,6 +33,23 @@ describe "PubSubModel" do
   test "ranges of an empty interval is empty" do
     assert (M.ranges(5, 5, 512) == [])
   end
+
+  test "subscribe to a shard touches only that shard" do
+    let sh = M.msub_at(M.msub_at([[], [], []], 1, 4), 2, 5)
+    assert (M.mlive(M.shard_at(sh, 0)) == [])
+    assert (M.mcount(M.shard_at(sh, 0)) == 0)
+    assert (M.mall(sh) == [4, 5])
+    assert (M.mall(M.munsub_at(sh, 1, 4)) == [5])
+    assert (M.shards_ok(sh))
+  end
+
+  test "the sharded plan covers every shard's slots" do
+    let sh = M.munsub_at(M.msub_at(M.msub_at(M.msub_at([[], []], 0, 2), 1, 3), 0, 4), 0, 2)
+    let pl = M.shard_ranges(M.mcounts(sh), 1)
+    assert (pl == [[(0, 1), (1, 2)], [(0, 1)]])
+    assert (M.plan_live(sh, pl) == [4, 3])
+    assert (M.mexcept(M.plan_live(sh, pl), 3) == [4])
+  end
 end
 
 end

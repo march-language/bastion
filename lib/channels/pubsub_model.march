@@ -16,6 +16,14 @@
 -- unsubscribe removes exactly that subscriber, compaction keeps the live set,
 -- broadcast_from excludes only the sender, and the chunks partition [lo, hi)
 -- in order.
+--
+-- A sharded topic (Bastion.PubSub keeps S shards per topic) is a list of S
+-- such slot lists.  Its laws: subscribe to shard k adds the id and leaves the
+-- other shards unchanged; unsubscribe from the shard the id lives in removes
+-- only that id; the union of the shards always equals the unsharded model's
+-- set; a well-formed topic (`shards_ok`) has no id twice, and stays well
+-- formed; the delivery plan, shards times chunks (`shard_ranges`), delivers
+-- every live subscriber exactly once, and broadcast_from skips only the sender.
 
 mod Bastion.PubSubModel do
   cap verified
@@ -357,5 +365,543 @@ function's result inside a theorem."
     else
       ()
     end
+  end
+  -- ── sharded topics ────────────────────────────────────────────────────
+  --
+  -- A sharded topic is a list of S per-shard slot lists.  The code puts
+  -- subscriber `id` in shard `id mod S`; `mod` by a variable is not
+  -- reflectable, so the model never computes the shard: the shard index `k`
+  -- is a parameter (the one the code computed), and "`id` lives in shard k
+  -- only" is the predicate `!occurs_outside(sh, k, id)`.
+
+  doc "Number of slots, live and dead."
+  fn mcount(s : List(MSlot)) : {Int | _ >= 0} do
+    match s do
+    Nil -> 0
+    Cons(_, t) -> 1 + mcount(t)
+    end
+  end
+
+  doc "Number of shards."
+  fn nshards(sh : List(List(MSlot))) : {Int | _ >= 0} do
+    match sh do
+    Nil -> 0
+    Cons(_, t) -> 1 + nshards(t)
+    end
+  end
+
+  doc "The ids of every shard's live slots: shard 0's, then shard 1's, ..."
+  fn mall(sh : List(List(MSlot))) : List(Int) do
+    match sh do
+    Nil -> Nil
+    Cons(s, t) -> icat(mlive(s), mall(t))
+    end
+  end
+
+  doc "Shard `k` (Nil when `k` is out of range)."
+  fn shard_at(sh : List(List(MSlot)), k : Int) : List(MSlot) do
+    match sh do
+    Nil -> Nil
+    Cons(s, t) -> if k == 0 do s else shard_at(t, k - 1) end
+    end
+  end
+
+  doc "Subscribe `id` to shard `k`; every other shard is unchanged."
+  fn msub_at(sh : List(List(MSlot)), k : Int, id : Int) : List(List(MSlot)) do
+    match sh do
+    Nil -> Nil
+    Cons(s, t) -> if k == 0 do Cons(msubscribe(s, id), t) else Cons(s, msub_at(t, k - 1, id)) end
+    end
+  end
+
+  doc "Unsubscribe `id` from shard `k`; every other shard is unchanged."
+  fn munsub_at(sh : List(List(MSlot)), k : Int, id : Int) : List(List(MSlot)) do
+    match sh do
+    Nil -> Nil
+    Cons(s, t) -> if k == 0 do Cons(munsubscribe(s, id), t) else Cons(s, munsub_at(t, k - 1, id)) end
+    end
+  end
+
+  doc "True when `id` is live in some shard other than `k`."
+  fn occurs_outside(sh : List(List(MSlot)), k : Int, id : Int) : Bool do
+    match sh do
+    Nil -> false
+    Cons(s, t) -> (k != 0 && occurs(id, mlive(s))) || occurs_outside(t, k - 1, id)
+    end
+  end
+
+  doc "True when no element appears twice."
+  fn distinct(xs : List(Int)) : Bool do
+    match xs do
+    Nil -> true
+    Cons(x, t) -> !occurs(x, t) && distinct(t)
+    end
+  end
+
+  doc "True when no element of `xs` is in `ys`."
+  fn disjoint(xs : List(Int), ys : List(Int)) : Bool do
+    match xs do
+    Nil -> true
+    Cons(x, t) -> !occurs(x, ys) && disjoint(t, ys)
+    end
+  end
+
+  doc "Every shard's live ids are strictly increasing, and no id is live in two shards."
+  fn shards_ok(sh : List(List(MSlot))) : Bool do
+    match sh do
+    Nil -> true
+    Cons(s, t) -> sorted_strict(mlive(s)) && disjoint(mlive(s), mall(t)) && shards_ok(t)
+    end
+  end
+
+  doc "The ids of the live slots at positions [lo, hi)."
+  fn mlive_range(s : List(MSlot), lo : Int, hi : Int) : List(Int) do
+    match s do
+    Nil -> Nil
+    Cons(h, t) ->
+      if lo <= 0 && hi > 0 do
+        match h do
+        MLive(x) -> Cons(x, mlive_range(t, lo - 1, hi - 1))
+        MDead -> mlive_range(t, lo - 1, hi - 1)
+        end
+      else
+        mlive_range(t, lo - 1, hi - 1)
+      end
+    end
+  end
+
+  doc "The live ids a worker delivers for the chunks `rs` of one shard, in order."
+  fn chunks_live(s : List(MSlot), rs : List((Int, Int))) : List(Int) do
+    match rs do
+    Nil -> Nil
+    Cons((a, b), t) -> icat(mlive_range(s, a, b), chunks_live(s, t))
+    end
+  end
+
+  doc "Every shard's slot count."
+  fn mcounts(sh : List(List(MSlot))) : List(Int) do
+    match sh do
+    Nil -> Nil
+    Cons(s, t) -> Cons(mcount(s), mcounts(t))
+    end
+  end
+
+  doc "The delivery plan of a sharded broadcast: for each shard with `n` slots, its chunks `ranges(0, n, size)`."
+  fn shard_ranges(ns : List(Int), size : {Int | _ > 0}) : List(List((Int, Int))) do
+    match ns do
+    Nil -> Nil
+    Cons(n, t) -> Cons(ranges(0, n, size), shard_ranges(t, size))
+    end
+  end
+
+  doc "The ids a plan delivers: each shard's chunks over that shard, shard by shard."
+  fn plan_live(sh : List(List(MSlot)), pl : List(List((Int, Int)))) : List(Int) do
+    match sh do
+    Nil -> Nil
+    Cons(s, t) ->
+      match pl do
+      Nil -> Nil
+      Cons(rs, prs) -> icat(chunks_live(s, rs), plan_live(t, prs))
+      end
+    end
+  end
+
+  -- ── sharded helper lemmas ─────────────────────────────────────────────
+
+  @[lemma]
+  fn occurs_icat(x : Int, xs : List(Int), ys : List(Int)) : {Unit | occurs(x, icat(xs, ys)) == (occurs(x, xs) || occurs(x, ys))} do
+    match xs do
+    Nil -> ()
+    Cons(_, t) -> occurs_icat(x, t, ys)
+    end
+  end
+
+  @[lemma]
+  fn subscribe_keeps(s : List(MSlot), id : Int, y : Int) : {Unit | !occurs(y, mlive(s)) || occurs(y, mlive(msubscribe(s, id)))} do
+    match s do
+    Nil -> ()
+    Cons(MLive(_), t) -> subscribe_keeps(t, id, y)
+    Cons(MDead, t) -> subscribe_keeps(t, id, y)
+    end
+  end
+
+  @[lemma]
+  fn subscribe_only(s : List(MSlot), id : Int, y : Int) : {Unit | !occurs(y, mlive(msubscribe(s, id))) || y == id || occurs(y, mlive(s))} do
+    match s do
+    Nil -> ()
+    Cons(MLive(_), t) -> subscribe_only(t, id, y)
+    Cons(MDead, t) -> subscribe_only(t, id, y)
+    end
+  end
+
+  @[lemma]
+  fn unsubscribe_only(s : List(MSlot), id : Int, y : Int) : {Unit | !occurs(y, mlive(munsubscribe(s, id))) || occurs(y, mlive(s))} do
+    match s do
+    Nil -> ()
+    Cons(MLive(_), t) -> unsubscribe_only(t, id, y)
+    Cons(MDead, t) -> unsubscribe_only(t, id, y)
+    end
+  end
+  -- below shard 0, every shard is "outside" any negative index
+  @[lemma]
+  fn outside_nowhere(sh : List(List(MSlot)), k : Int, id : Int) : {Unit | !(k < 0) || occurs_outside(sh, k, id) || !occurs(id, mall(sh))} do
+    match sh do
+    Nil -> ()
+    Cons(s, t) ->
+      outside_nowhere(t, k - 1, id)
+      occurs_icat(id, mlive(s), mall(t))
+    end
+  end
+
+  -- ── the sharded laws ──────────────────────────────────────────────────
+
+  -- subscribe to shard k adds `id` ...
+  @[lemma]
+  fn shard_subscribe_adds(sh : List(List(MSlot)), k : Int, id : Int) : {Unit | !(k >= 0 && k < nshards(sh)) || occurs(id, mall(msub_at(sh, k, id)))} do
+    match sh do
+    Nil -> ()
+    Cons(s, t) ->
+      if k == 0 do
+        subscribe_adds(s, id)
+        occurs_icat(id, mlive(msubscribe(s, id)), mall(t))
+      else
+        shard_subscribe_adds(t, k - 1, id)
+        occurs_icat(id, mlive(s), mall(msub_at(t, k - 1, id)))
+      end
+    end
+  end
+
+  -- ... keeps every subscriber that was there ...
+  @[lemma]
+  fn shard_subscribe_keeps(sh : List(List(MSlot)), k : Int, id : Int, y : Int) : {Unit | !occurs(y, mall(sh)) || occurs(y, mall(msub_at(sh, k, id)))} do
+    match sh do
+    Nil -> ()
+    Cons(s, t) ->
+      occurs_icat(y, mlive(s), mall(t))
+      if k == 0 do
+        subscribe_keeps(s, id, y)
+        occurs_icat(y, mlive(msubscribe(s, id)), mall(t))
+      else
+        shard_subscribe_keeps(t, k - 1, id, y)
+        occurs_icat(y, mlive(s), mall(msub_at(t, k - 1, id)))
+      end
+    end
+  end
+
+  -- ... adds nobody else ...
+  @[lemma]
+  fn shard_subscribe_only(sh : List(List(MSlot)), k : Int, id : Int, y : Int) : {Unit | !occurs(y, mall(msub_at(sh, k, id))) || y == id || occurs(y, mall(sh))} do
+    match sh do
+    Nil -> ()
+    Cons(s, t) ->
+      occurs_icat(y, mlive(s), mall(t))
+      if k == 0 do
+        subscribe_only(s, id, y)
+        occurs_icat(y, mlive(msubscribe(s, id)), mall(t))
+      else
+        shard_subscribe_only(t, k - 1, id, y)
+        occurs_icat(y, mlive(s), mall(msub_at(t, k - 1, id)))
+      end
+    end
+  end
+
+  -- ... and leaves the other shards unchanged
+  @[lemma]
+  fn shard_subscribe_others(sh : List(List(MSlot)), k : Int, id : Int, j : Int) : {Unit | j == k || shard_at(msub_at(sh, k, id), j) == shard_at(sh, j)} do
+    match sh do
+    Nil -> ()
+    Cons(_, t) -> if k == 0 || j == 0 do () else shard_subscribe_others(t, k - 1, id, j - 1) end
+    end
+  end
+
+  -- unsubscribe from the shard `id` lives in removes it from the topic ...
+  @[lemma]
+  fn shard_unsubscribe_removes(sh : List(List(MSlot)), k : Int, id : Int) : {Unit | occurs_outside(sh, k, id) || !occurs(id, mall(munsub_at(sh, k, id)))} do
+    match sh do
+    Nil -> ()
+    Cons(s, t) ->
+      if k == 0 do
+        unsubscribe_removes_all(s, id)
+        shard_unsubscribe_removes(t, k - 1, id)
+        occurs_icat(id, mlive(munsubscribe(s, id)), mall(t))
+        outside_nowhere(t, k - 1, id)
+      else
+        shard_unsubscribe_removes(t, k - 1, id)
+        occurs_icat(id, mlive(s), mall(munsub_at(t, k - 1, id)))
+      end
+    end
+  end
+
+  -- ... keeps every other subscriber ...
+  @[lemma]
+  fn shard_unsubscribe_keeps(sh : List(List(MSlot)), k : Int, id : Int, y : Int) : {Unit | y == id || !occurs(y, mall(sh)) || occurs(y, mall(munsub_at(sh, k, id)))} do
+    match sh do
+    Nil -> ()
+    Cons(s, t) ->
+      occurs_icat(y, mlive(s), mall(t))
+      if k == 0 do
+        unsubscribe_keeps_others(s, id, y)
+        occurs_icat(y, mlive(munsubscribe(s, id)), mall(t))
+      else
+        shard_unsubscribe_keeps(t, k - 1, id, y)
+        occurs_icat(y, mlive(s), mall(munsub_at(t, k - 1, id)))
+      end
+    end
+  end
+
+  -- ... adds nobody ...
+  @[lemma]
+  fn shard_unsubscribe_only(sh : List(List(MSlot)), k : Int, id : Int, y : Int) : {Unit | !occurs(y, mall(munsub_at(sh, k, id))) || occurs(y, mall(sh))} do
+    match sh do
+    Nil -> ()
+    Cons(s, t) ->
+      occurs_icat(y, mlive(s), mall(t))
+      if k == 0 do
+        unsubscribe_only(s, id, y)
+        occurs_icat(y, mlive(munsubscribe(s, id)), mall(t))
+      else
+        shard_unsubscribe_only(t, k - 1, id, y)
+        occurs_icat(y, mlive(s), mall(munsub_at(t, k - 1, id)))
+      end
+    end
+  end
+
+  -- ... and leaves the other shards unchanged
+  @[lemma]
+  fn shard_unsubscribe_others(sh : List(List(MSlot)), k : Int, id : Int, j : Int) : {Unit | j == k || shard_at(munsub_at(sh, k, id), j) == shard_at(sh, j)} do
+    match sh do
+    Nil -> ()
+    Cons(_, t) -> if k == 0 || j == 0 do () else shard_unsubscribe_others(t, k - 1, id, j - 1) end
+    end
+  end
+  -- The sharded topic holds exactly the unsharded model's subscribers: if
+  -- the two agree on `y` before an operation they agree after it (subscribe
+  -- to a shard in range; unsubscribe from the shard `id` lives in).  By
+  -- induction over any sequence of operations, the union of the shards is
+  -- the unsharded set: nothing lost, nothing added.
+  @[lemma]
+  fn shard_subscribe_matches(sh : List(List(MSlot)), f : List(MSlot), k : Int, id : Int, y : Int) : {Unit | !(k >= 0 && k < nshards(sh)) || occurs(y, mall(sh)) != occurs(y, mlive(f)) || occurs(y, mall(msub_at(sh, k, id))) == occurs(y, mlive(msubscribe(f, id)))} do
+    shard_subscribe_adds(sh, k, id)
+    shard_subscribe_keeps(sh, k, id, y)
+    shard_subscribe_only(sh, k, id, y)
+    subscribe_adds(f, id)
+    subscribe_keeps(f, id, y)
+    subscribe_only(f, id, y)
+  end
+
+  @[lemma]
+  fn shard_unsubscribe_matches(sh : List(List(MSlot)), f : List(MSlot), k : Int, id : Int, y : Int) : {Unit | occurs_outside(sh, k, id) || occurs(y, mall(sh)) != occurs(y, mlive(f)) || occurs(y, mall(munsub_at(sh, k, id))) == occurs(y, mlive(munsubscribe(f, id)))} do
+    shard_unsubscribe_removes(sh, k, id)
+    shard_unsubscribe_keeps(sh, k, id, y)
+    shard_unsubscribe_only(sh, k, id, y)
+    unsubscribe_removes_all(f, id)
+    unsubscribe_keeps_others(f, id, y)
+    unsubscribe_only(f, id, y)
+  end
+
+  -- ── no duplication ────────────────────────────────────────────────────
+
+  @[lemma]
+  fn gt_not_occurs(xs : List(Int), x : Int) : {Unit | !all_gt(xs, x) || !occurs(x, xs)} do
+    match xs do
+    Nil -> ()
+    Cons(_, t) -> gt_not_occurs(t, x)
+    end
+  end
+
+  @[lemma]
+  fn sorted_distinct(xs : List(Int)) : {Unit | !sorted_strict(xs) || distinct(xs)} do
+    match xs do
+    Nil -> ()
+    Cons(x, t) ->
+      sorted_distinct(t)
+      sorted_all_gt(t, x)
+      gt_not_occurs(t, x)
+    end
+  end
+
+  @[lemma]
+  fn distinct_icat(xs : List(Int), ys : List(Int)) : {Unit | !(distinct(xs) && distinct(ys) && disjoint(xs, ys)) || distinct(icat(xs, ys))} do
+    match xs do
+    Nil -> ()
+    Cons(x, t) ->
+      distinct_icat(t, ys)
+      occurs_icat(x, t, ys)
+    end
+  end
+
+  -- no subscriber is live twice in a sharded topic
+  @[lemma]
+  fn shards_distinct(sh : List(List(MSlot))) : {Unit | !shards_ok(sh) || distinct(mall(sh))} do
+    match sh do
+    Nil -> ()
+    Cons(s, t) ->
+      shards_distinct(t)
+      sorted_distinct(mlive(s))
+      distinct_icat(mlive(s), mall(t))
+    end
+  end
+
+  @[lemma]
+  fn disjoint_snoc(xs : List(Int), id : Int, ys : List(Int)) : {Unit | !(disjoint(xs, ys) && !occurs(id, ys)) || disjoint(isnoc(xs, id), ys)} do
+    match xs do
+    Nil -> ()
+    Cons(_, t) -> disjoint_snoc(t, id, ys)
+    end
+  end
+
+  @[lemma]
+  fn disjoint_after_sub(xs : List(Int), t : List(List(MSlot)), k : Int, id : Int) : {Unit | !(disjoint(xs, mall(t)) && !occurs(id, xs)) || disjoint(xs, mall(msub_at(t, k, id)))} do
+    match xs do
+    Nil -> ()
+    Cons(x, r) ->
+      disjoint_after_sub(r, t, k, id)
+      shard_subscribe_only(t, k, id, x)
+    end
+  end
+
+  @[lemma]
+  fn disjoint_after_unsub(xs : List(Int), t : List(List(MSlot)), k : Int, id : Int) : {Unit | !disjoint(xs, mall(t)) || disjoint(xs, mall(munsub_at(t, k, id)))} do
+    match xs do
+    Nil -> ()
+    Cons(x, r) ->
+      disjoint_after_unsub(r, t, k, id)
+      shard_unsubscribe_only(t, k, id, x)
+    end
+  end
+
+  @[lemma]
+  fn disjoint_unsub_left(s : List(MSlot), id : Int, ys : List(Int)) : {Unit | !disjoint(mlive(s), ys) || disjoint(mlive(munsubscribe(s, id)), ys)} do
+    match s do
+    Nil -> ()
+    Cons(MLive(_), t) -> disjoint_unsub_left(t, id, ys)
+    Cons(MDead, t) -> disjoint_unsub_left(t, id, ys)
+    end
+  end
+
+  -- subscribing a fresh id (greater than every id in its shard, live in no
+  -- shard) keeps the topic well formed ...
+  @[lemma]
+  fn shard_subscribe_ok(sh : List(List(MSlot)), k : Int, id : Int) : {Unit | !(shards_ok(sh) && all_lt(mlive(shard_at(sh, k)), id) && !occurs(id, mall(sh))) || shards_ok(msub_at(sh, k, id))} do
+    match sh do
+    Nil -> ()
+    Cons(s, t) ->
+      occurs_icat(id, mlive(s), mall(t))
+      if k == 0 do
+        subscribe_keeps_sorted(s, id)
+        live_subscribe(s, id)
+        disjoint_snoc(mlive(s), id, mall(t))
+      else
+        shard_subscribe_ok(t, k - 1, id)
+        disjoint_after_sub(mlive(s), t, k - 1, id)
+      end
+    end
+  end
+
+  -- ... and so does any unsubscribe
+  @[lemma]
+  fn shard_unsubscribe_ok(sh : List(List(MSlot)), k : Int, id : Int) : {Unit | !shards_ok(sh) || shards_ok(munsub_at(sh, k, id))} do
+    match sh do
+    Nil -> ()
+    Cons(s, t) ->
+      if k == 0 do
+        unsubscribe_keeps_sorted(s, id)
+        disjoint_unsub_left(s, id, mall(t))
+      else
+        shard_unsubscribe_ok(t, k - 1, id)
+        disjoint_after_unsub(mlive(s), t, k - 1, id)
+      end
+    end
+  end
+  -- ── the sharded delivery plan ─────────────────────────────────────────
+
+  -- an empty or wholly negative range delivers nobody (`mlive(Nil)` is the
+  -- empty list; a bare `Nil` here trips predicate_eq_structural)
+  @[lemma]
+  fn range_nil(s : List(MSlot), lo : Int, hi : Int) : {Unit | !(hi <= lo || hi <= 0) || mlive_range(s, lo, hi) == mlive(Nil)} do
+    match s do
+    Nil -> ()
+    Cons(_, t) -> range_nil(t, lo - 1, hi - 1)
+    end
+  end
+
+  @[lemma]
+  fn range_split(s : List(MSlot), lo : Int, mid : {Int | _ >= lo}, hi : {Int | _ >= mid}) : {Unit | icat(mlive_range(s, lo, mid), mlive_range(s, mid, hi)) == mlive_range(s, lo, hi)} do
+    match s do
+    Nil -> ()
+    Cons(_, t) ->
+      range_split(t, lo - 1, mid - 1, hi - 1)
+      range_nil(t, lo - 1, mid - 1)
+    end
+  end
+
+  @[lemma]
+  fn mcount_nonneg(s : List(MSlot)) : {Unit | mcount(s) >= 0} do
+    match s do
+    Nil -> ()
+    Cons(_, t) -> mcount_nonneg(t)
+    end
+  end
+
+  @[lemma]
+  fn range_full(s : List(MSlot), lo : Int, hi : Int) : {Unit | !(lo <= 0 && hi >= mcount(s)) || mlive_range(s, lo, hi) == mlive(s)} do
+    match s do
+    Nil -> ()
+    Cons(MLive(_), t) ->
+      mcount_nonneg(t)
+      range_full(t, lo - 1, hi - 1)
+    Cons(MDead, t) ->
+      mcount_nonneg(t)
+      range_full(t, lo - 1, hi - 1)
+    end
+  end
+
+  -- one shard's chunks deliver exactly the live ids of [lo, hi), in order
+  @[lemma]
+  @[decreases(hi - lo)]
+  fn chunks_cover(s : List(MSlot), lo : Int, hi : Int, size : {Int | _ > 0}) : {Unit | chunks_live(s, ranges(lo, hi, size)) == mlive_range(s, lo, hi)} do
+    if lo < hi do
+      let b = if lo + size < hi do lo + size else hi end
+      chunks_cover(s, b, hi, size)
+      range_split(s, lo, b, hi)
+    else
+      range_nil(s, lo, hi)
+    end
+  end
+
+  -- the plan, shards times chunks, delivers every shard's live ids, shard by shard
+  @[lemma]
+  fn plan_covers(sh : List(List(MSlot)), size : {Int | _ > 0}) : {Unit | plan_live(sh, shard_ranges(mcounts(sh), size)) == mall(sh)} do
+    match sh do
+    Nil -> ()
+    Cons(s, t) ->
+      plan_covers(t, size)
+      chunks_cover(s, 0, mcount(s), size)
+      range_full(s, 0, mcount(s))
+    end
+  end
+
+  -- so on a well-formed topic every live subscriber is delivered exactly once
+  @[lemma]
+  fn plan_once(sh : List(List(MSlot)), size : {Int | _ > 0}, y : Int) : {Unit | !shards_ok(sh) || (distinct(plan_live(sh, shard_ranges(mcounts(sh), size))) && occurs(y, plan_live(sh, shard_ranges(mcounts(sh), size))) == occurs(y, mall(sh)))} do
+    plan_covers(sh, size)
+    shards_distinct(sh)
+  end
+
+  -- broadcast_from skips the sender piece by piece; that is the same as
+  -- skipping it from the whole delivery
+  @[lemma]
+  fn except_icat(xs : List(Int), ys : List(Int), e : Int) : {Unit | mexcept(icat(xs, ys), e) == icat(mexcept(xs, e), mexcept(ys, e))} do
+    match xs do
+    Nil -> ()
+    Cons(_, t) -> except_icat(t, ys, e)
+    end
+  end
+
+  @[lemma]
+  fn plan_except(sh : List(List(MSlot)), size : {Int | _ > 0}, e : Int, y : Int) : {Unit | !occurs(e, mexcept(plan_live(sh, shard_ranges(mcounts(sh), size)), e)) && (y == e || !occurs(y, mall(sh)) || occurs(y, mexcept(plan_live(sh, shard_ranges(mcounts(sh), size)), e)))} do
+    plan_covers(sh, size)
+    except_excludes(mall(sh), e)
+    except_keeps(mall(sh), e, y)
   end
 end
