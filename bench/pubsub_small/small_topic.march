@@ -6,6 +6,8 @@
 --   SUBS=<k>           subscribers per topic (default 10)
 --   CASTS=<b>          broadcasts timed on one SUBS-subscriber topic (default 200000)
 --   NAMED=1            subscribe by name (PubSub.subscribe) instead of handles
+--   STORM=<n>          instead: n tasks each subscribe_handle to one topic at
+--                      once, then all unsubscribe at once; prints both times
 --
 -- Prints one line: shards, per-broadcast us, per subscribe+unsubscribe us.
 mod SmallTopic do
@@ -32,9 +34,34 @@ mod SmallTopic do
     end
   end
 
+  pfn storm(n : Int) : Unit do
+    let f = fn (_ev, _p) -> ()
+    let t0 = Authority.must(System.now_ms())
+    let subs = List.map(List.range(0, n), fn _ ->
+      Authority.must(Task.async(fn () -> PubSub.subscribe_handle("storm", f))))
+    let hs = List.filter_map(Task.await_many(subs), fn r ->
+      match r do
+      Ok(h) -> Some(h)
+      Err(_) -> None
+      end)
+    let t1 = Authority.must(System.now_ms())
+    let count = PubSub.subscriber_count("storm")
+    let uns = List.map(hs, fn h -> Authority.must(Task.async(fn () -> PubSub.unsubscribe_handle(h))))
+    let _ = Task.await_many(uns)
+    let t2 = Authority.must(System.now_ms())
+    Authority.ignore(println("storm n=" ++ int_to_string(n) ++ " subscribed=" ++ int_to_string(count)
+      ++ " subscribe_ms=" ++ int_to_string(t1 - t0) ++ " unsubscribe_ms=" ++ int_to_string(t2 - t1)
+      ++ " left=" ++ int_to_string(PubSub.subscriber_count("storm"))))
+  end
+
   fn main() do
     let s = env_int("PUBSUB_SHARDS", 0)
     if s > 0 do PubSub.set_shards(s) else () end
+    let st = env_int("STORM", 0)
+    if st > 0 do storm(st) else run_small() end
+  end
+
+  pfn run_small() : Unit do
     let topics = env_int("TOPICS", 0)
     let subs = env_int("SUBS", 10)
     let casts = env_int("CASTS", 200000)
@@ -64,13 +91,13 @@ mod SmallTopic do
       PubSub.unsubscribe_handle(h))
     let t2 = Authority.must(System.now_ms())
     let delivered = Vault.get_or(c, "n", 0)
-    println("shards=" ++ int_to_string(PubSub.topic_shards("lat"))
+    Authority.ignore(println("shards=" ++ int_to_string(PubSub.topic_shards("lat"))
       ++ " subs=" ++ int_to_string(List.length(hs))
       ++ " topics=" ++ int_to_string(topics)
       ++ " named=" ++ (if named do "1" else "0" end)
       ++ " casts=" ++ int_to_string(casts)
       ++ " broadcast_ns=" ++ int_to_string((t1 - t0) * 1000000 / (if casts > 0 do casts else 1 end))
       ++ " sub_unsub_ns=" ++ int_to_string((t2 - t1) * 1000000 / (if churn > 0 do churn else 1 end))
-      ++ " delivered=" ++ int_to_string(delivered))
+      ++ " delivered=" ++ int_to_string(delivered)))
   end
 end

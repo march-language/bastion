@@ -93,6 +93,23 @@ At 10k delivery is best with 1-2 workers and about twice as slow with 4-8
 (on loopback the clients share the server's CPUs); at 50k it is bound by the
 4 Python client processes. See the `Bastion.PubSub` header.
 
+### PubSub shards
+
+Each topic is split into S shards (`PubSub.set_shards(n)`,
+`Bastion.with_pubsub_shards(opts, n)`; default min(CPUs, 16)), each with its
+own writer lock. `island_bench` reads `PUBSUB_SHARDS=<n>` at startup;
+`PUBSUB_SHARDS=1` is the unsharded layout:
+
+```bash
+PUBSUB_SHARDS=1 PROCS=4 PUSHES=5 ./run.sh ./island_bench 25000 9901,9902
+```
+
+`../pubsub_small/small_topic.march` measures PubSub alone, in process:
+small-topic broadcast latency and memory (`TOPICS`, `SUBS`, `CASTS`,
+`NAMED=1`) and concurrent subscribe/unsubscribe storms on one topic
+(`STORM=<n>`). Build it like `build.sh` does, with `MARCH_LIB_PATH` set to
+`lib/` and its subdirectories.
+
 ### Teardown (every socket closing at once)
 
 ```bash
