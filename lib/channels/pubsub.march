@@ -37,18 +37,36 @@
 -- min(max_workers(), sys_cpu_count()) workers, and each worker delivers its
 -- range on its own task.
 --
--- The worker cap defaults to 1, so by default every broadcast is delivered
--- serially on the calling task.  Today a send_fn is a blocking
--- WebSocket.send_frame on a thread-per-socket backend, and on macOS loopback
--- concurrent writers serialize in the kernel: bench/ws_scale at 8000 island
--- sockets measured median fan-out 308-2251 ms with 1 worker against 324-3237
--- ms with 2 and 530-4477 ms with 4 (1 worker best in all 5 interleaved
--- rounds).  At 1000 sockets more workers help (about 50-98 ms with 1, 28-48
--- with 2, 23-45 with 4), but by tens of milliseconds, against hundreds lost
--- at 8000.  Raise the cap (`set_max_workers`, or
--- `Bastion.with_max_broadcast_workers`) once broadcasts use non-blocking
--- queued sends (`WebSocket.send_queued`, B7), when a worker only appends to a
--- queue and parallel delivery should pay off; re-measure with bench/ws_scale.
+-- The worker cap defaults to 2.  Island and channel send_fns queue their
+-- frame with WebSocket.send_queued (Bastion.WsSend): a send appends to the
+-- socket's send queue and returns, and a background task per socket writes
+-- it.  So under send_queued a broadcast's fan-out time is ENQUEUE time, not
+-- delivery time, and parallel workers speed up enqueueing, not delivery.
+-- bench/ws_scale on March main-0093b7b4, macOS arm64 (14 cores, shared
+-- machine), loopback, 2 server ports, 4 client processes, 5 pushes per run,
+-- 4 interleaved rounds; medians of the per-run medians, rounds started at
+-- load average above 100 left out:
+--
+--                     server fan-out ms (enqueue)   all_received_ms (delivery)
+--   N      config     1     2     4     8 workers   1     2     4     8 workers
+--   10000  blocking   168                           303
+--   10000  queued     168   105   67    56          283   276   559   648
+--   50000  blocking   3436                          19334
+--   50000  queued     2606  1049  945   340         15134 17841 15130 17105
+--
+-- ("blocking" is the old WebSocket.send_frame send_fn, 1 worker.)  Delivery
+-- -- the time until every client had the frame -- is what users see: at 10k
+-- it is the same with 1 or 2 workers and about twice as slow with 4 or 8 (in
+-- the low-load rounds 292/276 ms for 1-2 against 590/559 for 4 and 648/594
+-- for 8); at 50k it is 15-19 s in every configuration, bound by the 4
+-- Python client processes.  On loopback the clients share the server's
+-- CPUs, so more workers there also take CPU from delivery.  2 workers keep
+-- delivery at its best measured value while halving enqueue time, and hold
+-- 2 cores during a broadcast.  With blocking sends (before send_queued) more
+-- workers were slower: 8000 sockets measured 308-2251 ms with 1 worker
+-- against 324-3237 with 2 and 530-4477 with 4.  Re-measure with
+-- bench/ws_scale (PUBSUB_MAX_WORKERS) before changing the default, and judge
+-- by all_received_ms, not server_fanout_ms.
 -- A slow send_fn delays the rest of its own worker's range, not other ranges.
 -- The first range runs on the calling task and the rest on spawned tasks.
 -- A send_fn panic in the first range unwinds the caller, as on the serial
@@ -61,7 +79,7 @@
 --   -- Subscribe to a topic (typically done inside a WebSocket loop):
 --   let sub_id = "conn:" ++ conn_id ++ ":" ++ topic
 --   Bastion.PubSub.subscribe(topic, sub_id, fn event -> fn payload_json ->
---     WebSocket.send_frame(ws, TextFrame(make_frame(topic, event, payload_json)))
+--     Bastion.WsSend.send(ws, TextFrame(make_frame(topic, event, payload_json)))
 --   )
 --
 --   -- Or hold a handle instead of naming the subscription:
@@ -95,11 +113,11 @@ mod Bastion.PubSub do
   end
 
   doc """
-  The broadcast worker cap used when nothing sets one: 1.  Chosen from
+  The broadcast worker cap used when nothing sets one: 2.  Chosen from
   bench/ws_scale measurements; see the module header.
   """
   fn builtin_default_max_workers() : {Int | _ > 0} do
-    1
+    2
   end
 
   doc """

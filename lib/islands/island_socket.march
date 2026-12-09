@@ -79,6 +79,7 @@ mod IslandSocket do
   alias Bastion.PubSub as PubSub
   import Vault
   alias Bastion.WsLimit as WsLimit
+  alias Bastion.WsSend as WsSend
   alias Bastion.JsonEscape as JsonEscape
 
   -- ── SocketConfiguration ──────────────────────────────────────────────────────
@@ -600,10 +601,13 @@ mod IslandSocket do
   -- away") when the peer resets or vanishes. A panic in the loop skips the
   -- release (no HttpServer.try_call yet): see WsLimit.
   pfn run_socket(ws_sock : WsSocket, registry : Registry, limit_name : String) : Unit do
-    -- Send errors are ignored, never raised: this also runs as a PubSub
-    -- send_fn, which must not panic (a panic on a delivery worker exits the
-    -- process).
-    let out = fn frame -> WebSocket.send_frame(ws_sock, TextFrame(frame))
+    -- Every frame to the client is queued (WsSend.send), never waited for:
+    -- `out` is also every PubSub send_fn of this connection, so a peer that
+    -- stops reading must not hold up a broadcast. A peer that falls more than
+    -- the send queue cap behind is aborted with 1013: the recv below returns
+    -- Close at once and the loop ends through its Close arm. Send errors are
+    -- ignored, never raised: a panic on a delivery worker exits the process.
+    let out = fn frame -> WsSend.send(ws_sock, TextFrame(frame))
     WsLimit.hold(limit_name, fn -> ws_loop(ws_sock, out, empty_state(), registry))
   end
 
@@ -615,7 +619,7 @@ mod IslandSocket do
     end
     WsFrame.Close(_, _) -> unsubscribe_store(store)
     Ping -> do
-      WebSocket.send_frame(ws_sock, Pong)
+      WsSend.send(ws_sock, Pong)
       ws_loop(ws_sock, out, store, registry)
     end
     _ -> ws_loop(ws_sock, out, store, registry)

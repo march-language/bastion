@@ -1,0 +1,58 @@
+-- lib/channels/ws_send.march — server-to-client WebSocket sends that never
+-- wait on a slow peer, for the island and channel sockets.
+--
+-- ## Why
+--
+-- A broadcast calls every subscriber's send_fn in turn (PubSub delivers a
+-- range of subscribers on one task).  With `WebSocket.send_frame` a peer that
+-- stops reading parks that task once the kernel buffers fill, and everyone
+-- after it in the range waits.  `send` uses `WebSocket.send_queued` instead:
+-- the frame is appended to the socket's send queue (a background task writes
+-- what the kernel cannot take yet) and the caller moves on.
+--
+-- ## A peer that falls too far behind
+--
+-- The queue refuses a frame (`send_queued` returns false) once it holds more
+-- than `MARCH_WS_SENDQ_MAX` bytes (runtime default 1 MiB), or when the socket
+-- is closed.  `send` then calls `WebSocket.abort(socket, 1013, "send queue
+-- full")`, which never parks: it drops the queued frames, makes one
+-- non-blocking attempt to send that Close frame (a peer whose window is full
+-- usually does not get it), and shuts the socket down.  The connection's own
+-- loop, blocked in `WebSocket.recv`, gets `Close(1001)` at once and ends
+-- through its normal Close arm (unsubscribes, gives its WsLimit slot back);
+-- the runtime closes the TCP connection.  No timer, no per-connection state:
+-- `abort` on a socket that is already closed or aborted does nothing, so a
+-- broadcaster still holding an old topic snapshot can call `send` on a dead
+-- socket harmlessly.
+--
+-- ## wss://
+--
+-- Over TLS `send_queued` behaves like `send_frame` (stdlib/websocket.march):
+-- it may park the caller and the byte cap does not apply, so a slow wss://
+-- peer can still stall a broadcaster.  Plain ws:// (TLS terminated by a
+-- proxy in front of Bastion) never parks.
+
+mod Bastion.WsSend do
+  needs IO.WebSocket
+
+  doc """
+  Queue `frame` on `ws_sock` without waiting for the peer. When the socket's
+  queue refuses it (the peer is more than the queue cap behind, or the socket
+  is closed), abort the connection with 1013 "send queue full" (see the
+  module header). Never parks on plain ws:// and never panics, so it is safe
+  inside a PubSub send_fn.
+  """
+  fn send(ws_sock : WsSocket, frame : WsFrame) : () do
+    if WebSocket.send_queued(ws_sock, frame) do () else evict(ws_sock) end
+  end
+
+  doc """
+  End the connection now with Close(1013, "send queue full") without
+  waiting for the peer (`WebSocket.abort`). A no-op on a socket that is
+  already closed.
+  """
+  fn evict(ws_sock : WsSocket) : () do
+    let _ = WebSocket.abort(ws_sock, 1013, "send queue full")
+    ()
+  end
+end

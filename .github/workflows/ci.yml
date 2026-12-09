@@ -23,15 +23,21 @@ jobs:
       - uses: actions/checkout@v4
 
       # .march-version is the single pin. Until Bastion and March are versioned
-      # together it names a March main commit as `main-<sha>`; setup-march
-      # builds that commit from source. A release tag (vX.Y.Z) works too.
-      # Needs March main >= 0093b7b4: WebSockets on green threads
-      # (march-language/march#1460) and WebSocket.send_queued (#1458).
+      # together it names a March commit as `<label>-<sha>` (usually
+      # `main-<sha>`); setup-march builds that commit from source. A release
+      # tag (vX.Y.Z) or nightly-YYYYMMDD is passed through as is.
+      # Needs WebSockets on green threads (march-language/march#1460),
+      # WebSocket.send_queued (#1458) and WebSocket.abort (#1466).
       - name: Read the March pin
         id: pin
         run: |
           pin=$(tr -d '[:space:]' < .march-version)
-          echo "ref=${pin#main-}" >> "$GITHUB_OUTPUT"
+          case "$pin" in
+            v[0-9]*|nightly-*) ref="$pin" ;;   # release or nightly tag
+            *-*) ref="${pin##*-}" ;;           # <label>-<sha>: the commit
+            *) ref="$pin" ;;
+          esac
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
       - name: Set up March
         uses: march-language/setup-march@main
@@ -95,6 +101,12 @@ jobs:
 
       - name: Test
         run: forge test
+
+      # A WebSocket peer that stops reading must not delay a broadcast, and
+      # must be aborted (1013) once its send queue is full (Bastion.WsSend).
+      # About 20 s, most of it compiling the fixture.
+      - name: WebSocket slow-peer test
+        run: bash test/test_ws_slow_peer.sh
 
       - name: Generate a new app and build it
         run: ci/check_new_app.sh
