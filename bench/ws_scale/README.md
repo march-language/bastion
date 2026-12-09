@@ -73,23 +73,25 @@ rebuild:
 PUBSUB_MAX_WORKERS=2 PUSHES=5 ./run.sh ./island_bench 8000
 ```
 
-The default cap is **4**. Since broadcasts queue frames with
-`WebSocket.send_queued` (`Bastion.WsSend`), a worker only appends to a socket's
-send queue, so parallel delivery pays. Median `server_fanout_ms`, 2026-12-09,
-March main-0093b7b4, macOS arm64 14 cores (shared machine), `PORTS=9901,9902`,
-`PROCS=4`, `PUSHES=5`, 4 interleaved rounds (rounds at load average > 100 left
-out); the baseline is the same toolchain with the old blocking
-`WebSocket.send_frame` send_fns:
+The default cap is **2**. Since broadcasts queue frames with
+`WebSocket.send_queued` (`Bastion.WsSend`), `server_fanout_ms` measures
+**enqueue** time; delivery happens on per-socket background writers and is
+what `all_received_ms` measures. Judge a worker count by `all_received_ms`.
+2026-12-09, March main-0093b7b4, macOS arm64 14 cores (shared machine),
+`PORTS=9901,9902`, `PROCS=4`, `PUSHES=5`, 4 interleaved rounds (rounds at load
+average > 100 left out); "blocking" is the same toolchain with the old
+`WebSocket.send_frame` send_fns, 1 worker. Medians:
 
-| N | blocking, 1 worker | queued, 1 | 2 | 4 | 8 |
-|---|---|---|---|---|---|
-| 10000 | 168 | 168 | 105 | 67 | 56 |
-| 50000 | 3436 | 2606 | 1049 | 945 | 340 |
+| N | metric | blocking | queued 1 | 2 | 4 | 8 |
+|---|---|---|---|---|---|---|
+| 10000 | server_fanout_ms (enqueue) | 168 | 168 | 105 | 67 | 56 |
+| 10000 | all_received_ms (delivery) | 303 | 283 | 276 | 559 | 648 |
+| 50000 | server_fanout_ms (enqueue) | 3436 | 2606 | 1049 | 945 | 340 |
+| 50000 | all_received_ms (delivery) | 19334 | 15134 | 17841 | 15130 | 17105 |
 
-Median `all_received_ms` (client side; on loopback the clients share the
-server's CPUs): at 10000, 303 / 283 / 276 / 559 / 648; at 50000 15-19 s in every
-configuration (bound by the 4 Python client processes). See the
-`Bastion.PubSub` header for why the default is 4 and not 8.
+At 10k delivery is best with 1-2 workers and about twice as slow with 4-8
+(on loopback the clients share the server's CPUs); at 50k it is bound by the
+4 Python client processes. See the `Bastion.PubSub` header.
 
 ### Source ports
 

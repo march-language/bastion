@@ -313,8 +313,8 @@ describe "PubSubScale" do
   end
 
   test "default broadcast worker cap" do
-    assert (PubSub.builtin_default_max_workers() == 4)
-    assert (Bastion.opts_max_broadcast_workers(Bastion.default_opts(4000)) == 4)
+    assert (PubSub.builtin_default_max_workers() == 2)
+    assert (Bastion.opts_max_broadcast_workers(Bastion.default_opts(4000)) == 2)
     assert (Bastion.opts_max_broadcast_workers(Bastion.with_max_broadcast_workers(Bastion.default_opts(4000), 3)) == 3)
   end
 
