@@ -1,0 +1,184 @@
+-- lib/channels/topic_subs.march — a persistent, copy-on-write snapshot of one
+-- PubSub topic's subscribers.
+--
+-- Subscribers sit in a persistent vector (Array.PVec) in subscription order.
+-- Every change returns a new `Subs`; a snapshot a broadcast is reading is never
+-- touched, so a broadcast can fan out over index ranges while subscribers come
+-- and go. `remove` marks a slot `Dead` (the vector keeps its length, so a
+-- range handed to a worker stays valid); `compact` drops the dead slots and
+-- bumps the generation, which tells holders of old positions to search by id.
+--
+-- Ids come from a strictly increasing counter, so `add` always appends and the
+-- ids stay in strictly increasing order.  A dead slot keeps its id, so EVERY
+-- slot's id is ordered and the search by id is a binary search: a linear
+-- one made each removal through a pre-compaction handle O(n), and a mass
+-- teardown (every WebSocket closing) O(n^2). The behaviour is checked against
+-- the verified Bastion.PubSubModel in test/test_topic_subs.march.
+
+mod Bastion.TopicSubs do
+  import Bastion.PubSubModel
+
+  type Slot(f) = Live(Int, f) | Dead(Int)
+
+  -- (slots, live count, dead count, generation)
+  type Subs(f) = Subs(Array.PVec(Slot(f)), Int, Int, Int)
+
+  doc "A snapshot with no subscribers, at generation 0."
+  fn empty() : Subs(f) do
+    Subs(Array.empty(), 0, 0, 0)
+  end
+
+  doc "Append a live slot for `id`; returns the new snapshot and the slot's position."
+  fn add(s : Subs(f), id : Int, f : f) : (Subs(f), {Int | _ >= 0}) do
+    match s do
+    Subs(slots, live, dead, gen) ->
+      let pos = Array.length(slots)
+      (Subs(Array.push(slots, Live(id, f)), live + 1, dead, gen), pos)
+    end
+  end
+
+  pfn slot_id(sl : Slot(f)) : Int do
+    match sl do
+    Live(x, _) -> x
+    Dead(x) -> x
+    end
+  end
+
+  -- position in [lo, hi) of the live slot for `id`, or -1: a binary search,
+  -- since every slot's id (dead ones keep theirs) is strictly increasing.
+  -- Terminates: lo <= mid < hi, so each call shrinks [lo, hi).
+  @[no_warn_recursion]
+  pfn find_pos(slots : Array.PVec(Slot(f)), id : Int, lo : {Int | _ >= 0}, hi : Int) : Int do
+    if lo < hi do
+      let mid = lo + (hi - lo) / 2
+      let sl = Array.get(slots, mid)
+      let x = slot_id(sl)
+      if x == id do
+        match sl do
+        Live(_, _) -> mid
+        Dead(_) -> -1
+        end
+      else
+        if x < id do
+          find_pos(slots, id, mid + 1, hi)
+        else
+          find_pos(slots, id, lo, mid)
+        end
+      end
+    else
+      -1
+    end
+  end
+
+  -- mark the slot at `pos` dead when it is still live for `id`
+  pfn kill(s : Subs(f), id : Int, pos : Int) : Subs(f) do
+    match s do
+    Subs(slots, live, dead, gen) ->
+      if pos >= 0 && pos < Array.length(slots) do
+        match Array.get(slots, pos) do
+        Live(x, _) ->
+          if x == id do
+            Subs(Array.set(slots, pos, Dead(id)), live - 1, dead + 1, gen)
+          else
+            s
+          end
+        Dead(_) -> s
+        end
+      else
+        s
+      end
+    end
+  end
+
+  doc "Unsubscribe `id`. With the generation `gen` the position was issued under,
+this is an O(log n) set; once a compaction has moved the slots it falls back to
+a linear search by id. Removing an unknown or already-removed id changes nothing."
+  fn remove(s : Subs(f), id : Int, pos : {Int | _ >= 0}, gen : Int) : Subs(f) do
+    match s do
+    Subs(slots, _, _, g) ->
+      if g == gen do
+        kill(s, id, pos)
+      else
+        kill(s, id, find_pos(slots, id, 0, Array.length(slots)))
+      end
+    end
+  end
+
+  doc "Drop every dead slot and bump the generation."
+  fn compact(s : Subs(f)) : Subs(f) do
+    match s do
+    Subs(slots, live, _, gen) ->
+      let kept = Array.fold_left(slots, Array.empty(), fn (acc, sl) ->
+        match sl do
+        Live(_, _) -> Array.push(acc, sl)
+        Dead(_) -> acc
+        end)
+      Subs(kept, live, 0, gen + 1)
+    end
+  end
+
+  doc "Compact when dead slots outnumber live ones and there are more than 64."
+  fn maybe_compact(s : Subs(f)) : Subs(f) do
+    match s do
+    Subs(_, live, dead, _) ->
+      if dead > live && dead > 64 do compact(s) else s end
+    end
+  end
+
+  doc "Number of live subscribers."
+  fn live_count(s : Subs(f)) : {Int | _ >= 0} do
+    match s do
+    Subs(_, live, _, _) -> if live < 0 do 0 else live end
+    end
+  end
+
+  doc "Number of slots, live and dead."
+  fn slot_count(s : Subs(f)) : {Int | _ >= 0} do
+    match s do
+    Subs(slots, _, _, _) -> Array.length(slots)
+    end
+  end
+
+  doc "The generation positions are valid under; compaction bumps it."
+  fn generation(s : Subs(f)) : Int do
+    match s do
+    Subs(_, _, _, gen) -> gen
+    end
+  end
+
+  @[decreases(hi - i)]
+  @[no_warn_recursion]
+  pfn fold_go(slots : Array.PVec(Slot(f)), i : {Int | _ >= 0}, hi : Int, acc : b, g : b -> Int -> f -> b) : b do
+    if i < hi do
+      match Array.get(slots, i) do
+      Live(id, f) -> fold_go(slots, i + 1, hi, g(acc, id, f), g)
+      Dead(_) -> fold_go(slots, i + 1, hi, acc, g)
+      end
+    else
+      acc
+    end
+  end
+
+  doc "Fold `g` over the live subscribers in slots [lo, min(hi, slot_count)), in order."
+  fn fold_range(s : Subs(f), lo : {Int | _ >= 0}, hi : {Int | _ >= lo}, acc : b, g : b -> Int -> f -> b needs c) : b needs c do
+    match s do
+    Subs(slots, _, _, _) ->
+      let n = Array.length(slots)
+      fold_go(slots, lo, if hi < n do hi else n end, acc, g)
+    end
+  end
+
+  pfn to_slot(sl : Slot(f)) : MSlot do
+    match sl do
+    Live(id, _) -> MLive(id)
+    Dead(_) -> MDead
+    end
+  end
+
+  doc "The slots as the model's list (test bridge)."
+  fn to_model(s : Subs(f)) : List(MSlot) do
+    match s do
+    Subs(slots, _, _, _) -> List.map(Array.to_list(slots), to_slot)
+    end
+  end
+end

@@ -1,0 +1,104 @@
+---
+- name: Wait for first-boot cloud-init to finish (it holds the apt lock)
+  ansible.builtin.command: cloud-init status --wait
+  changed_when: false
+  failed_when: false
+
+- name: Install base packages
+  ansible.builtin.apt:
+    name:
+      - acl
+      - chrony
+      - curl
+      - git
+      - python3
+      - rsync
+    update_cache: true
+    cache_valid_time: 3600
+    lock_timeout: 600
+
+- name: Make sure chrony runs (all hosts share a wall clock for all_received_ms)
+  ansible.builtin.service:
+    name: chrony
+    state: started
+    enabled: true
+
+- name: Check whether ufw is installed
+  ansible.builtin.stat:
+    path: /usr/sbin/ufw
+  register: tune_ufw
+
+- name: Disable ufw (the DigitalOcean cloud firewall does the filtering; ufw would enable conntrack)
+  ansible.builtin.command: ufw --force disable
+  when: tune_ufw.stat.exists
+  changed_when: false
+
+- name: Kernel parameters
+  ansible.builtin.template:
+    src: 90-ws-scale.conf.j2
+    dest: /etc/sysctl.d/90-ws-scale.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Apply sysctl
+
+- name: Per-user file descriptor limits
+  ansible.builtin.template:
+    src: limits.conf.j2
+    dest: /etc/security/limits.d/90-ws-scale.conf
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Default systemd file descriptor limit
+  ansible.builtin.template:
+    src: systemd-system.conf.j2
+    dest: /etc/systemd/system.conf.d/90-ws-scale.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Re-exec systemd
+
+- name: Create the bench user
+  ansible.builtin.user:
+    name: "{{ bench_user }}"
+    home: "{{ bench_home }}"
+    shell: /bin/bash
+    create_home: true
+    system: false
+
+- name: Create bench directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ bench_user }}"
+    group: "{{ bench_user }}"
+    mode: "0755"
+  loop:
+    - "{{ bench_dir }}"
+    - "{{ state_dir }}"
+    - "{{ results_dir }}"
+
+- name: Apply sysctl settings now (before anything depends on them)
+  ansible.builtin.meta: flush_handlers
+
+- name: Check whether conntrack is loaded
+  ansible.builtin.stat:
+    path: /proc/sys/net/netfilter/nf_conntrack_max
+  register: tune_conntrack
+
+- name: Raise nf_conntrack_max now (conntrack must never be the bottleneck)
+  ansible.builtin.command: "sysctl -w net.netfilter.nf_conntrack_max={{ conntrack_max }}"
+  when: tune_conntrack.stat.exists
+  changed_when: true
+
+- name: Persist nf_conntrack_max (only matters if conntrack gets loaded later)
+  ansible.builtin.copy:
+    dest: /etc/sysctl.d/91-ws-scale-conntrack.conf
+    content: |
+      # Managed by Ansible (bench/ws_scale/deploy). The leading "-" makes
+      # `sysctl --system` ignore the error when nf_conntrack is not loaded.
+      -net.netfilter.nf_conntrack_max = {{ conntrack_max }}
+    owner: root
+    group: root
+    mode: "0644"

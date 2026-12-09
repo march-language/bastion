@@ -47,6 +47,12 @@
 --
 --   {"island":"Counter-1","type":"error","payload":{"code":"..."}}
 --
+--   {"type":"push","topic":"room:1","module":"Counter","html":"<...>","state":{...}}
+--     A channel broadcast. It names no island, so it is built once per
+--     (topic, module) and every subscribed connection is sent the same
+--     String; the browser applies it to every instance of that module on
+--     that topic.
+--
 -- A server-mode island whose update leaves its state unchanged gets no
 -- response at all (its render is a function of state).
 --
@@ -72,6 +78,8 @@ mod IslandSocket do
   import HttpServer
   alias Bastion.PubSub as PubSub
   import Vault
+  alias Bastion.WsLimit as WsLimit
+  alias Bastion.JsonEscape as JsonEscape
 
   -- ── SocketConfiguration ──────────────────────────────────────────────────────
 
@@ -83,16 +91,25 @@ mod IslandSocket do
   --                     always allowed.  A WebSocket handshake with no Origin
   --                     header, or one whose Origin is not on the list and
   --                     does not match the Host, is rejected with 403.
-  type SocketConfig = SocketConfig(String, List(String))
+  --   max_connections — how many sockets this endpoint holds open at once.
+  --                     0 means "unset": the process-wide `WsLimit.default_max()`
+  --                     applies (10_000, or `Opts.max_ws_connections` once
+  --                     BastionServer has started). `with_max_connections`
+  --                     sets an explicit limit, which always wins. An upgrade
+  --                     over the limit is answered with 503 and
+  --                     `Retry-After: 1`. Counted apart from
+  --                     `HttpServer.max_connections`; see `WsLimit`.
+  type SocketConfig = SocketConfig(String, List(String), Int)
+
 
   doc "Create a default config listening on /_bastion/ws with same-origin only."
   fn default_config() : SocketConfig do
-    SocketConfig("/_bastion/ws", Nil)
+    SocketConfig("/_bastion/ws", Nil, 0)
   end
 
   doc "Create a config with a custom WebSocket path (same-origin only)."
   fn make_config(path : String) : SocketConfig do
-    SocketConfig(path, Nil)
+    SocketConfig(path, Nil, 0)
   end
 
   doc """
@@ -103,20 +120,34 @@ mod IslandSocket do
     IslandSocket.make_config_with_origins("/_bastion/ws", ["https://admin.example.com"])
   """
   fn make_config_with_origins(path : String, origins : List(String)) : SocketConfig do
-    SocketConfig(path, origins)
+    SocketConfig(path, origins, 0)
   end
 
   doc "Return the path from a config."
   fn config_path(cfg : SocketConfig) : String do
     match cfg do
-    SocketConfig(p, _) -> p
+    SocketConfig(p, _, _) -> p
     end
   end
 
   doc "Return the allowed cross-origin list from a config."
   fn config_allowed_origins(cfg : SocketConfig) : List(String) do
     match cfg do
-    SocketConfig(_, os) -> os
+    SocketConfig(_, os, _) -> os
+    end
+  end
+
+  doc "Return a config with the open-socket limit replaced (n > 0)."
+  fn with_max_connections(cfg : SocketConfig, n : {Int | _ > 0}) : SocketConfig do
+    match cfg do
+    SocketConfig(p, os, _) -> SocketConfig(p, os, n)
+    end
+  end
+
+  doc "Return the effective open-socket limit: the explicit one, else the process-wide default."
+  fn config_max_connections(cfg : SocketConfig) : {Int | _ > 0} do
+    match cfg do
+    SocketConfig(_, _, n) -> if n > 0 do n else WsLimit.default_max() end
     end
   end
 
@@ -282,23 +313,37 @@ mod IslandSocket do
   -- Per-connection state: maps island instance IDs to their current state.
   -- Each entry caches its resolved handler, so a msg/child_event/optimistic
   -- frame never searches the registry, and records the channel topic the
-  -- island subscribed to, so destroy/close unsubscribe exactly that pair
-  -- (no global table scan).
+  -- island subscribed to.
+  --
+  -- The connection holds ONE PubSub subscription per (topic, module), however
+  -- many of its islands use it, refcounted by those islands: the first island
+  -- for a key subscribes, the last one destroyed (or moved to another topic)
+  -- unsubscribes, and close unsubscribes every handle still held. A broadcast
+  -- therefore reaches each connection once per module, as one push frame.
 
   -- IslandEntry(module_name, handler_opt, state_json, channel_topic)
   --   channel_topic is "" when the island has no channel.
   type IslandEntry = IslandEntry(String, Option(IslandHandler), String, String)
 
-  type IslandState = IslandState(List((String, IslandEntry)))
-  -- List of (instance_id, entry) pairs
+  -- IslandState(entries, subs)
+  --   entries : (instance_id, entry) pairs
+  --   subs    : ((topic, module), (subscription, islands using it)) pairs
+  type IslandState = IslandState(List((String, IslandEntry)), List(((String, String), (Bastion.PubSub.Subscription, Int))))
 
   pfn empty_state() : IslandState do
-    IslandState(Nil)
+    IslandState(Nil, Nil)
   end
 
   doc "Create an empty island state store. Used to initialise a fresh connection."
   fn empty_store() : IslandState do
-    IslandState(Nil)
+    IslandState(Nil, Nil)
+  end
+
+  doc "The number of PubSub subscriptions (one per (topic, module)) the store holds."
+  fn subscription_count(store : IslandState needs c) : {Int | _ >= 0} do
+    match store do
+    IslandState(_, subs) -> List.length(subs)
+    end
   end
 
   doc "Return true if the store has an island registered with the given instance ID."
@@ -311,7 +356,7 @@ mod IslandSocket do
 
   pfn put_island(store : IslandState, id : String, entry : IslandEntry) : IslandState do
     match store do
-    IslandState(entries) -> IslandState(put_entry(entries, id, entry))
+    IslandState(entries, subs) -> IslandState(put_entry(entries, id, entry), subs)
     end
   end
 
@@ -346,7 +391,7 @@ mod IslandSocket do
 
   pfn get_island(store : IslandState, id : String) : Option(IslandEntry) do
     match store do
-    IslandState(entries) -> get_entry(entries, id)
+    IslandState(entries, _) -> get_entry(entries, id)
     end
   end
 
@@ -360,8 +405,8 @@ mod IslandSocket do
 
   pfn remove_island(store : IslandState, id : String) : IslandState do
     match store do
-    IslandState(entries) ->
-      if has_entry(entries, id) do IslandState(remove_entry(entries, id)) else store end
+    IslandState(entries, subs) ->
+      if has_entry(entries, id) do IslandState(remove_entry(entries, id), subs) else store end
     end
   end
 
@@ -373,16 +418,107 @@ mod IslandSocket do
     end
   end
 
-  pfn entry_channel(entry : IslandEntry) : String do
-    match entry do
-    IslandEntry(_, _, _, topic) -> topic
+  -- The (topic, module) subscription key an island holds a reference to:
+  -- only an island with a channel and a registered handler subscribes.
+  pfn island_key(store : IslandState, id : String) : Option((String, String)) do
+    match get_island(store, id) do
+    Some(IslandEntry(module_name, Some(_), _, topic)) ->
+      if String.is_empty(topic) do None else Some((topic, module_name)) end
+    _ -> None
     end
   end
 
-  pfn island_channel(store : IslandState, id : String) : String do
+  pfn island_module(store : IslandState, id : String) : String do
     match get_island(store, id) do
-    Some(entry) -> entry_channel(entry)
-    None        -> ""
+    Some(IslandEntry(module_name, _, _, _)) -> module_name
+    None -> ""
+    end
+  end
+
+  -- ── Refcounted subscriptions ────────────────────────────────────────────
+
+  pfn find_sub(subs : List(((String, String), (Bastion.PubSub.Subscription, Int))), key : (String, String)) : Option((Bastion.PubSub.Subscription, Int)) do
+    match subs do
+    Nil -> None
+    Cons((k, v), rest) -> if k == key do Some(v) else find_sub(rest, key) end
+    end
+  end
+
+  -- Set `key`'s value, replacing in place or adding on the front.
+  pfn put_sub(subs : List(((String, String), (Bastion.PubSub.Subscription, Int))), key : (String, String), v : (Bastion.PubSub.Subscription, Int)) : List(((String, String), (Bastion.PubSub.Subscription, Int))) do
+    match find_sub(subs, key) do
+    None -> Cons((key, v), subs)
+    Some(_) -> replace_sub(subs, key, v)
+    end
+  end
+
+  pfn replace_sub(subs : List(((String, String), (Bastion.PubSub.Subscription, Int))), key : (String, String), v : (Bastion.PubSub.Subscription, Int)) : List(((String, String), (Bastion.PubSub.Subscription, Int))) do
+    match subs do
+    Nil -> Nil
+    Cons((k, old), rest) ->
+      if k == key do Cons((key, v), rest) else Cons((k, old), replace_sub(rest, key, v)) end
+    end
+  end
+
+  pfn drop_sub(subs : List(((String, String), (Bastion.PubSub.Subscription, Int))), key : (String, String)) : List(((String, String), (Bastion.PubSub.Subscription, Int))) do
+    match subs do
+    Nil -> Nil
+    Cons((k, v), rest) -> if k == key do rest else Cons((k, v), drop_sub(rest, key)) end
+    end
+  end
+
+  -- The subscription for `key`, if this connection holds one.
+  pfn store_sub(store : IslandState, key : (String, String)) : Option(Bastion.PubSub.Subscription) do
+    match store do
+    IslandState(_, subs) ->
+      match find_sub(subs, key) do
+      Some((sub, _)) -> Some(sub)
+      None -> None
+      end
+    end
+  end
+
+  -- Take a reference to island `id`'s key: subscribe on the first one.
+  pfn acquire(out : String -> Unit, store : IslandState, id : String) : IslandState do
+    match get_island(store, id) do
+    Some(IslandEntry(module_name, Some(handler), _, topic)) ->
+      if String.is_empty(topic) do
+        store
+      else
+        let key = (topic, module_name)
+        match store do
+        IslandState(entries, subs) ->
+          match find_sub(subs, key) do
+          Some((sub, n)) -> IslandState(entries, put_sub(subs, key, (sub, n + 1)))
+          None -> do
+            let sub = subscribe_push(out, topic, module_name, extract_render_fn(handler))
+            IslandState(entries, put_sub(subs, key, (sub, 1)))
+          end
+          end
+        end
+      end
+    _ -> store
+    end
+  end
+
+  -- Drop one reference to `key`: unsubscribe when it was the last.
+  pfn release(store : IslandState, key_opt : Option((String, String))) : IslandState do
+    match key_opt do
+    None -> store
+    Some(key) ->
+      match store do
+      IslandState(entries, subs) ->
+        match find_sub(subs, key) do
+        None -> store
+        Some((sub, n)) ->
+          if n <= 1 do
+            PubSub.unsubscribe_handle(sub)
+            IslandState(entries, drop_sub(subs, key))
+          else
+            IslandState(entries, put_sub(subs, key, (sub, n - 1)))
+          end
+        end
+      end
     end
   end
 
@@ -401,16 +537,28 @@ mod IslandSocket do
   fn plug(cfg : SocketConfig, registry : Registry needs c) : ((Conn needs c) -> (Conn needs (c, IO)) needs (c, IO)) do
     let socket_path = config_path(cfg)
     let allowed     = config_allowed_origins(cfg)
+    let max_conns   = config_max_connections(cfg)
+    let limit_name  = "island:" ++ socket_path
+    -- Open the counter now, on the thread that builds the plug, so the first
+    -- burst of upgrades never races to create it.
+    let _ = WsLimit.current(limit_name)
     fn conn -> do
       let req_path = HttpServer.path(conn)
       if req_path == socket_path do
         match origin_allowed(conn, allowed) do
-        true  -> do
-          -- A unique ID for this WebSocket connection namespaces its PubSub
-          -- subscription ids ("conn:<conn_id>:<island_id>").
-          let conn_id = Bastion.Crypto.generate_token(8)
-          WebSocket.upgrade(conn, fn ws_sock -> ws_loop(ws_sock, empty_state(), registry, conn_id))
-        end
+        true ->
+          -- The runtime drops an upgrade that carries no Sec-WebSocket-Key
+          -- without ever running the socket closure, so such a request must
+          -- not take a slot: a slot is only taken for an upgrade that will run.
+          if Option.is_none(HttpServer.get_req_header(conn, "sec-websocket-key")) do
+            HttpServer.send_resp(conn, 400, "missing Sec-WebSocket-Key")
+          else if WsLimit.acquire(limit_name, max_conns) do
+            WebSocket.upgrade(conn, fn ws_sock -> run_socket(ws_sock, registry, limit_name))
+          else
+            conn
+            |> HttpServer.put_resp_header("retry-after", "1")
+            |> HttpServer.send_resp(503, "too many websocket connections")
+          end end
         false -> HttpServer.send_resp(conn, 403, "origin not allowed")
         end
       else
@@ -447,43 +595,48 @@ mod IslandSocket do
 
   -- ── WebSocket loop ──────────────────────────────────────────────────────
 
-  pfn ws_loop(ws_sock : WsSocket, store : IslandState, registry : Registry, conn_id : String) : Unit do
+  -- Run one connection to its end, then give its slot back (WsLimit.hold). ws_loop returns
+  -- only after a Close frame, which the runtime also synthesises ("going
+  -- away") when the peer resets or vanishes. A panic in the loop skips the
+  -- release (no HttpServer.try_call yet): see WsLimit.
+  pfn run_socket(ws_sock : WsSocket, registry : Registry, limit_name : String) : Unit do
+    -- Send errors are ignored, never raised: this also runs as a PubSub
+    -- send_fn, which must not panic (a panic on a delivery worker exits the
+    -- process).
+    let out = fn frame -> WebSocket.send_frame(ws_sock, TextFrame(frame))
+    WsLimit.hold(limit_name, fn -> ws_loop(ws_sock, out, empty_state(), registry))
+  end
+
+  pfn ws_loop(ws_sock : WsSocket, out : String -> Unit, store : IslandState, registry : Registry) : Unit do
     match WebSocket.recv(ws_sock) do
     TextFrame(text) -> do
-      let new_store = handle_text(ws_sock, text, store, registry, conn_id)
-      ws_loop(ws_sock, new_store, registry, conn_id)
+      let new_store = handle_text(out, text, store, registry)
+      ws_loop(ws_sock, out, new_store, registry)
     end
-    WsFrame.Close(_, _) -> unsubscribe_store(store, conn_id)
+    WsFrame.Close(_, _) -> unsubscribe_store(store)
     Ping -> do
       WebSocket.send_frame(ws_sock, Pong)
-      ws_loop(ws_sock, store, registry, conn_id)
+      ws_loop(ws_sock, out, store, registry)
     end
-    _ -> ws_loop(ws_sock, store, registry, conn_id)
+    _ -> ws_loop(ws_sock, out, store, registry)
     end
   end
 
-  -- Drop every PubSub subscription this connection's islands hold. The store
-  -- knows each (topic, island) pair, so this is exact: no scan of the global
-  -- subscription table.
-  pfn unsubscribe_store(store : IslandState, conn_id : String) : Unit do
+  doc """
+  Drop every PubSub subscription the store holds. The live socket calls this
+  when the connection closes, including an abrupt close (the runtime turns a
+  reset or vanished peer into a Close frame), so no subscriber outlives its
+  connection. The store knows each handle: no scan of the global table.
+  """
+  fn unsubscribe_store(store : IslandState needs c) : Unit do
     match store do
-    IslandState(entries) ->
-      List.each(entries, fn pair ->
+    IslandState(_, subs) ->
+      List.each(subs, fn pair ->
         match pair do
-        (island_id, entry) -> do
-          let topic = entry_channel(entry)
-          if !(String.is_empty(topic)) do
-            let _ = PubSub.unsubscribe(topic, sub_id_for(conn_id, island_id))
-            ()
-          else () end
-        end
+        (_, (sub, _)) -> PubSub.unsubscribe_handle(sub)
         end
       )
     end
-  end
-
-  pfn sub_id_for(conn_id : String, island_id : String) : String do
-    "conn:" ++ conn_id ++ ":" ++ island_id
   end
 
   -- ── Message dispatch ────────────────────────────────────────────────────
@@ -493,73 +646,68 @@ mod IslandSocket do
   -- frame is parsed once; every response the messages produce goes back in
   -- ONE frame (a bare object when there is one, an array otherwise).
 
-  pfn handle_text(ws_sock : WsSocket, text : String, store : IslandState, registry : Registry, conn_id : String) : IslandState do
+  pfn handle_text(out : String -> Unit, text : String, store : IslandState, registry : Registry) : IslandState do
+    let (new_store, responses) = handle_frame(out, text, store, registry)
+    send_batch(out, responses)
+    new_store
+  end
+
+  -- Handle one frame with its PubSub effects; the responses, in order.
+  pfn handle_frame(out : String -> Unit, text : String, store : IslandState, registry : Registry) : (IslandState, List(String)) do
     match Json.parse(text) do
-    Err(_) -> store
+    Err(_) -> (store, Nil)
     Ok(parsed) -> do
       let (new_store, rev_responses) = match parsed do
-        JsonValue.Array(msgs) -> handle_many(ws_sock, msgs, store, registry, conn_id, Nil)
-        msg -> handle_one(ws_sock, msg, store, registry, conn_id, Nil)
+        JsonValue.Array(msgs) -> handle_many(out, msgs, store, registry, Nil)
+        msg -> handle_one(out, msg, store, registry, Nil)
         end
-      send_batch(ws_sock, List.reverse(rev_responses))
-      new_store
+      (new_store, List.reverse(rev_responses))
     end
     end
   end
 
-  pfn handle_many(ws_sock : WsSocket, msgs : List(JsonValue), store : IslandState, registry : Registry, conn_id : String, acc : List(String)) : (IslandState, List(String)) do
+  pfn handle_many(out : String -> Unit, msgs : List(JsonValue), store : IslandState, registry : Registry, acc : List(String)) : (IslandState, List(String)) do
     match msgs do
     Nil -> (store, acc)
     Cons(msg, rest) -> do
-      let (s2, acc2) = handle_one(ws_sock, msg, store, registry, conn_id, acc)
-      handle_many(ws_sock, rest, s2, registry, conn_id, acc2)
+      let (s2, acc2) = handle_one(out, msg, store, registry, acc)
+      handle_many(out, rest, s2, registry, acc2)
     end
     end
   end
 
   -- Handle one parsed message: the pure dispatch plus its PubSub effects.
   -- Responses are pushed onto `acc` (reversed).
-  pfn handle_one(ws_sock : WsSocket, msg : JsonValue, store : IslandState, registry : Registry, conn_id : String, acc : List(String)) : (IslandState, List(String)) do
+  pfn handle_one(out : String -> Unit, msg : JsonValue, store : IslandState, registry : Registry, acc : List(String)) : (IslandState, List(String)) do
     let msg_type  = json_string_field(msg, "type")
     let island_id = json_string_field(msg, "island")
     match msg_type do
     -- ── channel_push: client→server LWW state sync ──────────────────────
-    -- Broadcast to the topic's other subscribers, excluding the sender.
-    -- Does not touch server-side island state.
+    -- Broadcast to the topic's other subscribers, excluding this
+    -- connection's subscription for (topic, module). Does not touch
+    -- server-side island state.
     "channel_push" -> do
       let topic = json_string_field(msg, "topic")
       if !(String.is_empty(topic)) do
-        let _ = PubSub.broadcast_from(sub_id_for(conn_id, island_id), topic, "island_state", extract_payload(msg))
-        ()
+        match store_sub(store, (topic, island_module(store, island_id))) do
+        Some(sub) -> PubSub.broadcast_from_handle(sub, "island_state", extract_payload(msg))
+        None -> PubSub.broadcast(topic, "island_state", extract_payload(msg))
+        end
       else () end
       (store, acc)
     end
     "destroy" -> do
-      let topic = island_channel(store, island_id)
-      if !(String.is_empty(topic)) do
-        let _ = PubSub.unsubscribe(topic, sub_id_for(conn_id, island_id))
-        ()
-      else () end
-      (handle_destroy(island_id, store), acc)
+      let key = island_key(store, island_id)
+      (release(handle_destroy(island_id, store), key), acc)
     end
     "init" -> do
       -- A re-init (reconnect, re-hydration) may move the island to another
-      -- topic: drop the old subscription first.
-      let old_topic = island_channel(store, island_id)
-      let (new_store, responses) = dispatch_msg(msg, msg_type, island_id, store, registry)
-      let new_topic = island_channel(new_store, island_id)
-      if !(String.is_empty(old_topic)) && old_topic != new_topic do
-        let _ = PubSub.unsubscribe(old_topic, sub_id_for(conn_id, island_id))
-        ()
-      else () end
-      if !(String.is_empty(new_topic)) do
-        match get_island(new_store, island_id) do
-        Some(IslandEntry(module_name, Some(handler), _, _)) ->
-          subscribe_island(ws_sock, conn_id, island_id, module_name, new_topic, handler)
-        _ -> ()
-        end
-      else () end
-      (new_store, push_all(responses, acc))
+      -- topic or module: move its reference too.
+      let old_key = island_key(store, island_id)
+      let (s1, responses) = dispatch_msg(msg, msg_type, island_id, store, registry)
+      let new_key = island_key(s1, island_id)
+      let s2 = if old_key == new_key do s1 else acquire(out, release(s1, old_key), island_id) end
+      (s2, push_all(responses, acc))
     end
     _ -> do
       let (new_store, responses) = dispatch_msg(msg, msg_type, island_id, store, registry)
@@ -575,60 +723,55 @@ mod IslandSocket do
     end
   end
 
-  -- Subscribe an island instance to its channel topic. Every push to the
-  -- topic is a state update: re-render and send one update frame.
-  --
-  -- All subscribers of the same module on a topic receive the same payload,
-  -- so the rendered HTML is shared through a short-lived cache keyed by
-  -- module + topic: a broadcast to N connections renders once, not N times.
-  pfn subscribe_island(ws_sock : WsSocket, conn_id : String, island_id : String, module_name : String, topic : String, handler : IslandHandler) : Unit do
-    let render_fn = extract_render_fn(handler)
-    let cache_key = module_name ++ "|" ++ topic
-    let send_fn = fn (_event, payload_json) -> do
-      let html = render_cached(cache_key, render_fn, payload_json)
-      WebSocket.send_frame(ws_sock, TextFrame(make_update_json(island_id, html, payload_json)))
-    end
-    let _ = PubSub.subscribe(topic, sub_id_for(conn_id, island_id), send_fn)
-    ()
+  -- Subscribe this connection to (topic, module). Every broadcast to the
+  -- topic is a state update for every island of the module: send one push
+  -- frame. Each subscriber's send_fn gets the same frame String from the
+  -- push cache, so a broadcast to N connections renders and escapes once.
+  pfn subscribe_push(out : String -> Unit, topic : String, module_name : String, render_fn : String -> String) : Bastion.PubSub.Subscription do
+    PubSub.subscribe_handle(topic, fn (_event, payload_json) ->
+      out(push_frame_cached(topic, module_name, render_fn, payload_json)))
   end
 
-  -- Vault table: "module|topic" (module names cannot contain |) → (payload_json, html) of the last push.
-  let render_cache_table = "_bastion_island_render_cache"
+  -- Vault table: "module|topic" (module names cannot contain |) → (payload_json, frame) of the last push.
+  let push_cache_table = "_bastion_island_push_cache"
 
-  -- Long enough to cover one fan-out; short so idle topics don't pin HTML.
-  let render_cache_ttl_secs = 2
+  -- Long enough to cover one fan-out; short so idle topics don't pin frames.
+  let push_cache_ttl_secs = 2
 
-  pfn render_cache() : Vault((String, String)) do
-    Authority.must(Vault.open(render_cache_table))
+  pfn push_cache() : Vault((String, String)) do
+    Authority.must(Vault.open(push_cache_table))
   end
 
-  pfn render_cached(key : String, render_fn : String -> String, payload_json : String) : String do
-    let table = render_cache()
+  -- The push frame for `payload_json` on (topic, module): the cached String
+  -- when the last push there carried the same payload, else a fresh one.
+  pfn push_frame_cached(topic : String, module_name : String, render_fn : String -> String, payload_json : String) : String do
+    let table = push_cache()
+    let key = module_name ++ "|" ++ topic
     match Vault.get(table, key) do
-    Some((cached_payload, cached_html)) ->
+    Some((cached_payload, cached_frame)) ->
       if cached_payload == payload_json do
-        cached_html
+        cached_frame
       else
-        render_and_cache(table, key, render_fn, payload_json)
+        push_and_cache(table, key, topic, module_name, render_fn, payload_json)
       end
-    None -> render_and_cache(table, key, render_fn, payload_json)
+    None -> push_and_cache(table, key, topic, module_name, render_fn, payload_json)
     end
   end
 
-  pfn render_and_cache(table : Vault((String, String)), key : String, render_fn : String -> String, payload_json : String) : String do
-    let html = render_fn(payload_json)
-    let _ = Vault.set_ttl(table, key, (payload_json, html), render_cache_ttl_secs)
-    html
+  pfn push_and_cache(table : Vault((String, String)), key : String, topic : String, module_name : String, render_fn : String -> String, payload_json : String) : String do
+    let frame = make_push_json(topic, module_name, render_fn(payload_json), payload_json)
+    let _ = Vault.set_ttl(table, key, (payload_json, frame), push_cache_ttl_secs)
+    frame
   end
 
   -- Send all responses as ONE frame: a single object as-is, several as a
   -- JSON array. One frame = one write syscall and one JSON.parse in the
   -- browser, however many islands a message touched.
-  pfn send_batch(ws_sock : WsSocket, msgs : List(String)) : Unit do
+  pfn send_batch(out : String -> Unit, msgs : List(String)) : Unit do
     match msgs do
     Nil -> ()
-    Cons(m, Nil) -> WebSocket.send_frame(ws_sock, TextFrame(m))
-    _ -> WebSocket.send_frame(ws_sock, TextFrame("[" ++ String.join(msgs, ",") ++ "]"))
+    Cons(m, Nil) -> out(m)
+    _ -> out("[" ++ String.join(msgs, ",") ++ "]")
     end
   end
 
@@ -784,6 +927,18 @@ mod IslandSocket do
     dispatch_text(text, store, registry)
   end
 
+  doc """
+  Process one client frame like the live socket does, PubSub effects
+  included: channel islands subscribe (one refcounted subscription per
+  (topic, module)), destroy releases, and every push frame for the store's
+  subscriptions is passed to `out`. Returns the new store and the responses
+  (the live socket sends them back as one frame). Call `unsubscribe_store`
+  when done, as the socket does on close.
+  """
+  fn process_msg_live_for_test(text : String, store : IslandState needs c, registry : Registry needs c, out : String -> Unit needs c) : ((IslandState needs c), List(String)) needs c do
+    handle_frame(out, text, store, registry)
+  end
+
   -- Extract the render function from an IslandHandler.
   pfn extract_render_fn(h : IslandHandler) : (String -> String) do
     match h do
@@ -799,6 +954,12 @@ mod IslandSocket do
   --     State only (the browser rendered locally, or no handler is known).
   --   {"island":id,"type":"merge","html":"…","payload":{…}}
   --   {"island":id,"type":"error","payload":{"code":"…"}}
+  --   {"type":"push","topic":T,"module":M,"html":"…","state":{…}}
+  --     No island field: byte-identical for every subscriber of (T, M).
+
+  pfn make_push_json(topic : String, module_name : String, html : String, state_json : String) : String do
+    "{\"type\":\"push\",\"topic\":" ++ json_string(topic) ++ ",\"module\":" ++ json_string(module_name) ++ ",\"html\":" ++ json_string(html) ++ ",\"state\":" ++ state_json ++ "}"
+  end
 
   pfn make_update_json(island_id : String, html : String, state_json : String) : String do
     make_update_full_json(island_id, html, state_json, false)
@@ -854,7 +1015,7 @@ mod IslandSocket do
   -- `s` as a quoted JSON string. Rendered HTML spans lines, and a raw newline
   -- or tab inside a string makes the browser reject the whole frame.
   pfn json_string(s : String) : String do
-    Json.to_string(Json.encode_string(s))
+    JsonEscape.quote(s)
   end
 
 end

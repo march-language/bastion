@@ -1,0 +1,49 @@
+---
+# Copy every result JSON from the server host into results_local (a directory).
+#   ansible-playbook results.yml -e results_local=/abs/path/bench/ws_scale/results/<timestamp>
+- name: Fetch bench results
+  hosts: server
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Find result files
+      ansible.builtin.find:
+        paths: "{{ results_dir }}"
+        patterns: "*.json"
+      register: found
+
+    - name: Fetch them
+      ansible.builtin.fetch:
+        src: "{{ item.path }}"
+        dest: "{{ results_local }}/"
+        flat: true
+      loop: "{{ found.files }}"
+      loop_control:
+        label: "{{ item.path | basename }}"
+
+    - name: Fetch the server journal for the run
+      ansible.builtin.shell: journalctl -u ws-bench --no-pager > {{ state_dir }}/ws-bench.journal.log
+      changed_when: true
+
+    - name: Fetch the journal file
+      ansible.builtin.fetch:
+        src: "{{ state_dir }}/ws-bench.journal.log"
+        dest: "{{ results_local }}/ws-bench.journal.log"
+        flat: true
+
+- name: Fetch client journals (present only after a failed run)
+  hosts: clients
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Check for a saved journal
+      ansible.builtin.stat:
+        path: "{{ state_dir }}/ws-load.journal.log"
+      register: client_journal
+
+    - name: Fetch it
+      ansible.builtin.fetch:
+        src: "{{ state_dir }}/ws-load.journal.log"
+        dest: "{{ results_local }}/{{ inventory_hostname }}.ws-load.journal.log"
+        flat: true
+      when: client_journal.stat.exists

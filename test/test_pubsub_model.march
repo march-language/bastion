@@ -1,0 +1,38 @@
+-- test/test_pubsub_model.march — example cases for Bastion.PubSubModel.
+-- The lemmas in lib/channels/pubsub_model.march carry the proofs; these pin
+-- a few concrete results.
+
+mod TestPubSubModel do
+
+alias Bastion.PubSubModel as M
+
+describe "PubSubModel" do
+  test "subscribe appends in order" do
+    assert (M.mlive(M.msubscribe(M.msubscribe([], 1), 2)) == [1, 2])
+  end
+
+  test "unsubscribe removes only that subscriber" do
+    assert (M.mlive(M.munsubscribe(M.msubscribe(M.msubscribe([], 1), 2), 1)) == [2])
+  end
+
+  test "unsubscribe keeps the slot count; compact drops dead slots" do
+    let s = M.munsubscribe(M.msubscribe(M.msubscribe([], 1), 2), 1)
+    assert (List.length(s) == 2)
+    assert (List.length(M.mcompact(s)) == 1)
+    assert (M.mlive(M.mcompact(s)) == [2])
+  end
+
+  test "except skips the sender" do
+    assert (M.mexcept([1, 2, 3], 2) == [1, 3])
+  end
+
+  test "ranges splits into size-bounded chunks" do
+    assert (M.ranges(0, 1100, 512) == [(0, 512), (512, 1024), (1024, 1100)])
+  end
+
+  test "ranges of an empty interval is empty" do
+    assert (M.ranges(5, 5, 512) == [])
+  end
+end
+
+end

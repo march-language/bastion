@@ -1,0 +1,126 @@
+-- lib/security/ws_limit.march — a connection limit for upgraded WebSockets.
+--
+-- ## Why a separate limit
+--
+-- STEP 1 FINDING (verified 2026-12-08, March v0.9.0): upgraded WebSockets do
+-- NOT count toward `HttpServer.max_connections` on the default event-loop
+-- server. Measured: a server built with `HttpServer.max_connections(1000)`
+-- accepted 3000 island WebSockets (all 3000 subscribed). Source agrees:
+-- `march_evloop_server_listen(port, pipeline)` never receives max_conns, and
+-- on upgrade `detach_conn` hands the fd to a detached `ws_handler_thread`
+-- (runtime/march_http_evloop.c). Only the fallback thread pool
+-- (`MARCH_HTTP_EVLOOP=0`) reads max_conns, and there a WebSocket occupies a
+-- pool worker for its whole life, so it does count (with max_connections(1000)
+-- and 3000 sockets that mode stalled past 1000). Bastion therefore does not
+-- add the WebSocket budget to `HttpServer.max_connections`; a deployment that
+-- opts into `MARCH_HTTP_EVLOOP=0` must size max_connections for its sockets.
+-- Each WebSocket costs an OS thread and ~215 KB, so they need a limit of their
+-- own: without one, a flood of upgrades exhausts memory/threads long before
+-- the HTTP limit would notice.
+--
+-- ## Usage
+--
+--   if WsLimit.acquire("islands", 10000) do
+--     ... run the socket ...
+--     WsLimit.release("islands")
+--   else
+--     503 Service Unavailable, Retry-After: 1
+--   end
+--
+-- The count lives in a Vault and is moved with the atomic `Vault.incr`, so
+-- upgrades racing on different event-loop threads can never over-admit: every
+-- acquirer gets a distinct post-increment value, and only those <= max are
+-- admitted. (`Vault.update` is not atomic and would not give this.)
+--
+-- The sequential specification, with its laws proved, is `WsLimitModel`.
+--
+-- ## Release on every exit
+--
+-- A slot is released when the socket loop ends. The loop ends on a Close
+-- frame, and the runtime delivers one on every ordinary way a connection dies:
+-- `march_ws_recv` turns any failed read (peer FIN, TCP reset, read error) into
+-- `Close(1001, "going away")` (runtime/march_http.c, `closed:` label), which
+-- the loops match like a client-sent Close. Known gap: a panic inside a loop
+-- body kills the handler thread without running the release (there is no
+-- `HttpServer.try_call` yet to wrap it), so that slot leaks until restart.
+-- `current` makes a leak visible; recovery needs the panic-recovery primitive.
+
+mod Bastion.WsLimit do
+  needs IO.Mut
+
+  let table_name = "bastion:ws_limit"
+
+  let default_key = "_default_max"
+
+  doc "The ceiling used when nothing sets one: 10_000."
+  fn builtin_default_max() : {Int | _ > 0} do
+    10000
+  end
+
+  doc """
+  The process-wide default ceiling for one WebSocket endpoint: the value last
+  recorded by `set_default_max` (`BastionServer` records `Opts.max_ws_connections`
+  at startup), or 10_000 when none was recorded. Endpoints without an explicit
+  limit read it when their plug is built.
+  """
+  fn default_max() : {Int | _ > 0} do
+    let n = Vault.get_or(table(), default_key, 0)
+    if n > 0 do n else builtin_default_max() end
+  end
+
+  doc "Record the process-wide default ceiling (n > 0). Explicit per-endpoint limits still win."
+  fn set_default_max(n : {Int | _ > 0}) : Unit do
+    Vault.set(table(), default_key, n)
+  end
+
+  pfn table() : Vault(Int) do
+    Authority.must(Vault.open(table_name))
+  end
+
+  doc """
+  Try to take a connection slot in the counter `name`. True when the number
+  of held slots was below `max` (the caller now holds one and must `release`
+  it), false when the limit is reached (nothing is held).
+  """
+  fn acquire(name : String, max : {Int | _ > 0}) : Bool do
+    let t = table()
+    let n = Vault.incr(t, name, 1)
+    if n > max do
+      let _ = Vault.incr(t, name, -1)
+      false
+    else
+      true
+    end
+  end
+
+  doc """
+  Give back a slot taken by `acquire`. An unmatched release cannot push the
+  count below zero: a negative result is moved straight back to 0.
+  """
+  fn release(name : String) : Unit do
+    let t = table()
+    let n = Vault.incr(t, name, -1)
+    if n < 0 do
+      let _ = Vault.incr(t, name, 0 - n)
+      ()
+    else
+      ()
+    end
+  end
+
+  doc """
+  Run `body` (a socket loop) to its end, then release the slot `name` that
+  the caller took with `acquire`. Every socket loop returns only when its
+  connection is over, so this is the single place a slot is given back.
+  """
+  fn hold(name : String, body : () -> Unit needs c) : Unit needs c do
+    body()
+    release(name)
+  end
+
+  doc "How many slots the counter `name` currently holds."
+  fn current(name : String) : {Int | _ >= 0} do
+    let n = Vault.get_or(table(), name, 0)
+    if n < 0 do 0 else n end
+  end
+end

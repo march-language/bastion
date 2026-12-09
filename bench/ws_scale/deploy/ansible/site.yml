@@ -1,0 +1,21 @@
+---
+# Provision every droplet: kernel tuning everywhere, load generator on the
+# clients, March toolchain + Bastion bench server on the server.
+- name: Tune kernel and limits on every host
+  hosts: all
+  become: true
+  roles:
+    - tune
+
+- name: Install the load generator
+  hosts: clients
+  become: true
+  roles:
+    - loadgen
+
+- name: Build March and the bench server
+  hosts: server
+  become: true
+  roles:
+    - march
+    - server

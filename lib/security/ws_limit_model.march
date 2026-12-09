@@ -1,0 +1,79 @@
+-- lib/security/ws_limit_model.march — pure model of the WebSocket connection
+-- limit counter, with its laws proved as lemmas.
+--
+-- `Bastion.WsLimit` keeps the live count in a Vault with atomic `incr`; this
+-- module is the sequential specification of what that counter does:
+--
+--   acquire_m  admits a connection iff count < max, and counts it
+--   release_m  uncounts one connection, floored at zero
+--
+-- The lemmas state the invariants the real counter must keep: the count never
+-- exceeds the maximum, a full limiter refuses, and a release undoes an
+-- acquire exactly.
+
+mod Bastion.WsLimitModel do
+  cap verified
+
+  -- (count, max)
+  type LimitState = LimitState(Int, Int)
+
+  doc "The number of connections currently counted."
+  fn count_of(s : LimitState) : Int do
+    match s do
+    LimitState(c, _) -> c
+    end
+  end
+
+  doc "First component of a pair."
+  fn fst(p : (Bool, LimitState)) : Bool do
+    match p do
+    (b, _) -> b
+    end
+  end
+
+  doc "Second component of a pair."
+  fn snd(p : (Bool, LimitState)) : LimitState do
+    match p do
+    (_, s) -> s
+    end
+  end
+
+  doc "Admit a connection iff there is room; the count goes up by one on success."
+  fn acquire_m(s : LimitState) : (Bool, LimitState) do
+    match s do
+    LimitState(c, m) ->
+      if c < m do
+        (true, LimitState(c + 1, m))
+      else
+        (false, s)
+      end
+    end
+  end
+
+  doc "Uncount one connection, never going below zero."
+  fn release_m(s : LimitState) : LimitState do
+    match s do
+    LimitState(c, m) ->
+      if c > 0 do
+        LimitState(c - 1, m)
+      else
+        s
+      end
+    end
+  end
+
+  @[lemma]
+  fn acquire_bounded(c : {Int | _ >= 0}, m : {Int | _ > 0 && _ >= c}) : {Unit | count_of(snd(acquire_m(LimitState(c, m)))) <= m} do
+    ()
+  end
+
+  @[lemma]
+  fn acquire_refuses_at_max(m : {Int | _ > 0}) : {Unit | fst(acquire_m(LimitState(m, m))) == false} do
+    ()
+  end
+
+  @[lemma]
+  fn release_after_acquire(c : {Int | _ >= 0}, m : {Int | _ > c}) : {Unit | release_m(snd(acquire_m(LimitState(c, m)))) == LimitState(c, m)} do
+    ()
+  end
+end

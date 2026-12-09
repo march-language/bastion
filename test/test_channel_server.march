@@ -1,0 +1,89 @@
+-- test/test_channel_server.march — ChannelServer holds exact PubSub handles.
+
+mod TestChannelServer do
+
+needs IO.Mut
+needs IO.Spawn
+
+alias Bastion.PubSub as PubSub
+alias Bastion.Channel as Chan
+alias Bastion.ChannelServer as ChannelServer
+
+pfn noop(_ev, _p) do () end
+
+pfn join_topic(topic, conn_id, active) do
+  let cc0 = Chan.new_conn(topic, conn_id, fn (ev, p) -> noop(ev, p))
+  let sub = PubSub.subscribe_handle_named(topic, Chan.sub_id(cc0, topic), fn (ev, p) -> noop(ev, p))
+  let cc = cc0
+  Cons((topic, Chan.with_sub(cc, sub), sub), active)
+end
+
+describe "ChannelServer subscription handles" do
+  test "closing a connection that joined 3 topics leaves each with 0 subscribers" do
+    let a0 = join_topic("b6:a", "c1", [])
+    let a1 = join_topic("b6:b", "c1", a0)
+    let a2 = join_topic("b6:c", "c1", a1)
+    assert (PubSub.subscriber_count("b6:a") == 1)
+    assert (PubSub.subscriber_count("b6:b") == 1)
+    assert (PubSub.subscriber_count("b6:c") == 1)
+    ChannelServer.unsubscribe_active(a2)
+    assert (PubSub.subscriber_count("b6:a") == 0)
+    assert (PubSub.subscriber_count("b6:b") == 0)
+    assert (PubSub.subscriber_count("b6:c") == 0)
+  end
+
+  test "closing one connection leaves another's subscription on the same topic" do
+    let a = join_topic("b6:shared", "c1", [])
+    let b = join_topic("b6:shared", "c2", [])
+    assert (PubSub.subscriber_count("b6:shared") == 2)
+    ChannelServer.unsubscribe_active(a)
+    assert (PubSub.subscriber_count("b6:shared") == 1)
+    ChannelServer.unsubscribe_active(b)
+    assert (PubSub.subscriber_count("b6:shared") == 0)
+  end
+
+  test "Chan.broadcast_from still excludes the sender" do
+    let c = Authority.must(Vault.open("b6_counts"))
+    let sub1 = PubSub.subscribe_handle("b6:ex", fn (_e, _p) ->
+      let _ = Vault.incr(c, "s1", 1)
+      ())
+    let _sub2 = PubSub.subscribe_handle("b6:ex", fn (_e, _p) ->
+      let _ = Vault.incr(c, "s2", 1)
+      ())
+    let cc = Chan.with_sub(Chan.new_conn("b6:ex", "c1", fn (ev, p) -> noop(ev, p)), sub1)
+    let _ = Chan.broadcast_from(cc, "b6:ex", "ev", "{}")
+    assert (Vault.get_or(c, "s1", 0) == 0)
+    assert (Vault.get_or(c, "s2", 0) == 1)
+  end
+
+  test "broadcast_from on another joined topic excludes the sender; names die on close" do
+    let c = Authority.must(Vault.open("b6_counts2"))
+    let counting = fn key -> fn (_e, _p) ->
+      let _ = Vault.incr(c, key, 1)
+      ()
+    let ccA = Chan.new_conn("b6:A", "c9", fn (ev, p) -> noop(ev, p))
+    let ccB = Chan.new_conn("b6:B", "c9", fn (ev, p) -> noop(ev, p))
+    let subA = PubSub.subscribe_handle_named("b6:A", Chan.sub_id(ccA, "b6:A"), counting("a"))
+    let subB = PubSub.subscribe_handle_named("b6:B", Chan.sub_id(ccB, "b6:B"), counting("b"))
+    let _other = PubSub.subscribe_handle_named("b6:B", "conn:other:b6:B", counting("other"))
+    let ccA2 = Chan.with_sub(ccA, subA)
+    let _ = Chan.broadcast_from(ccA2, "b6:B", "ev", "{}")
+    assert (Vault.get_or(c, "b", 0) == 0)
+    assert (Vault.get_or(c, "other", 0) == 1)
+    PubSub.unsubscribe_handle(subA)
+    PubSub.unsubscribe_handle(subB)
+    assert (PubSub.subscriber_count("b6:A") == 0)
+    assert (PubSub.subscriber_count("b6:B") == 1)
+    -- the name is gone: a fresh subscription under the same sub_id works and is excluded
+    let subB2 = PubSub.subscribe_handle_named("b6:B", Chan.sub_id(ccB, "b6:B"), counting("b2"))
+    assert (PubSub.subscriber_count("b6:B") == 2)
+    let _ = Chan.broadcast_from(ccA2, "b6:B", "ev", "{}")
+    assert (Vault.get_or(c, "b2", 0) == 0)
+    assert (Vault.get_or(c, "other", 0) == 2)
+    PubSub.unsubscribe_handle(subB2)
+    PubSub.unsubscribe("b6:B", "conn:other:b6:B")
+    assert (PubSub.subscriber_count("b6:B") == 0)
+  end
+end
+
+end

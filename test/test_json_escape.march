@@ -1,0 +1,77 @@
+-- test/test_json_escape.march — Bastion.JsonEscape.quote must produce exactly
+-- the bytes of Json.to_string(Json.encode_string(s)), whichever path it takes.
+
+mod TestJsonEscape do
+
+alias Bastion.JsonEscape as JsonEscape
+
+pfn reference(s : String) : String do
+  Json.to_string(Json.encode_string(s))
+end
+
+pfn same(s : String) : Bool do
+  JsonEscape.quote(s) == reference(s)
+end
+
+-- `n` copies of `s` joined.
+pfn repeat(s : String, n : Int) : String do
+  String.join(List.map(List.range(0, n), fn _ -> s), "")
+end
+
+-- 4 KB of island HTML with nothing to escape.
+pfn plain_html() : String do
+  String.slice(repeat("<div class=a><span>hello world 123</span></div>", 90), 0, 4096)
+end
+
+describe "JsonEscape" do
+  test "empty string" do
+    assert (same(""))
+  end
+
+  test "control characters" do
+    assert (same("\n\t\r"))
+    assert (same("a" ++ char_from_int(1) ++ "b" ++ char_from_int(31)))
+  end
+
+  test "quote and backslash" do
+    assert (same("say \"hi\""))
+    assert (same("back\\slash"))
+  end
+
+  test "15, 16 and 17 byte ASCII strings" do
+    assert (same("abcdefghijklmno"))
+    assert (same("abcdefghijklmnop"))
+    assert (same("abcdefghijklmnopq"))
+  end
+
+  test "an escape in the tail after the last full chunk" do
+    assert (same("abcdefghijklmnop\""))
+    assert (same("abcdefghijklmnopqrstuvwxyz0123\n"))
+  end
+
+  test "an escape in the first byte of a later chunk" do
+    assert (same("abcdefghijklmnop\\abcdefghijklmno"))
+  end
+
+  test "4 KB HTML" do
+    let h = plain_html()
+    assert (String.byte_size(h) == 4096)
+    assert (JsonEscape.quote(h) == "\"" ++ h ++ "\"")
+    assert (same(h))
+  end
+
+  test "multi-line HTML" do
+    assert (same("<div class=\"a\">\n\t<p>one \\ two</p>\r\n</div>"))
+  end
+
+  test "UTF-8" do
+    assert (same("é漢🙂"))
+    assert (same(repeat("é漢🙂", 6)))
+  end
+
+  test "matches Json.encode_string on generated strings" do
+    Check.all(Gen.string(), fn s -> same(s))
+  end
+end
+
+end

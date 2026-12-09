@@ -1,0 +1,45 @@
+---
+# Values here are the defaults for every host. Terraform writes the tf_*
+# variables into inventory.ini; override anything with `-e name=value`
+# (the Makefile forwards MARCH_REF).
+
+# --- March toolchain (built from source on the server droplet) --------------
+march_repo: https://github.com/march-language/march.git
+# Must contain the green-thread WebSocket runtime work (A1/A2). Until it ships
+# in a release this is the perf/ws-green-threads branch. v0.9.0 (Bastion's
+# .march-version) also builds, but its runtime uses one OS thread per socket.
+march_ref: "{{ tf_march_ref | default('perf/ws-green-threads') }}"
+ocaml_version: "5.3.0" # same compiler as March CI (.github/workflows/build.yml)
+dune_version: "3.21.1"
+menhir_version: "20260209"
+jsoo_version: "6.3.2"
+blake3_ref: "1.5.4" # libblake3 is not packaged on Ubuntu 24.04; CI builds it from source too
+
+# --- users and paths ---------------------------------------------------------
+bench_user: bench
+bench_home: /home/bench
+bench_dir: /opt/ws-bench # scripts, island_bench binary
+bastion_dir: /opt/bastion # copy of this repo (git archive of the local checkout)
+state_dir: /var/lib/ws-bench # control files and results
+results_dir: /var/lib/ws-bench/results
+
+# --- bench topology ----------------------------------------------------------
+bench_port_first: "{{ tf_bench_port_first | default(9000) | int }}"
+bench_port_count: "{{ tf_bench_port_count | default(16) | int }}"
+bench_ports: "{{ range(bench_port_first | int, (bench_port_first | int) + (bench_port_count | int)) | list }}"
+bench_ports_csv: "{{ bench_ports | join(',') }}"
+server_private_ip: "{{ hostvars[groups['server'][0]]['private_ip'] }}"
+
+# --- kernel / limits (tune role) --------------------------------------------
+nofile_limit: 2100000 # limits.d and systemd LimitNOFILE
+fs_file_max: 2200000 # fs.nr_open and fs.file-max
+tcp_mem_pages_max: "{{ ((ansible_memtotal_mb | int) * 256 * 0.5) | int }}" # 50% of RAM, 4 KiB pages (1 MiB = 256 pages)
+tcp_mem: "{{ (tcp_mem_pages_max | int) // 4 }} {{ (tcp_mem_pages_max | int) // 2 }} {{ tcp_mem_pages_max }}"
+tcp_buf: "4096 16384 4194304"
+conntrack_max: 2500000 # applied only if nf_conntrack is loaded
+
+# --- bench run defaults (overridable with -e) --------------------------------
+pushes: 10
+connect_conc: 256 # concurrent connects per client process
+connect_wait_s: 3600 # how long to wait for a client to open its slice
+push_timeout_s: 120 # per-push client timeout before stragglers count as dropped

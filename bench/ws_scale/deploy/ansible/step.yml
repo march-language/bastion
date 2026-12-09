@@ -1,0 +1,236 @@
+---
+# One sweep step (included from bench.yml with step_n). Hosts: server + clients.
+- name: Name this step
+  ansible.builtin.set_fact:
+    run_id: "{{ step_n }}-{{ run_ts }}"
+    ctl_dir: "{{ state_dir }}/run/{{ step_n }}-{{ run_ts }}"
+    srv: "{{ groups['server'][0] }}"
+
+# ---- fresh server (clean VmHWM) ---------------------------------------------
+- name: Restart the bench server so peak RSS covers only this step
+  ansible.builtin.systemd:
+    name: ws-bench
+    state: restarted
+  when: inventory_hostname == srv
+
+- name: Wait for every bench port
+  ansible.builtin.wait_for:
+    port: "{{ item }}"
+    host: 127.0.0.1
+    timeout: 120
+  loop: "{{ bench_ports }}"
+  when: inventory_hostname == srv
+
+- name: Settle
+  ansible.builtin.pause:
+    seconds: 5
+  when: inventory_hostname == srv
+
+- name: Server RSS before any connection
+  ansible.builtin.command: "{{ bench_dir }}/procstat.sh ws-bench.service"
+  register: srv_idle_raw
+  changed_when: false
+  when: inventory_hostname == srv
+
+# ---- start the clients --------------------------------------------------------
+- name: Work out this client's slice of N
+  ansible.builtin.set_fact:
+    my_n: >-
+      {{ (step_n | int) // (groups['clients'] | length)
+         + (1 if groups['clients'].index(inventory_hostname) < (step_n | int) % (groups['clients'] | length) else 0) }}
+    my_offset: >-
+      {{ groups['clients'].index(inventory_hostname) * ((step_n | int) // (groups['clients'] | length))
+         + [groups['clients'].index(inventory_hostname), (step_n | int) % (groups['clients'] | length)] | min }}
+  when: inventory_hostname in groups['clients']
+
+- name: Fresh control directory
+  ansible.builtin.file:
+    path: "{{ ctl_dir }}"
+    state: directory
+    owner: "{{ bench_user }}"
+    group: "{{ bench_user }}"
+    mode: "0755"
+  when: inventory_hostname in groups['clients']
+
+- name: Make sure no earlier load generator is still running
+  ansible.builtin.shell: systemctl stop ws-load.service; systemctl reset-failed ws-load.service; true  # noqa command-instead-of-module
+  changed_when: false
+  when: inventory_hostname in groups['clients']
+
+- name: Start the load generator slice (transient unit so LimitNOFILE is guaranteed)
+  ansible.builtin.command:
+    argv:
+      - systemd-run
+      - --unit=ws-load
+      - --collect
+      - --uid={{ bench_user }}
+      - --property=LimitNOFILE={{ nofile_limit }}
+      - --property=TasksMax=infinity
+      - /usr/bin/python3
+      - -I
+      - "{{ bench_dir }}/load.py"
+      - --n={{ my_n }}
+      - --index-offset={{ my_offset }}
+      - --host={{ server_private_ip }}
+      - --ports={{ bench_ports_csv }}
+      - --procs={{ ansible_facts['processor_vcpus'] }}
+      - --pushes={{ pushes }}
+      - --conc={{ connect_conc }}
+      - --connect-timeout=60
+      - --push-timeout={{ push_timeout_s }}
+      - --no-explicit-src
+      - --control-dir={{ ctl_dir }}
+      - --msg-timeout={{ connect_wait_s }}
+  changed_when: true
+  when: inventory_hostname in groups['clients']
+
+# ---- connect barrier ----------------------------------------------------------
+- name: Wait until every client has opened its slice
+  ansible.builtin.command: "{{ bench_dir }}/ctl_wait.sh {{ ctl_dir }} connected.json {{ connect_wait_s }}"
+  changed_when: false
+  when: inventory_hostname in groups['clients']
+
+- name: Read how many sockets each client holds
+  ansible.builtin.slurp:
+    src: "{{ ctl_dir }}/connected.json"
+  register: conn_raw
+  when: inventory_hostname in groups['clients']
+
+- name: Parse client connect reports
+  ansible.builtin.set_fact:
+    conn_info: "{{ conn_raw.content | b64decode | from_json }}"
+  when: inventory_hostname in groups['clients']
+
+- name: Total sockets the clients believe are open
+  ansible.builtin.set_fact:
+    expected_subs: "{{ groups['clients'] | map('extract', hostvars, ['conn_info', 'connected']) | map('int') | sum }}"
+  when: inventory_hostname == srv
+
+- name: Barrier, the server's own subscriber count must reach the clients' total
+  ansible.builtin.command: "python3 -I {{ bench_dir }}/push.py --port {{ bench_port_first }} --subs"
+  register: subs_raw
+  until: (subs_raw.stdout | from_json).subs | default(0) >= (expected_subs | int)
+  retries: 120
+  delay: 5
+  failed_when: false
+  changed_when: false
+  when: inventory_hostname == srv
+
+- name: Server RSS with all sockets connected
+  ansible.builtin.command: "{{ bench_dir }}/procstat.sh ws-bench.service"
+  register: srv_conn_raw
+  changed_when: false
+  when: inventory_hostname == srv
+
+# ---- pushes -------------------------------------------------------------------
+- name: Reset per-push accumulators
+  ansible.builtin.set_fact:
+    push_list: []
+    done_list: []
+
+- name: Time each broadcast
+  ansible.builtin.include_tasks: push.yml
+  loop: "{{ range(1, (pushes | int) + 1) | list }}"
+  loop_control:
+    loop_var: k
+
+# ---- collect --------------------------------------------------------------------
+- name: Wait for the clients to finish and write their final result
+  ansible.builtin.command: "{{ bench_dir }}/ctl_wait.sh {{ ctl_dir }} result.json 300"
+  changed_when: false
+  when: inventory_hostname in groups['clients']
+
+- name: Read the final client results
+  ansible.builtin.slurp:
+    src: "{{ ctl_dir }}/result.json"
+  register: res_raw
+  when: inventory_hostname in groups['clients']
+
+- name: Parse client results
+  ansible.builtin.set_fact:
+    client_result: "{{ res_raw.content | b64decode | from_json }}"
+  when: inventory_hostname in groups['clients']
+
+- name: Clock offset of this host (quantifies the all_received_ms skew caveat)
+  ansible.builtin.command: chronyc -c tracking
+  register: clock_raw
+  changed_when: false
+  failed_when: false
+
+- name: Server peak RSS (VmHWM) after the pushes
+  ansible.builtin.command: "{{ bench_dir }}/procstat.sh ws-bench.service"
+  register: srv_end_raw
+  changed_when: false
+  when: inventory_hostname == srv
+
+- name: Per-client entry for the bundle
+  ansible.builtin.set_fact:
+    bundle_client:
+      n: "{{ my_n | int }}"
+      offset: "{{ my_offset | int }}"
+      connected: "{{ conn_info }}"
+      dones: "{{ done_list }}"
+      result: "{{ client_result }}"
+  when: inventory_hostname in groups['clients']
+
+- name: Assemble the bundle
+  ansible.builtin.set_fact:
+    bundle:
+      meta:
+        n: "{{ step_n | int }}"
+        step: "{{ step_n | int }}"
+        ports: "{{ bench_ports }}"
+        droplet_sizes:
+          server: "{{ hostvars[srv]['tf_server_size'] | default('unknown') }}"
+          client: "{{ hostvars[groups['clients'][0]]['tf_client_size'] | default('unknown') }}"
+          client_count: "{{ groups['clients'] | length }}"
+          region: "{{ hostvars[srv]['tf_region'] | default('unknown') }}"
+        march_ref: "{{ bench_prov.march_ref }}"
+        march_sha: "{{ bench_prov.march_sha }}"
+        bastion_commit: "{{ bench_prov.bastion_commit }}"
+        bastion_dirty: "{{ bench_prov.bastion_dirty }}"
+        kernel: "{{ ansible_facts['kernel'] }}"
+        clock_offset_s: >-
+          {%- set o = {} -%}
+          {%- for h in groups['all'] -%}
+          {%- set raw = (hostvars[h]['clock_raw']['stdout'] | default('')) if hostvars[h]['clock_raw'] is defined else '' -%}
+          {%- set parts = raw.split(',') -%}
+          {%- set _ = o.update({h: (parts[4] | float if parts | length > 4 else none)}) -%}
+          {%- endfor -%}
+          {{ o }}
+      server:
+        rss_idle_kb: "{{ (srv_idle_raw.stdout | from_json).rss_kb }}"
+        rss_conn_kb: "{{ (srv_conn_raw.stdout | from_json).rss_kb }}"
+        hwm_kb: "{{ (srv_end_raw.stdout | from_json).hwm_kb }}"
+        subs: "{{ (subs_raw.stdout | from_json).subs | default(none) }}"
+        subs_expected: "{{ expected_subs | int }}"
+        pushes: "{{ push_list }}"
+      clients: "{{ dict(groups['clients'] | zip(groups['clients'] | map('extract', hostvars, 'bundle_client'))) }}"
+  when: inventory_hostname == srv
+
+- name: Write the bundle on the server
+  ansible.builtin.copy:
+    content: "{{ bundle | to_nice_json }}\n"
+    dest: "{{ results_dir }}/bundle.{{ run_id }}.json"
+    owner: "{{ bench_user }}"
+    group: "{{ bench_user }}"
+    mode: "0644"
+  when: inventory_hostname == srv
+
+- name: Aggregate into one result JSON
+  ansible.builtin.command: >-
+    python3 -I {{ bench_dir }}/aggregate.py
+    {{ results_dir }}/bundle.{{ run_id }}.json {{ results_dir }}/{{ run_id }}.json
+  register: agg
+  changed_when: true
+  failed_when: agg.rc not in [0, 2] # 2 = result written but flagged with an error; 1 = crash
+  when: inventory_hostname == srv
+
+- name: Result
+  ansible.builtin.debug:
+    msg: "{{ agg.stdout | from_json | dict2items | rejectattr('key', 'in', ['push_detail', 'clients']) | items2dict }}"
+  when: inventory_hostname == srv
+
+- name: Let the sockets drain before the next step
+  ansible.builtin.pause:
+    seconds: 10

@@ -1,0 +1,16 @@
+# Copy to terraform.tfvars (git-ignored) and edit. Never commit real values.
+# The API token is NOT set here: export DIGITALOCEAN_TOKEN instead.
+
+# Fingerprints of SSH keys already in your DO account (Settings > Security),
+# or `doctl compute ssh-key list`.
+ssh_key_fingerprints = ["aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99"]
+
+# Your public IP as a /32 (curl -s ifconfig.me). 0.0.0.0/0 is rejected.
+allowed_ssh_cidr = "203.0.113.7/32"
+
+# Optional overrides (defaults shown).
+# region       = "nyc3"
+# server_size  = "m-4vcpu-32gb"
+# client_size  = "c-8"
+# client_count = 4
+# march_ref    = "perf/ws-green-threads"

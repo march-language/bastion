@@ -1,0 +1,361 @@
+-- lib/channels/pubsub_model.march — pure model of a PubSub topic's subscriber
+-- list and of the parallel broadcast fan-out, with its laws proved as lemmas.
+--
+-- A topic keeps its subscribers as a list of slots, in subscription order:
+--
+--   msubscribe    appends a live slot for the new subscriber
+--   munsubscribe  marks that subscriber's slot dead (the list keeps its length,
+--                 so indexes held by an in-flight broadcast stay valid)
+--   mcompact      drops the dead slots
+--   mlive         the ids a broadcast delivers to, in order
+--   mexcept       broadcast_from: everyone except the sender
+--
+-- A broadcast over n slots is split into chunks for parallel workers by
+-- `ranges(0, n, size)`. The lemmas state what exactly-once, in-order delivery
+-- relies on: ids are strictly increasing (so no subscriber appears twice),
+-- unsubscribe removes exactly that subscriber, compaction keeps the live set,
+-- broadcast_from excludes only the sender, and the chunks partition [lo, hi)
+-- in order.
+
+mod Bastion.PubSubModel do
+  cap verified
+
+  type MSlot = MLive(Int) | MDead
+
+  doc "The ids of the live slots, in order."
+  fn mlive(slots : List(MSlot)) : List(Int) do
+    match slots do
+    Nil -> Nil
+    Cons(h, t) ->
+      match h do
+      MLive(x) -> Cons(x, mlive(t))
+      MDead -> mlive(t)
+      end
+    end
+  end
+
+  doc "Append a live slot for `id`."
+  fn msubscribe(slots : List(MSlot), id : Int) : List(MSlot) do
+    match slots do
+    Nil -> Cons(MLive(id), Nil)
+    Cons(h, t) -> Cons(h, msubscribe(t, id))
+    end
+  end
+
+  doc "Mark every live slot holding `id` dead; the list keeps its length."
+  fn munsubscribe(slots : List(MSlot), id : Int) : List(MSlot) do
+    match slots do
+    Nil -> Nil
+    Cons(h, t) ->
+      match h do
+      MLive(x) ->
+        if x == id do
+          Cons(MDead, munsubscribe(t, id))
+        else
+          Cons(h, munsubscribe(t, id))
+        end
+      MDead -> Cons(MDead, munsubscribe(t, id))
+      end
+    end
+  end
+
+  doc "Drop the dead slots, keeping the live ones in order."
+  fn mcompact(slots : List(MSlot)) : List(MSlot) do
+    match slots do
+    Nil -> Nil
+    Cons(h, t) ->
+      match h do
+      MLive(_) -> Cons(h, mcompact(t))
+      MDead -> mcompact(t)
+      end
+    end
+  end
+
+  doc "The ids other than `e` (broadcast_from: the sender is skipped)."
+  fn mexcept(ids : List(Int), e : Int) : List(Int) do
+    match ids do
+    Nil -> Nil
+    Cons(x, t) ->
+      if x == e do
+        mexcept(t, e)
+      else
+        Cons(x, mexcept(t, e))
+      end
+    end
+  end
+
+  doc "Split [lo, hi) into consecutive [a, min(a + size, hi)) chunks."
+  @[decreases(hi - lo)]
+  @[no_warn_recursion]
+  fn ranges(lo : Int, hi : Int, size : {Int | _ > 0}) : List((Int, Int)) do
+    if lo < hi do
+      let b = if lo + size < hi do lo + size else hi end
+      Cons((lo, b), ranges(b, hi, size))
+    else
+      Nil
+    end
+  end
+
+  doc "The integers lo, lo + 1, ..., hi - 1."
+  @[decreases(hi - lo)]
+  @[no_warn_recursion]
+  fn upto(lo : Int, hi : Int) : List(Int) do
+    if lo < hi do
+      Cons(lo, upto(lo + 1, hi))
+    else
+      Nil
+    end
+  end
+
+  doc "Concatenation of two integer lists."
+  fn icat(xs : List(Int), ys : List(Int)) : List(Int) do
+    match xs do
+    Nil -> ys
+    Cons(h, t) -> Cons(h, icat(t, ys))
+    end
+  end
+
+  doc "Every index covered by a list of [a, b) ranges, in order."
+  fn flat_ranges(rs : List((Int, Int))) : List(Int) do
+    match rs do
+    Nil -> Nil
+    Cons((a, b), t) -> icat(upto(a, b), flat_ranges(t))
+    end
+  end
+
+  doc "True when the list is strictly increasing (so has no duplicates)."
+  fn sorted_strict(xs : List(Int)) : Bool do
+    match xs do
+    Nil -> true
+    Cons(x, t) -> above(t, x) && sorted_strict(t)
+    end
+  end
+
+  doc "True when the list is empty or its head is greater than `x`."
+  fn above(xs : List(Int), x : Int) : Bool do
+    match xs do
+    Nil -> true
+    Cons(y, _) -> x < y
+    end
+  end
+
+  doc "True when every element is less than `id`."
+  fn all_lt(xs : List(Int), id : Int) : Bool do
+    match xs do
+    Nil -> true
+    Cons(x, t) -> x < id && all_lt(t, id)
+    end
+  end
+
+  doc "True when every element is greater than `b`."
+  fn all_gt(xs : List(Int), b : Int) : Bool do
+    match xs do
+    Nil -> true
+    Cons(x, t) -> x > b && all_gt(t, b)
+    end
+  end
+
+  doc "Append one element at the end."
+  fn isnoc(xs : List(Int), y : Int) : List(Int) do
+    match xs do
+    Nil -> Cons(y, Nil)
+    Cons(h, t) -> Cons(h, isnoc(t, y))
+    end
+  end
+
+  doc "True when `x` is an element of `xs`; its proved contract says this is
+exactly the built-in `member(x, elts(xs))`. The membership lemmas below are
+stated with `occurs` because v0.9.0 cannot reflect `elts(...)` of a
+function's result inside a theorem."
+  fn occurs(x : Int, xs : List(Int)) : {Bool | _ == member(x, elts(xs))} do
+    match xs do
+    Nil -> false
+    Cons(h, t) -> if h == x do true else occurs(x, t) end
+    end
+  end
+
+  -- ── helper lemmas ─────────────────────────────────────────────────────
+
+  @[lemma]
+  fn live_subscribe(s : List(MSlot), id : Int) : {Unit | mlive(msubscribe(s, id)) == isnoc(mlive(s), id)} do
+    match s do
+    Nil -> ()
+    Cons(MLive(_), t) -> live_subscribe(t, id)
+    Cons(MDead, t) -> live_subscribe(t, id)
+    end
+  end
+
+  @[lemma]
+  fn snoc_keeps_sorted(xs : List(Int), id : Int) : {Unit | !(sorted_strict(xs) && all_lt(xs, id)) || sorted_strict(isnoc(xs, id))} do
+    match xs do
+    Nil -> ()
+    Cons(x, t) ->
+      snoc_keeps_sorted(t, id)
+      assert isnoc(xs, id) == Cons(x, isnoc(t, id))
+      assert sorted_strict(Cons(x, isnoc(t, id))) == (above(isnoc(t, id), x) && sorted_strict(isnoc(t, id)))
+      assert sorted_strict(xs) == (above(t, x) && sorted_strict(t))
+      assert all_lt(xs, id) == (x < id && all_lt(t, id))
+      match t do
+      Nil ->
+        assert isnoc(t, id) == Cons(id, Nil)
+        assert above(Cons(id, Nil), x) == (x < id)
+      Cons(y, r) ->
+        assert isnoc(t, id) == Cons(y, isnoc(r, id))
+        assert above(Cons(y, isnoc(r, id)), x) == (x < y)
+        assert above(t, x) == (x < y)
+      end
+    end
+  end
+
+  @[lemma]
+  fn unsubscribe_removes_all(s : List(MSlot), id : Int) : {Unit | !occurs(id, mlive(munsubscribe(s, id)))} do
+    match s do
+    Nil -> ()
+    Cons(MLive(_), t) -> unsubscribe_removes_all(t, id)
+    Cons(MDead, t) -> unsubscribe_removes_all(t, id)
+    end
+  end
+
+  @[lemma]
+  @[decreases(mid - lo)]
+  fn upto_split(lo : Int, mid : {Int | _ >= lo}, hi : {Int | _ >= mid}) : {Unit | icat(upto(lo, mid), upto(mid, hi)) == upto(lo, hi)} do
+    if lo < mid do
+      upto_split(lo + 1, mid, hi)
+    else
+      ()
+    end
+  end
+
+  -- ── the broadcast laws ────────────────────────────────────────────────
+
+  -- no subscriber appears twice → each live subscriber is delivered once
+  @[lemma]
+  fn subscribe_keeps_sorted(s : List(MSlot), id : Int) : {Unit | !(sorted_strict(mlive(s)) && all_lt(mlive(s), id)) || sorted_strict(mlive(msubscribe(s, id)))} do
+    live_subscribe(s, id)
+    snoc_keeps_sorted(mlive(s), id)
+  end
+
+  @[lemma]
+  fn subscribe_adds(s : List(MSlot), id : Int) : {Unit | occurs(id, mlive(msubscribe(s, id)))} do
+    match s do
+    Nil -> ()
+    Cons(MLive(_), t) -> subscribe_adds(t, id)
+    Cons(MDead, t) -> subscribe_adds(t, id)
+    end
+  end
+
+  @[lemma]
+  fn unsubscribe_removes(s : List(MSlot), id : Int) : {Unit | !sorted_strict(mlive(s)) || !occurs(id, mlive(munsubscribe(s, id)))} do
+    unsubscribe_removes_all(s, id)
+  end
+
+  @[lemma]
+  fn unsubscribe_keeps_others(s : List(MSlot), id : Int, y : Int) : {Unit | y == id || !occurs(y, mlive(s)) || occurs(y, mlive(munsubscribe(s, id)))} do
+    match s do
+    Nil -> ()
+    Cons(MLive(_), t) -> unsubscribe_keeps_others(t, id, y)
+    Cons(MDead, t) -> unsubscribe_keeps_others(t, id, y)
+    end
+  end
+
+  @[lemma]
+  fn compact_preserves_live(s : List(MSlot)) : {Unit | mlive(mcompact(s)) == mlive(s)} do
+    match s do
+    Nil -> ()
+    Cons(MLive(_), t) -> compact_preserves_live(t)
+    Cons(MDead, t) -> compact_preserves_live(t)
+    end
+  end
+
+  -- broadcast_from: the sender never receives, everyone else does
+  @[lemma]
+  fn except_excludes(xs : List(Int), e : Int) : {Unit | !occurs(e, mexcept(xs, e))} do
+    match xs do
+    Nil -> ()
+    Cons(_, t) -> except_excludes(t, e)
+    end
+  end
+
+  @[lemma]
+  fn except_keeps(xs : List(Int), e : Int, y : Int) : {Unit | y == e || !occurs(y, xs) || occurs(y, mexcept(xs, e))} do
+    match xs do
+    Nil -> ()
+    Cons(_, t) -> except_keeps(t, e, y)
+    end
+  end
+
+  @[lemma]
+  fn gt_weaken(xs : List(Int), y : Int, x : Int) : {Unit | !(all_gt(xs, y) && x < y) || all_gt(xs, x)} do
+    match xs do
+    Nil -> ()
+    Cons(_, t) -> gt_weaken(t, y, x)
+    end
+  end
+
+  @[lemma]
+  fn sorted_all_gt(xs : List(Int), x : Int) : {Unit | !sorted_strict(Cons(x, xs)) || all_gt(xs, x)} do
+    match xs do
+    Nil -> ()
+    Cons(y, r) ->
+      sorted_all_gt(r, y)
+      gt_weaken(r, y, x)
+    end
+  end
+
+  @[lemma]
+  fn unsubscribe_all_gt(s : List(MSlot), id : Int, b : Int) : {Unit | !all_gt(mlive(s), b) || all_gt(mlive(munsubscribe(s, id)), b)} do
+    match s do
+    Nil -> ()
+    Cons(MLive(_), t) -> unsubscribe_all_gt(t, id, b)
+    Cons(MDead, t) -> unsubscribe_all_gt(t, id, b)
+    end
+  end
+
+  @[lemma]
+  fn all_gt_above(xs : List(Int), x : Int) : {Unit | !all_gt(xs, x) || above(xs, x)} do
+    match xs do
+    Nil -> ()
+    Cons(_, _) -> ()
+    end
+  end
+
+  -- unsubscribing only drops ids, so the live list stays strictly increasing
+  @[lemma]
+  fn unsubscribe_keeps_sorted(s : List(MSlot), id : Int) : {Unit | !sorted_strict(mlive(s)) || sorted_strict(mlive(munsubscribe(s, id)))} do
+    match s do
+    Nil -> ()
+    Cons(h, t) ->
+      unsubscribe_keeps_sorted(t, id)
+      match h do
+      MDead ->
+        assert mlive(s) == mlive(t)
+        assert mlive(munsubscribe(s, id)) == mlive(munsubscribe(t, id))
+      MLive(x) ->
+        assert mlive(s) == Cons(x, mlive(t))
+        assert sorted_strict(mlive(s)) == (above(mlive(t), x) && sorted_strict(mlive(t)))
+        if x == id do
+          assert mlive(munsubscribe(s, id)) == mlive(munsubscribe(t, id))
+        else
+          sorted_all_gt(mlive(t), x)
+          unsubscribe_all_gt(t, id, x)
+          all_gt_above(mlive(munsubscribe(t, id)), x)
+          assert mlive(munsubscribe(s, id)) == Cons(x, mlive(munsubscribe(t, id)))
+          assert sorted_strict(Cons(x, mlive(munsubscribe(t, id)))) == (above(mlive(munsubscribe(t, id)), x) && sorted_strict(mlive(munsubscribe(t, id))))
+        end
+      end
+    end
+  end
+
+  -- parallel fan-out: the chunks cover every index exactly once, in order
+  @[lemma]
+  @[decreases(hi - lo)]
+  fn ranges_cover(lo : Int, hi : Int, size : {Int | _ > 0}) : {Unit | flat_ranges(ranges(lo, hi, size)) == upto(lo, hi)} do
+    if lo < hi do
+      let b = if lo + size < hi do lo + size else hi end
+      ranges_cover(b, hi, size)
+      upto_split(lo, b, hi)
+    else
+      ()
+    end
+  end
+end

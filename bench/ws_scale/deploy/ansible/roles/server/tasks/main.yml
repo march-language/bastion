@@ -1,0 +1,127 @@
+---
+- name: Pack the local Bastion checkout (git archive of the working tree)
+  ansible.builtin.script: pack_repo.sh "{{ playbook_dir }}/.cache/bastion.tar.gz"
+  args:
+    chdir: "{{ playbook_dir }}"
+  delegate_to: localhost
+  become: false
+  run_once: true
+  register: server_pack
+  changed_when: true
+
+- name: Remember which commit is being benchmarked
+  ansible.builtin.set_fact:
+    server_bastion_commit: "{{ (server_pack.stdout | from_json).commit }}"
+    server_bastion_dirty: "{{ (server_pack.stdout | from_json).dirty }}"
+
+- name: Warn about uncommitted changes
+  ansible.builtin.debug:
+    msg: "Local checkout has uncommitted edits to tracked files; they are included, and the result is tagged bastion_dirty=true."
+  when: server_bastion_dirty | bool
+
+- name: Remove the previous source copy
+  ansible.builtin.file:
+    path: "{{ bastion_dir }}"
+    state: absent
+
+- name: Create the source directory
+  ansible.builtin.file:
+    path: "{{ bastion_dir }}"
+    state: directory
+    owner: "{{ bench_user }}"
+    group: "{{ bench_user }}"
+    mode: "0755"
+
+- name: Unpack Bastion on the server
+  ansible.builtin.unarchive:
+    src: "{{ playbook_dir }}/.cache/bastion.tar.gz"
+    dest: "{{ bastion_dir }}"
+    owner: "{{ bench_user }}"
+    group: "{{ bench_user }}"
+
+- name: Pin this copy to the toolchain that was just built (forge resolves .march-version)
+  ansible.builtin.copy:
+    content: "{{ march_install_name }}\n"
+    dest: "{{ bastion_dir }}/.march-version"
+    owner: "{{ bench_user }}"
+    group: "{{ bench_user }}"
+    mode: "0644"
+
+- name: Fetch Bastion's dependencies (depot) with forge
+  ansible.builtin.command: "{{ bench_home }}/.march/bin/forge deps"
+  args:
+    chdir: "{{ bastion_dir }}"
+  become: true
+  become_user: "{{ bench_user }}"
+  environment:
+    HOME: "{{ bench_home }}"
+    PATH: "{{ bench_home }}/.march/bin:/usr/local/bin:/usr/bin:/bin"
+  changed_when: true
+
+- name: Build island_bench
+  ansible.builtin.command:
+    argv:
+      - "{{ bastion_dir }}/bench/ws_scale/build.sh"
+      - "{{ bench_dir }}/island_bench"
+  become: true
+  become_user: "{{ bench_user }}"
+  environment:
+    HOME: "{{ bench_home }}"
+    TOOLCHAIN: "{{ march_install_name }}"
+  changed_when: true
+  notify: Restart ws-bench
+
+- name: Install the bench helper scripts
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ bench_dir }}/{{ item.dest }}"
+    owner: "{{ bench_user }}"
+    group: "{{ bench_user }}"
+    mode: "0755"
+  loop:
+    - { src: "{{ playbook_dir }}/../../push.py", dest: push.py }
+    - { src: procstat.sh, dest: procstat.sh }
+    - { src: aggregate.py, dest: aggregate.py }
+
+- name: Install the ws-bench systemd unit
+  ansible.builtin.template:
+    src: ws-bench.service.j2
+    dest: /etc/systemd/system/ws-bench.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Reload systemd
+    - Restart ws-bench
+
+- name: Save build provenance for bench runs
+  ansible.builtin.copy:
+    content: "{{ provenance | to_nice_json }}\n"
+    dest: "{{ state_dir }}/provenance.json"
+    owner: "{{ bench_user }}"
+    group: "{{ bench_user }}"
+    mode: "0644"
+  vars:
+    provenance:
+      march_ref: "{{ march_ref }}"
+      march_sha: "{{ march_sha }}"
+      march_install_name: "{{ march_install_name }}"
+      bastion_commit: "{{ server_bastion_commit }}"
+      bastion_dirty: "{{ server_bastion_dirty | bool }}"
+      ocaml: "{{ ocaml_version }}"
+      dune: "{{ dune_version }}"
+
+- name: Apply pending unit changes
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start ws-bench
+  ansible.builtin.systemd:
+    name: ws-bench
+    enabled: true
+    state: started
+
+- name: Wait for the first bench port
+  ansible.builtin.wait_for:
+    port: "{{ bench_port_first | int }}"
+    host: 127.0.0.1
+    timeout: 120

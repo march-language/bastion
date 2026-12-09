@@ -1,0 +1,96 @@
+-- Island WebSocket scale bench: one server-mode island per connection, all on
+-- topic "bench". GET /push?<seq> broadcasts once and replies with the ms the
+-- fan-out took inside the server. GET /subs returns the subscriber count.
+--
+-- Ports: PORTS="9000,9001,..." (comma list) or PORT=<n> (single, default 9901).
+-- With several ports, one HttpServer per port is started in the same process
+-- (each in its own task) and they share the same island registry/topic.
+mod IslandBench do
+  needs IO.Console
+  needs IO.NetListen
+  needs IO.WebSocket
+  needs IO.Mut
+  needs IO.Clock
+  needs IO.Process
+  needs IO.Random
+  needs IO.Spawn
+
+  pfn upd(pair : (String, String)) : String do
+    match pair do (s, _) -> s end
+  end
+
+  pfn rnd(s : String) : String do
+    "<div class=\"board\"><span class=\"v\">" ++ s ++ "</span></div>"
+  end
+
+  pfn router(conn) do
+    match HttpServer.path(conn) do
+    "/push" -> do
+      let seq = match HttpServer.query_string(conn) do
+        q -> q
+        end
+      let t0 = Authority.must(System.now_ms())
+      let _ = Bastion.IslandServer.push("bench", "{\"v\":\"" ++ seq ++ "\"}")
+      let t1 = Authority.must(System.now_ms())
+      HttpServer.text(conn, 200, int_to_string(t1 - t0))
+    end
+    "/subs" -> HttpServer.text(conn, 200, int_to_string(Bastion.IslandServer.subscriber_count("bench")))
+    _ -> HttpServer.text(conn, 404, "nf")
+    end
+  end
+
+  pfn parse_ports(s : String) : List(Int) do
+    List.filter_map(String.split(s, ","), fn p -> string_to_int(String.trim(p)))
+  end
+
+  pfn ports_from_env() : List(Int) do
+    match Process.env("PORTS") do
+    Ok(Some(s)) -> do
+      let ps = parse_ports(s)
+      if List.is_empty(ps) do Cons(9901, Nil) else ps end
+    end
+    _ -> match Process.env("PORT") do
+      Ok(Some(p)) -> Cons(Option.unwrap_or(string_to_int(p), 9901), Nil)
+      _ -> Cons(9901, Nil)
+      end
+    end
+  end
+
+  pfn serve(port : Int, reg) do
+    let cfg = IslandSocket.make_config("/ws")
+              |> IslandSocket.with_max_connections(2000000)
+    Authority.must(HttpServer.new(port)
+      |> HttpServer.max_connections(2000000)
+      |> HttpServer.plug(IslandSocket.plug(cfg, reg))
+      |> HttpServer.plug(router)
+      |> HttpServer.listen())
+  end
+
+  -- PUBSUB_MAX_WORKERS=<n>: override the broadcast worker cap without a
+  -- rebuild (used to choose PubSub's default; see README).
+  pfn apply_workers_env() : Unit do
+    match Process.env("PUBSUB_MAX_WORKERS") do
+    Ok(Some(s)) -> match string_to_int(String.trim(s)) do
+      Some(n) -> if n > 0 do Bastion.PubSub.set_max_workers(n) else () end
+      None -> ()
+      end
+    _ -> ()
+    end
+  end
+
+  fn main() do
+    apply_workers_env()
+    let ports = ports_from_env()
+    let reg = IslandSocket.new_registry()
+              |> IslandSocket.register_with_dataflow("Board", upd, rnd, "server")
+    let _ = println("listening " ++ String.join(List.map(ports, int_to_string), ",") ++ " max_workers=" ++ int_to_string(Bastion.PubSub.max_workers()))
+    match ports do
+    Cons(p, Nil) -> serve(p, reg)
+    _ -> do
+      let tasks = List.map(ports, fn p -> Authority.must(Task.async(fn () -> serve(p, reg))))
+      let _ = List.map(tasks, fn t -> Task.await(t))
+      ()
+    end
+    end
+  end
+end
