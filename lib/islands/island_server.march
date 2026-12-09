@@ -13,7 +13,7 @@
 --   -- In a Channel handler when scores change:
 --   fn handle_in(cc, "score_update", payload_json) do
 --     let new_scores = Scores.apply_update(Scores.current(), payload_json)
---     let _ = Bastion.IslandServer.push("scoreboard:main", Json.encode(new_scores))
+--     let _ = Bastion.IslandServer.push("scoreboard:main", Json.to_string(to_json(new_scores)))
 --     Bastion.Channel.push(cc, "ok", "{}")
 --   end
 --
@@ -53,7 +53,7 @@ mod Bastion.IslandServer do
   topic      — the channel topic matching the `data-march-channel` attribute
   state_json — new state as a JSON string
 
-      Bastion.IslandServer.push("scoreboard:main", Json.encode(new_scores))
+      Bastion.IslandServer.push("scoreboard:main", Json.to_string(to_json(new_scores)))
       Bastion.IslandServer.push("dashboard:#{user_id}", Dashboard.encode(data))
   """
   fn push(topic : String, state_json : String) do

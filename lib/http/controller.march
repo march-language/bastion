@@ -70,7 +70,7 @@ mod Controller do
   The caller is responsible for serialising the body to a JSON string.
 
   Example:
-    Controller.json(conn, 200, Json.encode(data))
+    Controller.json(conn, 200, Json.to_string(to_json(data)))
   """
   fn json(conn : Conn needs c, status : Int, body : String) : (Conn needs c) needs c do
     Response.json(conn, status, body)

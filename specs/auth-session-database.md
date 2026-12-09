@@ -391,7 +391,7 @@ mod Bastion.Flash do
   fn put(conn : TypedConn(WithSession), key : String, message : String) : TypedConn(WithSession) do
     let flash = get_flash_map(conn)
     let updated = Map.put(flash, key, message)
-    Session.put(conn, "_flash", Json.encode(updated))
+    Session.put(conn, "_flash", Json.to_string(to_json(updated)))
   end
 
   fn get(conn : TypedConn(WithSession), key : String) : Option(String) do

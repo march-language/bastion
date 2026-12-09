@@ -236,7 +236,7 @@ fn update(state : State, msg : Msg) : { state : State, cmd : Option(Cmd) } do
   match msg do
   | SubmitForm(data) ->
       { state = { state with loading = true },
-        cmd   = Some(Channel.push("form:submit", Json.encode(data))) }
+        cmd   = Some(Channel.push("form:submit", Json.to_string(to_json(data)))) }
   | ServerAck(result) ->
       { state = handle_result(state, result), cmd = None }
   end
