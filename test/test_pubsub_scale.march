@@ -94,6 +94,55 @@ pfn broadcast_until(topic, ep, n, deadline) : Unit do
   end
 end
 
+-- The spread-transition race: n tasks subscribe to a fresh topic at once
+-- (`sub(i, send_fn)` returns the handle) while a task broadcasts under
+-- epochs (taken before each broadcast reads anything).  A task records the
+-- epoch current when its subscribe returned; every broadcast with a later
+-- epoch started after that return and must reach it, exactly once.
+-- `pre` handles are subscribed first, one by one (to bring a handle topic
+-- near the 512 at which handles start to spread; they are not checked).
+-- Returns (missed, duplicated, epochs, handles placed outside shard 0).
+pfn spread_race(name, pre, n, sub) do
+  let topic = "pss:race:" ++ name
+  List.each(List.range(0, pre), fn _ ->
+    let _ = PubSub.subscribe_handle(topic, fn (_ev, _p) -> ())
+    ())
+  let got = cells("_t_pss_race_got_" ++ name)
+  let ret = cells("_t_pss_race_ret_" ++ name)
+  let ep = cells("_t_pss_race_ep_" ++ name)
+  let tasks = List.map(List.range(0, n), fn i ->
+    Authority.must(Task.async(fn () ->
+      let k = int_to_string(i)
+      let h = sub(topic, i, fn (_ev, p) ->
+        let _ = Vault.incr(got, k ++ ":" ++ p, 1)
+        ())
+      Vault.set(ret, k, Vault.get_or(ep, "e", 0))
+      let _ = Vault.incr(ep, "done", 1)
+      PubSub.subscription_shard(h))))
+  let deadline = Authority.must(System.now_ms()) + 60000
+  let caster = Authority.must(Task.async(fn () -> broadcast_until(topic, ep, n, deadline)))
+  let shards_of = List.filter_map(Task.await_many(tasks), fn r ->
+    match r do
+    Ok(x) -> Some(x)
+    Err(_) -> None
+    end)
+  let _ = Task.await_many([caster])
+  -- a few broadcasts after every subscribe returned
+  List.each(List.range(0, 3), fn _ ->
+    let e = Vault.incr(ep, "e", 1)
+    PubSub.broadcast(topic, "e", int_to_string(e)))
+  let last = Vault.get_or(ep, "e", 0)
+  let missed = List.length(List.filter(List.range(0, n), fn i ->
+    let k = int_to_string(i)
+    let r = Vault.get_or(ret, k, last)
+    List.any(List.range(r + 1, last + 1), fn e -> Vault.get_or(got, k ++ ":" ++ int_to_string(e), 0) == 0)))
+  let dups = List.length(List.filter(List.range(0, n), fn i ->
+    let k = int_to_string(i)
+    List.any(List.range(1, last + 1), fn e -> Vault.get_or(got, k ++ ":" ++ int_to_string(e), 0) > 1)))
+  let outside = List.length(List.filter(shards_of, fn x -> x > 0))
+  (missed, dups, last, outside)
+end
+
 -- end of the first delivery worker's range, i.e. of slots [0, g)
 pfn first_group_end(n) : Int do
   match PubSub.worker_ranges(n) do
@@ -825,6 +874,33 @@ describe "PubSubScale" do
     List.each(ns, fn h -> PubSub.unsubscribe_handle(h))
     assert (!topic_present(topic))
     PubSub.reset_shards_for_test(1)
+  end
+
+  -- The spread transition under concurrency (S = 4): broadcasts run while
+  -- subscribers cross into shards k > 0 -- a handle topic growing past 512
+  -- in shard 0, and named subscriptions hashing to k > 0 on a fresh topic.
+  -- A subscribe that returned is in every later broadcast, exactly once.
+  test "S=4: subscribers crossing into shards k > 0 under broadcasts are reached, once" do
+    let t0 = Authority.must(System.now_ms())
+    let (m1, d1, e1, o1) = with_shards(4, fn () ->
+      -- staggered over ~30 ms so later tasks see shard 0 full and spread
+      spread_race("h", 480, 1500, fn (topic, i, f) ->
+        let _ = sleep_ms(i / 50)
+        PubSub.subscribe_handle(topic, f)))
+    let (m2, d2, e2, o2) = spread_race("n", 0, 300, fn (topic, i, f) ->
+      PubSub.subscribe_handle_named(topic, "conn:r" ++ int_to_string(i) ++ ":" ++ topic, f))
+    println("spread race: handles missed=" ++ int_to_string(m1) ++ " dups=" ++ int_to_string(d1)
+      ++ " epochs=" ++ int_to_string(e1) ++ " outside0=" ++ int_to_string(o1)
+      ++ "; named missed=" ++ int_to_string(m2) ++ " dups=" ++ int_to_string(d2)
+      ++ " epochs=" ++ int_to_string(e2) ++ " outside0=" ++ int_to_string(o2)
+      ++ "; " ++ int_to_string(Authority.must(System.now_ms()) - t0) ++ " ms")
+    PubSub.reset_shards_for_test(1)
+    assert (o1 > 0)
+    assert (o2 > 0)
+    assert (m1 == 0)
+    assert (d1 == 0)
+    assert (m2 == 0)
+    assert (d2 == 0)
   end
 
   -- A small topic (10 subscribers, default shards) behaves as before: one
