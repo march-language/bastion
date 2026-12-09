@@ -1,0 +1,106 @@
+-- Small-topic PubSub cost: what sharding costs a topic with few subscribers.
+--
+--   PUBSUB_SHARDS=<n>  shard count for new topics (default PubSub's)
+--   TOPICS=<t>         topics with SUBS subscribers each, kept for the memory
+--                      measurement (run under /usr/bin/time -l; compare with TOPICS=0)
+--   SUBS=<k>           subscribers per topic (default 10)
+--   CASTS=<b>          broadcasts timed on one SUBS-subscriber topic (default 200000)
+--   NAMED=1            subscribe by name (PubSub.subscribe) instead of handles
+--   STORM=<n>          instead: n tasks each subscribe_handle to one topic at
+--                      once, then all unsubscribe at once; prints both times
+--
+-- Prints one line: shards, per-broadcast us, per subscribe+unsubscribe us.
+mod SmallTopic do
+  needs IO.Console
+  needs IO.Mut
+  needs IO.Clock
+  needs IO.Process
+  needs IO.Spawn
+
+  alias Bastion.PubSub as PubSub
+
+  pfn env_int(name : String, d : Int) : Int do
+    match Process.env(name) do
+    Ok(Some(s)) -> Option.unwrap_or(string_to_int(String.trim(s)), d)
+    _ -> d
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn cast_loop(topic : String, i : Int) : Unit do
+    if i <= 0 do () else
+      PubSub.broadcast(topic, "e", "{}")
+      cast_loop(topic, i - 1)
+    end
+  end
+
+  pfn storm(n : Int) : Unit do
+    let f = fn (_ev, _p) -> ()
+    let t0 = Authority.must(System.now_ms())
+    let subs = List.map(List.range(0, n), fn _ ->
+      Authority.must(Task.async(fn () -> PubSub.subscribe_handle("storm", f))))
+    let hs = List.filter_map(Task.await_many(subs), fn r ->
+      match r do
+      Ok(h) -> Some(h)
+      Err(_) -> None
+      end)
+    let t1 = Authority.must(System.now_ms())
+    let count = PubSub.subscriber_count("storm")
+    let uns = List.map(hs, fn h -> Authority.must(Task.async(fn () -> PubSub.unsubscribe_handle(h))))
+    let _ = Task.await_many(uns)
+    let t2 = Authority.must(System.now_ms())
+    Authority.ignore(println("storm n=" ++ int_to_string(n) ++ " subscribed=" ++ int_to_string(count)
+      ++ " subscribe_ms=" ++ int_to_string(t1 - t0) ++ " unsubscribe_ms=" ++ int_to_string(t2 - t1)
+      ++ " left=" ++ int_to_string(PubSub.subscriber_count("storm"))))
+  end
+
+  fn main() do
+    let s = env_int("PUBSUB_SHARDS", 0)
+    if s > 0 do
+      let _ = PubSub.set_shards(s)
+      ()
+    else () end
+    let st = env_int("STORM", 0)
+    if st > 0 do storm(st) else run_small() end
+  end
+
+  pfn run_small() : Unit do
+    let topics = env_int("TOPICS", 0)
+    let subs = env_int("SUBS", 10)
+    let casts = env_int("CASTS", 200000)
+    let c : Vault(Int) = Authority.must(Vault.open("_small_cnt"))
+    let f = fn (_ev, _p) ->
+      let _ = Vault.incr(c, "n", 1)
+      ()
+    let named = env_int("NAMED", 0) == 1
+    let sub = fn (topic, i) ->
+      if named do PubSub.subscribe(topic, "conn:" ++ int_to_string(i) ++ ":" ++ topic, f)
+      else
+        let _ = PubSub.subscribe_handle(topic, f)
+        ()
+      end
+    -- memory: TOPICS topics of SUBS subscribers, held to the end
+    List.each(List.range(0, topics), fn t ->
+      List.each(List.range(0, subs), fn i -> sub("mem:" ++ int_to_string(t), i)))
+    -- broadcast latency on one small topic
+    let hs = List.map(List.range(0, subs), fn i -> sub("lat", i))
+    let t0 = Authority.must(System.now_ms())
+    cast_loop("lat", casts)
+    let t1 = Authority.must(System.now_ms())
+    -- subscribe + unsubscribe churn on the small topic
+    let churn = casts / 10
+    List.each(List.range(0, churn), fn _ ->
+      let h = PubSub.subscribe_handle("lat", f)
+      PubSub.unsubscribe_handle(h))
+    let t2 = Authority.must(System.now_ms())
+    let delivered = Vault.get_or(c, "n", 0)
+    Authority.ignore(println("shards=" ++ int_to_string(PubSub.shards())
+      ++ " subs=" ++ int_to_string(List.length(hs))
+      ++ " topics=" ++ int_to_string(topics)
+      ++ " named=" ++ (if named do "1" else "0" end)
+      ++ " casts=" ++ int_to_string(casts)
+      ++ " broadcast_ns=" ++ int_to_string((t1 - t0) * 1000000 / (if casts > 0 do casts else 1 end))
+      ++ " sub_unsub_ns=" ++ int_to_string((t2 - t1) * 1000000 / (if churn > 0 do churn else 1 end))
+      ++ " delivered=" ++ int_to_string(delivered)))
+  end
+end

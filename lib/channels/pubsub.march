@@ -4,20 +4,88 @@
 -- delivery layer for Channel broadcasts, island server pushes and any other
 -- real-time fan-out the framework or user code needs.
 --
+-- ── Shards ────────────────────────────────────────────────────────────────────
+--
+-- A topic's subscribers live in S shards.  Each shard is a topic of its own
+-- as far as the machinery below is concerned: its own copy-on-write
+-- snapshot, writer lock, unsubscribe queue and generation, all keyed by the
+-- shard key "topic|k" (`shard_key`).  So a subscribe or unsubscribe takes one
+-- shard's lock, and S writers on one hot topic run in parallel instead of
+-- convoying on one lock.  A broadcast reads all S snapshots.
+--
+-- S is process-wide and frozen by the first subscribe in the process
+-- (`frozen_shards`); `set_shards` / `Bastion.with_pubsub_shards` only take
+-- effect before that, and a later `set_shards` returns false and logs.
+-- BastionServer applies a non-default `Opts.pubsub_shards` at startup (a
+-- default one leaves a direct `set_shards` alone), so a subscribe made before
+-- `start_plug` freezes S at whatever was requested by then.
+--
+-- The default is S = 1: sharding is opt-in.  Measured on loopback (macOS
+-- arm64, 14 cores, island_bench, 4 Python client processes), S = 14 against
+-- S = 1: at 25k sockets connect, server fan-out (235 vs 257 ms median),
+-- teardown (idle in 0.6 s both) and SIGTERM exit were the same within noise
+-- and all_received_ms 1596 vs 1357 ms (within S = 1's spread); at 50k
+-- connect took about 2x longer with S = 14 (27.6 / 39.0 s against
+-- 14.7 / 18.0 s), cause not established.  PubSub alone does gain: a 25k
+-- concurrent unsubscribe storm on one topic took ~190 ms with 14 shards
+-- against ~420 ms with 1.  Off-box runs will decide whether the default
+-- changes.
+--
+-- With S = 1 a topic writes exactly the keys it wrote before shards
+-- existed (its snapshot and lock under "topic|0" instead of "topic", and
+-- qhead / tail under that key); the only new key is the process-wide
+-- "frozen_shards".  Opting into S > 1 costs, per topic, keys that are never
+-- deleted: the spread flag once the topic spreads, and qhead / tail per
+-- shard that saw a contended unsubscribe (up to 2 * S Int keys).  A channel
+-- app (named subscriptions, hashed over all S shards) also pays about
+-- 1.6 us per broadcast on small topics for reading the S shards.
+--
+-- Subscriber ids: shard k of an S-shard topic holds the ids c * S + k, where
+-- c comes from the global counter, read under shard k's lock.  So
+-- `id mod S == k`, ids are unique within a topic, never reused (c only
+-- grows), and strictly increasing within a shard, which TopicSubs needs (it
+-- appends, and finds a slot by binary search on id).  An id taken before the
+-- lock could be appended after a larger one.  The shard is chosen before the
+-- lock: from the name for a named subscription (`name_shard`, so every
+-- writer of one name takes the same shard lock and the name's side-table
+-- entry stays under one lock).  An unnamed subscription (a handle) goes to
+-- shard 0 while shard 0 holds fewer than 512 live subscribers, and is
+-- spread over all S shards by a counter after that (`handle_shard`): a
+-- handle carries its shard, so placement is free, and a small handle topic
+-- then costs one snapshot, as before sharding, instead of up to S
+-- (measured: 10k topics of 10 subscribers took 2.7x the memory spread over
+-- 14 shards).  Correctness never depends on placement: a broadcast reads
+-- every shard that can hold a subscriber.  Which shards those are is the
+-- topic's spread flag: until some subscriber is placed in a shard other
+-- than 0, only shard 0 can be non-empty and a broadcast reads only it
+-- (reading the other S - 1 empty shards cost a 10-subscriber broadcast
+-- about 1.8 us, +85%).  A subscriber is placed outside shard 0 only after
+-- the flag is set, and the flag is never cleared, so a broadcast that
+-- starts after that subscribe returned reads all S shards.
+--
 -- ── Storage ───────────────────────────────────────────────────────────────────
 --
---   _bastion_pubsub_topics  topic → Bastion.TopicSubs.Subs(send_fn), a
---                           persistent copy-on-write snapshot of the topic's
---                           subscribers.  A topic with no live subscriber has
+--   _bastion_pubsub_config  "frozen_shards" → S (see `frozen_shards`),
+--                           "shards" → the requested S, "max_workers".
+--   _bastion_pubsub_spread  topic → 1 once a subscriber was placed outside
+--                           shard 0, which only happens with S > 1
+--                           (Vault.put_new; never dropped: a broadcast reads
+--                           it without a lock and Vault has no conditional
+--                           delete, see the qhead note below).
+--   _bastion_pubsub_topics  "topic|k" → Bastion.TopicSubs.Subs(send_fn), a
+--                           persistent copy-on-write snapshot of shard k's
+--                           subscribers.  A shard with no live subscriber has
 --                           no key.
---   _bastion_pubsub_locks   topic → 1 while a writer holds that topic.
---   _bastion_pubsub_ids     "next" → the subscriber id counter (Vault.incr).
+--   _bastion_pubsub_locks   "topic|k" → 1 while a writer holds shard k;
+--                           "|config" → 1 while S is being set or frozen.
+--   _bastion_pubsub_ids     "next" → the subscriber id counter (Vault.incr);
+--                           "rr" → the shard-spreading counter (S > 1 only).
 --   _bastion_pubsub_names   "topic:sub_id" → Subscription, the side table
 --                           behind the string sub_id API.
 --
 -- ── Writers ───────────────────────────────────────────────────────────────────
 --
--- Every change to a topic runs with that topic's writer lock held
+-- Every change to a shard runs with that shard's writer lock held
 -- (`Vault.put_new` claims it; a waiter yields, then sleeps, between tries;
 -- under contention `unsubscribe_handle` queues its removal and sleeps until
 -- a lock holder applies the queue in one batch -- see "Queued unsubscribes"
@@ -25,17 +93,22 @@
 -- read the snapshot, apply TopicSubs.add / remove / maybe_compact, then
 -- `Vault.set` the new snapshot, or `Vault.drop` it when no live subscriber
 -- is left, and release.  `Vault.update` is not atomic, so it is not used.
--- The side-table entry for a string sub_id is changed under the same lock.
+-- The side-table entry for a string sub_id is changed under the lock of the
+-- name's shard.  No writer ever holds two locks.
 --
 -- ── Delivery ──────────────────────────────────────────────────────────────────
 --
--- A broadcast reads the topic's snapshot once and never takes the lock, so it
--- never waits for writers and a writer never waits for it.  Up to 512 live
--- subscribers are delivered on the calling task.  Above that the slots are
--- cut into 512-slot chunks (PubSubModel.ranges, proved to cover every slot
--- exactly once, in order), adjacent chunks are merged so there are at most
--- min(max_workers(), sys_cpu_count()) workers, and each worker delivers its
--- range on its own task.
+-- A broadcast reads the topic's shard snapshots once each and never takes a
+-- lock, so it never waits for writers and a writer never waits for it.  A
+-- subscribe that returned has published its shard's snapshot, so the next
+-- broadcast sees it; an unsubscribe that returned has published its removal
+-- (see "Queued unsubscribes"), so no later broadcast does.  Up to 512 live
+-- subscribers in all are delivered on the calling task.  Above that every
+-- shard's slots are cut into 512-slot chunks (PubSubModel.shard_ranges:
+-- shards times PubSubModel.ranges, proved to deliver every live subscriber
+-- exactly once), and the chunks, in order, are dealt into at most
+-- min(max_workers(), sys_cpu_count()) groups of adjacent chunks, one worker
+-- per group.
 --
 -- The worker cap defaults to 2.  Island and channel send_fns queue their
 -- frame with WebSocket.send_queued (Bastion.WsSend): a send appends to the
@@ -102,8 +175,9 @@ mod Bastion.PubSub do
   alias Bastion.TopicSubs as TS
   alias Bastion.PubSubModel as PM
 
-  -- A subscription handle: (topic, subscriber id, slot position, generation).
-  type Subscription = Subscription(String, Int, Int, Int)
+  -- A subscription handle: (topic, subscriber id, slot position,
+  -- generation, shard index).
+  type Subscription = Subscription(String, Int, Int, Int, Int)
 
   -- Live subscribers at or under which a broadcast stays on the calling task.
   let parallel_threshold = 512
@@ -135,6 +209,176 @@ mod Bastion.PubSub do
     Vault.set(config_table(), "max_workers", n)
   end
 
+  doc """
+  The shard count used when nothing sets one: 1, unsharded.  Sharding is
+  opt-in (`set_shards`, `Bastion.with_pubsub_shards`): on loopback it showed
+  no end-to-end win and connect was 2x slower at 50k sockets with 14 shards
+  (see the module header), so off-box runs will decide a default later.
+  """
+  fn builtin_default_shards() : {Int | _ > 0} do
+    1
+  end
+
+  -- Config keys for S (all in config_table):
+  --   "shards"         the count `set_shards` last applied, before the freeze
+  --   "frozen_shards"  S itself, written once, by the first subscribe, under
+  --                    the config lock; never changed after (except by
+  --                    `reset_shards_for_test`)
+  -- The config lock is the key "|config" in locks_table.  Shard keys always
+  -- end in "|<integer>", so it can never be a shard's lock.
+  let config_lock_key = "|config"
+
+  pfn requested_shards() : {Int | _ > 0} do
+    let n = Vault.get_or(config_table(), "shards", 0)
+    if n > 0 do n else builtin_default_shards() end
+  end
+
+  doc """
+  S, the shard count of every topic: the frozen value once anything has
+  subscribed, before that the count the first subscribe will freeze
+  (`builtin_default_shards()` unless `set_shards` changed it).
+  Process-wide; it never changes once frozen.
+  """
+  fn shards() : {Int | _ > 0} do
+    let f = Vault.get_or(config_table(), "frozen_shards", 0)
+    if f > 0 do f else requested_shards() end
+  end
+
+  doc """
+  Set S, the shard count of every topic (n > 0; 1 means unsharded).  Only
+  takes effect before the first subscribe in the process: that freezes S.
+  Returns true when applied; after the freeze it changes nothing, logs a
+  warning and returns false.  `BastionServer.start_plug` / `spawn_n` call it
+  with `Opts.pubsub_shards` only when that differs from
+  `builtin_default_shards()`, so default Opts keep a direct `set_shards`; a
+  subscribe made before the server starts freezes S at the value requested
+  by then.
+  """
+  fn set_shards(n : {Int | _ > 0}) : Bool do
+    let cfg = config_table()
+    let locks = locks_table()
+    lock(locks, config_lock_key)
+    let ok = !(Vault.has(cfg, "frozen_shards"))
+    if ok do Vault.set(cfg, "shards", n) else () end
+    Vault.drop(locks, config_lock_key)
+    if ok do () else
+      Logger.warn("Bastion.PubSub.set_shards(" ++ int_to_string(n) ++ ") ignored: S is frozen at " ++ int_to_string(shards()) ++ " by the first subscribe")
+    end
+    ok
+  end
+
+  -- The frozen S, or 0 when nothing has subscribed yet.  Readers that must
+  -- agree with the subscribes (broadcast, named unsubscribe) use this, not
+  -- `shards()`, whose pre-freeze answer can still change.
+  pfn frozen_or_0() : {Int | _ >= 0} do
+    let f = Vault.get_or(config_table(), "frozen_shards", 0)
+    if f > 0 do f else 0 end
+  end
+
+  -- S for a subscribe, freezing it on the first call.
+  --
+  -- Ordering: "frozen_shards" is written only here, with the config lock
+  -- held, from "shards"; `set_shards` writes "shards" only with the same lock
+  -- held and only while "frozen_shards" is absent.  So a `set_shards` that
+  -- returned true released the lock before the freezing write took it (had
+  -- the freeze come first, set_shards would have seen the key and returned
+  -- false), and the frozen value is that call's n or a later one.  Every
+  -- subscribe gets S from "frozen_shards" -- read directly, or here after
+  -- the freeze -- so every subscribe's read of S comes after every
+  -- set_shards that returned true, and all subscribes see the same S.
+  pfn frozen_shards() : {Int | _ > 0} do
+    let cfg = config_table()
+    let f = Vault.get_or(cfg, "frozen_shards", 0)
+    if f > 0 do
+      f
+    else
+      let locks = locks_table()
+      lock(locks, config_lock_key)
+      let _ = Vault.put_new(cfg, "frozen_shards", requested_shards())
+      Vault.drop(locks, config_lock_key)
+      let g = Vault.get_or(cfg, "frozen_shards", 1)
+      if g > 0 do g else 1 end
+    end
+  end
+
+  doc """
+  Test-only: unfreeze S and set it to `n`, so one test process can run
+  sharded and unsharded tests.  UNSAFE while any subscription is live in a
+  topic that is used again: its shard (and a name's shard) was computed with
+  the old S, so a broadcast or a named unsubscribe under the new S can miss
+  it.  Not for application code.
+  """
+  fn reset_shards_for_test(n : {Int | _ > 0}) : Unit do
+    let cfg = config_table()
+    Vault.drop(cfg, "frozen_shards")
+    Vault.set(cfg, "shards", n)
+  end
+
+  pfn spread_table() : Vault(Int) do
+    Authority.must(Vault.open("_bastion_pubsub_spread"))
+  end
+
+  -- Some shard other than 0 of `topic` may hold a subscriber.
+  pfn spread(topic : String) : Bool do
+    Vault.has(spread_table(), topic)
+  end
+
+  -- Record that `topic` now places subscribers outside shard 0.  Called
+  -- BEFORE such a subscriber is added, so any broadcast that can see the
+  -- subscriber also sees the flag.
+  pfn mark_spread(topic : String) : Unit do
+    if spread(topic) do () else
+      let _ = Vault.put_new(spread_table(), topic, 1)
+      ()
+    end
+  end
+
+  doc """
+  The Vault key of shard `k` of `topic`: "topic|k".  The text after the last
+  "|" is the shard index, so distinct (topic, k) give distinct keys.
+  Introspection for tests.
+  """
+  fn shard_key(topic : String, k : {Int | _ >= 0}) : String do
+    topic ++ "|" ++ int_to_string(k)
+  end
+
+  doc "The shard index a handle's subscriber lives in."
+  fn subscription_shard(sub : Subscription) : {Int | _ >= 0} do
+    match sub do
+    Subscription(_, _, _, _, k) -> if k < 0 do 0 else k end
+    end
+  end
+
+  doc "The subscriber id behind a handle (`id mod shards()` is its shard)."
+  fn subscription_id(sub : Subscription) : Int do
+    match sub do
+    Subscription(_, id, _, _, _) -> id
+    end
+  end
+
+  doc "The shard key (`shard_key`) of a handle's shard.  Introspection for tests."
+  fn subscription_key(sub : Subscription) : String do
+    match sub do
+    Subscription(topic, _, _, _, _) -> shard_key(topic, subscription_shard(sub))
+    end
+  end
+
+  -- The shard of the name `key` ("topic:sub_id") in an n-shard topic.
+  pfn name_shard(key : String, n : {Int | _ > 0}) : {Int | _ >= 0} do
+    let m = int_and(hash(key), 1073741823) % n
+    if m < 0 do 0 else m end
+  end
+
+  -- A shard for an unnamed subscription: a counter, scrambled so that a
+  -- caller alternating between topics does not land every subscription of
+  -- one topic in the same few shards.
+  pfn pick_shard(n : {Int | _ > 0}) : {Int | _ >= 0} do
+    let r = Vault.incr(ids_table(), "rr", 1)
+    let x = int_and(r, 1048575) * 2654435761
+    let m = int_and(int_shr(x, 16), 1073741823) % n
+    if m < 0 do 0 else m end
+  end
+
   pfn topics_table() : Vault(Bastion.TopicSubs.Subs(String -> String -> ())) do
     Authority.must(Vault.open("_bastion_pubsub_topics"))
   end
@@ -163,7 +407,7 @@ mod Bastion.PubSub do
 
   -- ── Writer discipline ─────────────────────────────────────────────────────
 
-  -- Claim `topic`'s writer lock.  A waiter yields a few times, then sleeps
+  -- Claim the writer lock of shard key `sk`.  A waiter yields a few times, then sleeps
   -- with exponential backoff (1, 2, 4 ... 32, then 50 ms) between attempts.
   -- It must not stay runnable, and the retry rate must FALL as waiters pile
   -- up: with one waiter per WebSocket (every island handler subscribes on
@@ -172,13 +416,13 @@ mod Bastion.PubSub do
   -- them for a turn to finish and release, and the backlog fed itself: 25k
   -- island sockets closing took ~5 minutes of ~8 cores (~80 unsubscribes/s),
   -- SIGTERM could not exit meanwhile, and at ~42k connects stalled.
-  pfn lock(locks : Vault(Int), topic : String) : Unit do
-    lock_try(locks, topic, 0)
+  pfn lock(locks : Vault(Int), sk : String) : Unit do
+    lock_try(locks, sk, 0)
   end
 
   @[no_warn_recursion]
-  pfn lock_try(locks : Vault(Int), topic : String, n : Int) : Unit do
-    if Vault.put_new(locks, topic, 1) do
+  pfn lock_try(locks : Vault(Int), sk : String, n : Int) : Unit do
+    if Vault.put_new(locks, sk, 1) do
       ()
     else
       if n < 4 do
@@ -187,7 +431,7 @@ mod Bastion.PubSub do
       else
         sleep_ms(backoff_ms(n - 4))
       end
-      lock_try(locks, topic, n + 1)
+      lock_try(locks, sk, n + 1)
     end
   end
 
@@ -205,22 +449,28 @@ mod Bastion.PubSub do
   -- An entry queued after the drain is not lost: its producer waits for it
   -- and takes the lock itself (`await_applied`).  There is no re-check after
   -- the release, so no unlock -> flush -> unlock recursion.
-  pfn unlock(locks : Vault(Int), topic : String) : Unit do
-    if queued(topic) do
-      let _ = drain(topic)
+  pfn unlock(locks : Vault(Int), sk : String) : Unit do
+    if queued(sk) do
+      let _ = drain(sk)
       ()
     else ()
     end
-    Vault.drop(locks, topic)
+    Vault.drop(locks, sk)
   end
 
   -- ── Queued unsubscribes ───────────────────────────────────────────────────
   --
+  -- Everything below is per shard: "the lock", "the queue", "qhead" and
+  -- "the snapshot" are those of one shard key "topic|k", and a handle is
+  -- only ever queued on the shard its subscriber lives in.  The invariants
+  -- hold shard by shard, and a broadcast reads every shard, so they hold for
+  -- the topic.
+  --
   -- `unsubscribe_handle` never takes part in the lock convoy.  When the lock
   -- is free the removal is applied at once.  When another writer holds it,
-  -- the handle is queued (ticket t = Vault.incr of the topic's tail counter,
+  -- the handle is queued (ticket t = Vault.incr of the shard's tail counter,
   -- then Vault.set under that ticket) and the caller SLEEPS (backoff 1, 2, 4
-  -- ... 32, then 50 ms; never a yield-spin) until the topic's qhead reaches
+  -- ... 32, then 50 ms; never a yield-spin) until the shard's qhead reaches
   -- t.  Whoever holds the lock drains the whole queue in ONE snapshot
   -- rewrite before releasing: the holder in `unlock`, or a waiter that finds
   -- the lock free on waking (`await_applied`).  A drain publishes the new
@@ -261,15 +511,15 @@ mod Bastion.PubSub do
   -- each poll several Vault calls) saturated the Vault mutexes, which made
   -- the producers slower still: minutes at 900-1500% CPU.
   --
-  --   _bastion_pubsub_queue  "topic#ticket" -> Subscription to remove
-  --   _bastion_pubsub_qhead  topic -> last ticket applied or skipped (lock holder only)
-  --   _bastion_pubsub_ids    "q:topic" -> last ticket issued
+  --   _bastion_pubsub_queue  "topic|k#ticket" -> Subscription to remove
+  --   _bastion_pubsub_qhead  "topic|k" -> last ticket applied or skipped (lock holder only)
+  --   _bastion_pubsub_ids    "q:topic|k" -> last ticket issued
   --
-  -- The qhead and "q:topic" counters are NOT dropped with the topic key: a
+  -- The qhead and "q:topic|k" counters are NOT dropped with the shard key: a
   -- producer may `Vault.incr` the tail at any moment without the lock, and
   -- Vault has no conditional delete, so a reset could hand out a ticket
   -- twice or leave a waiter behind a qhead that went back to 0.  The cost is
-  -- two Int keys per topic name that ever saw a contended unsubscribe.
+  -- two Int keys per shard that ever saw a contended unsubscribe.
 
   pfn queue_table() : Vault(Subscription) do
     Authority.must(Vault.open("_bastion_pubsub_queue"))
@@ -279,25 +529,25 @@ mod Bastion.PubSub do
     Authority.must(Vault.open("_bastion_pubsub_qhead"))
   end
 
-  pfn tail_key(topic : String) : String do
-    "q:" ++ topic
+  pfn tail_key(sk : String) : String do
+    "q:" ++ sk
   end
 
-  pfn queue_key(topic : String, ticket : Int) : String do
-    topic ++ "#" ++ int_to_string(ticket)
+  pfn queue_key(sk : String, ticket : Int) : String do
+    sk ++ "#" ++ int_to_string(ticket)
   end
 
-  pfn qhead(topic : String) : Int do
-    Vault.get_or(qhead_table(), topic, 0)
+  pfn qhead(sk : String) : Int do
+    Vault.get_or(qhead_table(), sk, 0)
   end
 
-  -- Some queued removal of `topic` is not applied yet.  Read without the
+  -- Some queued removal of shard `sk` is not applied yet.  Read without the
   -- lock: a stale answer only costs one extra drain attempt.
-  pfn queued(topic : String) : Bool do
-    qhead(topic) < Vault.get_or(ids_table(), tail_key(topic), 0)
+  pfn queued(sk : String) : Bool do
+    qhead(sk) < Vault.get_or(ids_table(), tail_key(sk), 0)
   end
 
-  -- Wait, sleeping, until ticket `t` of `topic` is applied or skipped (see
+  -- Wait, sleeping, until ticket `t` of shard `sk` is applied or skipped (see
   -- "Queued unsubscribes"); if it was skipped, apply it.  A kill between
   -- seeing qhead >= t and `apply_skipped` leaks the removal: see "Kill
   -- window" above.  `n` is the backoff
@@ -305,20 +555,20 @@ mod Bastion.PubSub do
   -- the wait is one critical section, not a queue position.  A single
   -- self-recursive loop in tail position.
   @[no_warn_recursion]
-  pfn await_applied(locks : Vault(Int), topic : String, sub : Subscription, t : Int, n : Int) : Unit do
-    if qhead(topic) >= t do
-      if Vault.has(queue_table(), queue_key(topic, t)) do apply_skipped(locks, topic, sub, t) else () end
+  pfn await_applied(locks : Vault(Int), sk : String, sub : Subscription, t : Int, n : Int) : Unit do
+    if qhead(sk) >= t do
+      if Vault.has(queue_table(), queue_key(sk, t)) do apply_skipped(locks, sk, sub, t) else () end
     else
-      if Vault.put_new(locks, topic, 1) do
-        let _ = drain(topic)
-        Vault.drop(locks, topic)
+      if Vault.put_new(locks, sk, 1) do
+        let _ = drain(sk)
+        Vault.drop(locks, sk)
       else ()
       end
-      if qhead(topic) >= t do
-        await_applied(locks, topic, sub, t, n)
+      if qhead(sk) >= t do
+        await_applied(locks, sk, sub, t, n)
       else
         sleep_ms(backoff_ms(n))
-        await_applied(locks, topic, sub, t, n + 1)
+        await_applied(locks, sk, sub, t, n + 1)
       end
     end
   end
@@ -329,48 +579,46 @@ mod Bastion.PubSub do
   path (`apply_skipped`) deterministically.  Not for application code.
   """
   fn await_queued_for_test(sub : Subscription, t : Int) : Unit do
-    match sub do
-    Subscription(topic, _, _, _) -> await_applied(locks_table(), topic, sub, t, 0)
-    end
+    await_applied(locks_table(), subscription_key(sub), sub, t, 0)
   end
 
   -- Ticket `t` was skipped as unset, but its entry (ours) is queued: apply
   -- the removal under the lock.  Only this producer drops that entry now.
-  pfn apply_skipped(locks : Vault(Int), topic : String, sub : Subscription, t : Int) : Unit do
-    lock(locks, topic)
+  pfn apply_skipped(locks : Vault(Int), sk : String, sub : Subscription, t : Int) : Unit do
+    lock(locks, sk)
     let q = queue_table()
-    let k = queue_key(topic, t)
+    let k = queue_key(sk, t)
     match Vault.get(q, k) do
     Some(_) ->
       Vault.drop(q, k)
       drop_name(sub)
       let topics = topics_table()
-      match Vault.get(topics, topic) do
-      Some(s) -> store(topics, topic, without(s, sub))
+      match Vault.get(topics, sk) do
+      Some(s) -> store(topics, sk, without(s, sub))
       None -> ()
       end
     None -> ()
     end
-    unlock(locks, topic)
+    unlock(locks, sk)
   end
 
-  -- Apply the queued removals of `topic` with tickets in (qhead, tail], in
+  -- Apply the queued removals of shard `sk` with tickets in (qhead, tail], in
   -- ticket order, as one snapshot change, skipping tickets whose entry is
   -- not set (their producers apply them: `apply_skipped`).  Call with the
   -- lock held.  Returns how many tickets it moved qhead past.
-  -- Only the lock holder writes a topic's qhead entry, and it writes it
+  -- Only the lock holder writes a shard's qhead entry, and it writes it
   -- AFTER publishing the snapshot: a waiter that sees its ticket covered may
   -- return at once.
   @[no_warn_race]
-  pfn drain(topic : String) : Int do
+  pfn drain(sk : String) : Int do
     let qh = qhead_table()
-    let head = Vault.get_or(qh, topic, 0)
-    let tail = Vault.get_or(ids_table(), tail_key(topic), 0)
+    let head = Vault.get_or(qh, sk, 0)
+    let tail = Vault.get_or(ids_table(), tail_key(sk), 0)
     if tail > head do
       let topics = topics_table()
-      let s1 = drain_go(queue_table(), topic, current(topics, topic), head, tail)
-      store(topics, topic, TS.maybe_compact(s1))
-      Vault.set(qh, topic, tail)
+      let s1 = drain_go(queue_table(), sk, current(topics, sk), head, tail)
+      store(topics, sk, TS.maybe_compact(s1))
+      Vault.set(qh, sk, tail)
       tail - head
     else
       0
@@ -379,17 +627,17 @@ mod Bastion.PubSub do
 
   @[decreases(tail - h)]
   @[no_warn_recursion]
-  pfn drain_go(q : Vault(Subscription), topic : String, s : Bastion.TopicSubs.Subs(String -> String -> ()), h : Int, tail : Int) : Bastion.TopicSubs.Subs(String -> String -> ()) do
+  pfn drain_go(q : Vault(Subscription), sk : String, s : Bastion.TopicSubs.Subs(String -> String -> ()), h : Int, tail : Int) : Bastion.TopicSubs.Subs(String -> String -> ()) do
     if h >= tail do
       s
     else
-      let k = queue_key(topic, h + 1)
+      let k = queue_key(sk, h + 1)
       match Vault.get(q, k) do
       Some(sub) ->
         Vault.drop(q, k)
         drop_name(sub)
-        drain_go(q, topic, remove_only(s, sub), h + 1, tail)
-      None -> drain_go(q, topic, s, h + 1, tail)
+        drain_go(q, sk, remove_only(s, sub), h + 1, tail)
+      None -> drain_go(q, sk, s, h + 1, tail)
       end
     end
   end
@@ -397,45 +645,83 @@ mod Bastion.PubSub do
   -- Remove `sub` from `s` without compacting (a drain compacts once).
   pfn remove_only(s : Bastion.TopicSubs.Subs(String -> String -> ()), sub : Subscription) : Bastion.TopicSubs.Subs(String -> String -> ()) do
     match sub do
-    Subscription(_, id, pos, gen) ->
+    Subscription(_, id, pos, gen, _) ->
       let p = if pos < 0 do 0 else pos end
       TS.remove(s, id, p, gen)
     end
   end
 
-  -- The topic's snapshot, or an empty one.  Call with the lock held.
-  pfn current(topics : Vault(Bastion.TopicSubs.Subs(String -> String -> ())), topic : String) : Bastion.TopicSubs.Subs(String -> String -> ()) do
-    match Vault.get(topics, topic) do
+  -- The shard's snapshot, or an empty one.  Call with the lock held.
+  pfn current(topics : Vault(Bastion.TopicSubs.Subs(String -> String -> ())), sk : String) : Bastion.TopicSubs.Subs(String -> String -> ()) do
+    match Vault.get(topics, sk) do
     Some(s) -> s
     None -> TS.empty()
     end
   end
 
-  -- Publish a snapshot; a topic with no live subscriber loses its key.
+  -- Publish a snapshot; a shard with no live subscriber loses its key.
   -- Call with the lock held.
-  pfn store(topics : Vault(Bastion.TopicSubs.Subs(String -> String -> ())), topic : String, s : Bastion.TopicSubs.Subs(String -> String -> ())) : Unit do
+  pfn store(topics : Vault(Bastion.TopicSubs.Subs(String -> String -> ())), sk : String, s : Bastion.TopicSubs.Subs(String -> String -> ())) : Unit do
     if TS.live_count(s) == 0 do
-      Vault.drop(topics, topic)
+      Vault.drop(topics, sk)
     else
-      Vault.set(topics, topic, s)
+      Vault.set(topics, sk, s)
     end
   end
 
   -- Remove the subscription `sub` from `s` and compact when worthwhile.
   pfn without(s : Bastion.TopicSubs.Subs(String -> String -> ()), sub : Subscription) : Bastion.TopicSubs.Subs(String -> String -> ()) do
     match sub do
-    Subscription(_, id, pos, gen) ->
+    Subscription(_, id, pos, gen, _) ->
       let p = if pos < 0 do 0 else pos end
       TS.maybe_compact(TS.remove(s, id, p, gen))
     end
   end
 
-  -- A fresh subscriber id; ids only grow, so TopicSubs.add always appends.
+  -- The next value of the global id counter.  Read under a shard's lock and
+  -- scaled to c * S + k (see "Shards"), so within a shard ids only grow and
+  -- TopicSubs.add always appends.
   pfn next_id() : Int do
     Vault.incr(ids_table(), "next", 1)
   end
 
   -- ── Subscription management ───────────────────────────────────────────────
+
+  -- Add `send_fn` to shard `k` of `topic` (an `n`-shard topic) under that
+  -- shard's lock.  When `key` ("topic:sub_id") is not "", the subscriber is
+  -- recorded under that name, replacing the name's old subscriber -- which
+  -- lives in this same shard, since `k` is `name_shard(key, n)` for a named
+  -- subscription and n is fixed for the topic -- and with `rev` the reverse
+  -- entry `unsubscribe_handle` uses to drop the name again.
+  @[no_warn_race]
+  pfn add_sub(topic : String, n : {Int | _ > 0}, k : {Int | _ >= 0}, key : String, rev : Bool, send_fn : String -> String -> ()) : Subscription do
+    let topics = topics_table()
+    let names = names_table()
+    let locks = locks_table()
+    let sk = shard_key(topic, k)
+    if k > 0 do mark_spread(topic) else () end
+    lock(locks, sk)
+    let s0 = current(topics, sk)
+    let named = !(String.is_empty(key))
+    let s1 = if named do
+      match Vault.get(names, key) do
+      Some(old) ->
+        drop_name(old)
+        without(s0, old)
+      None -> s0
+      end
+    else
+      s0
+    end
+    let id = next_id() * n + k
+    let (s2, pos) = TS.add(s1, id, send_fn)
+    store(topics, sk, s2)
+    let sub = Subscription(topic, id, pos, TS.generation(s2), k)
+    if named do Vault.set(names, key, sub) else () end
+    if rev do Vault.set(handle_names_table(), handle_key(topic, id), key) else () end
+    unlock(locks, sk)
+    sub
+  end
 
   doc """
   Subscribe to a topic and get a handle for `unsubscribe_handle`.
@@ -443,53 +729,60 @@ mod Bastion.PubSub do
   send_fn — fn(event)(payload_json) called on each broadcast to this topic
   """
   fn subscribe_handle(topic : String, send_fn : String -> String -> () needs c) : Subscription needs c do
-    let topics = topics_table()
-    let locks = locks_table()
-    lock(locks, topic)
-    let id = next_id()
-    let (s, pos) = TS.add(current(topics, topic), id, send_fn)
-    store(topics, topic, s)
-    let sub = Subscription(topic, id, pos, TS.generation(s))
-    unlock(locks, topic)
-    sub
+    let n = frozen_shards()
+    add_sub(topic, n, handle_shard(topic, n), "", false, send_fn)
+  end
+
+  -- The shard for a new handle of an n-shard topic: 0 while shard 0 has
+  -- fewer than `parallel_threshold` live subscribers, then `pick_shard`.
+  -- Read without the lock: a stale count only moves one subscriber.
+  pfn handle_shard(topic : String, n : {Int | _ > 0}) : {Int | _ >= 0} do
+    if n == 1 do
+      0
+    else
+      let live0 = match Vault.get(topics_table(), shard_key(topic, 0)) do
+        Some(s) -> TS.live_count(s)
+        None -> 0
+      end
+      if live0 < parallel_threshold do 0 else pick_shard(n) end
+    end
   end
 
   doc """
   Remove the subscription behind a handle.  Unsubscribing a handle twice, or
   one whose topic is gone, changes nothing.
 
-  When the topic's lock is free the removal is applied at once.  When another
-  writer holds it, the removal is queued and this call sleeps (backoff, never
-  a yield-spin) until a lock holder has applied the queue -- one snapshot
-  rewrite for every removal queued meanwhile.  Either way, when this returns
-  the subscriber is in no snapshot a later broadcast can read; only a
-  broadcast already in flight can still reach it.
+  Only the lock of the handle's shard is involved.  When it is free the
+  removal is applied at once.  When another writer holds it, the removal is
+  queued and this call sleeps (backoff, never a yield-spin) until a lock
+  holder has applied the queue -- one snapshot rewrite for every removal
+  queued meanwhile.  Either way, when this returns the subscriber is in no
+  snapshot a later broadcast can read; only a broadcast already in flight can
+  still reach it.
   """
   fn unsubscribe_handle(sub : Subscription) : Unit do
-    match sub do
-    Subscription(topic, _, _, _) ->
-      let locks = locks_table()
-      if Vault.put_new(locks, topic, 1) do
-        let topics = topics_table()
-        drop_name(sub)
-        match Vault.get(topics, topic) do
-        Some(s) -> store(topics, topic, without(s, sub))
-        None -> ()
-        end
-        unlock(locks, topic)
-      else
-        let t = Vault.incr(ids_table(), tail_key(topic), 1)
-        Vault.set(queue_table(), queue_key(topic, t), sub)
-        await_applied(locks, topic, sub, t, 0)
+    let sk = subscription_key(sub)
+    let locks = locks_table()
+    if Vault.put_new(locks, sk, 1) do
+      let topics = topics_table()
+      drop_name(sub)
+      match Vault.get(topics, sk) do
+      Some(s) -> store(topics, sk, without(s, sub))
+      None -> ()
       end
+      unlock(locks, sk)
+    else
+      let t = Vault.incr(ids_table(), tail_key(sk), 1)
+      Vault.set(queue_table(), queue_key(sk, t), sub)
+      await_applied(locks, sk, sub, t, 0)
     end
   end
 
   -- Drop the names_table entry recorded for `sub`, if any.  Call with the
-  -- topic's lock held.
+  -- lock of `sub`'s shard held: a named handle's shard is its name's shard.
   pfn drop_name(sub : Subscription) : Unit do
     match sub do
-    Subscription(topic, id, _, _) ->
+    Subscription(topic, id, _, _, _) ->
       let hk = handle_key(topic, id)
       let rev = handle_names_table()
       match Vault.get(rev, hk) do
@@ -497,7 +790,7 @@ mod Bastion.PubSub do
         Vault.drop(rev, hk)
         -- only drop the name if it still points at this subscriber
         match Vault.get(names_table(), key) do
-        Some(Subscription(_, nid, _, _)) ->
+        Some(Subscription(_, nid, _, _, _)) ->
           if nid == id do Vault.drop(names_table(), key) else () end
         None -> ()
         end
@@ -511,28 +804,10 @@ mod Bastion.PubSub do
   `unsubscribe` find it by name.  `unsubscribe_handle` drops the name again.
   An existing subscription under the same name is replaced.
   """
-  @[no_warn_race]
   fn subscribe_handle_named(topic : String, sub_id : String, send_fn : String -> String -> () needs c) : Subscription needs c do
-    let topics = topics_table()
-    let names = names_table()
-    let locks = locks_table()
     let key = topic ++ ":" ++ sub_id
-    lock(locks, topic)
-    let s0 = current(topics, topic)
-    let s1 = match Vault.get(names, key) do
-      Some(old) ->
-        drop_name(old)
-        without(s0, old)
-      None -> s0
-    end
-    let id = next_id()
-    let (s2, pos) = TS.add(s1, id, send_fn)
-    store(topics, topic, s2)
-    let sub = Subscription(topic, id, pos, TS.generation(s2))
-    Vault.set(names, key, sub)
-    Vault.set(handle_names_table(), handle_key(topic, id), key)
-    unlock(locks, topic)
-    sub
+    let n = frozen_shards()
+    add_sub(topic, n, name_shard(key, n), key, true, send_fn)
   end
 
   doc """
@@ -543,47 +818,41 @@ mod Bastion.PubSub do
 
   If sub_id is already subscribed, the old send_fn is replaced.
   """
-  -- The read and write of `names` below both happen under the topic's
-  -- writer lock, and every writer of a "topic:..." key takes that lock.
-  @[no_warn_race]
   fn subscribe(topic : String, sub_id : String, send_fn : String -> String -> () needs c) : Unit needs c do
-    let topics = topics_table()
-    let names = names_table()
-    let locks = locks_table()
     let key = topic ++ ":" ++ sub_id
-    lock(locks, topic)
-    let s0 = current(topics, topic)
-    let s1 = match Vault.get(names, key) do
-      Some(old) ->
-        drop_name(old)
-        without(s0, old)
-      None -> s0
-    end
-    let id = next_id()
-    let (s2, pos) = TS.add(s1, id, send_fn)
-    store(topics, topic, s2)
-    let sub = Subscription(topic, id, pos, TS.generation(s2))
-    Vault.set(names, key, sub)
-    unlock(locks, topic)
+    let n = frozen_shards()
+    let _ = add_sub(topic, n, name_shard(key, n), key, false, send_fn)
+    ()
   end
 
-  -- Drop the side-table entry `key` of `topic` and its subscriber.
+  -- Drop the side-table entry `key` of `topic` and its subscriber.  The read
+  -- and write of `names` both happen under the lock of the name's shard, and
+  -- every writer of that name takes the same lock.
+  @[no_warn_race]
   pfn unsubscribe_key(topic : String, key : String) : Unit do
-    let topics = topics_table()
-    let names = names_table()
-    let locks = locks_table()
-    lock(locks, topic)
-    match Vault.get(names, key) do
-    Some(sub) ->
-      drop_name(sub)
-      Vault.drop(names, key)
-      match Vault.get(topics, topic) do
-      Some(s) -> store(topics, topic, without(s, sub))
+    -- only the frozen S: absent means nothing has subscribed yet, so there
+    -- is nothing to remove, and this linearizes before the first subscribe
+    -- (the requested S could still change before that freeze)
+    let n = frozen_or_0()
+    if n > 0 do
+      let topics = topics_table()
+      let names = names_table()
+      let locks = locks_table()
+      let sk = shard_key(topic, name_shard(key, n))
+      lock(locks, sk)
+      match Vault.get(names, key) do
+      Some(sub) ->
+        drop_name(sub)
+        Vault.drop(names, key)
+        match Vault.get(topics, sk) do
+        Some(s) -> store(topics, sk, without(s, sub))
+        None -> ()
+        end
       None -> ()
       end
-    None -> ()
+      unlock(locks, sk)
+    else ()
     end
-    unlock(locks, topic)
   end
 
   doc """
@@ -605,7 +874,7 @@ mod Bastion.PubSub do
       let (key, sub) = pair
       if String.contains(key, marker) do
         match sub do
-        Subscription(topic, _, _, _) -> unsubscribe_key(topic, key)
+        Subscription(topic, _, _, _, _) -> unsubscribe_key(topic, key)
         end
       else ()
       end
@@ -630,7 +899,7 @@ mod Bastion.PubSub do
   """
   fn broadcast_from(exclude_sub_id : String, topic : String, event : String, payload_json : String) : Unit do
     let exclude = match Vault.get(names_table(), topic ++ ":" ++ exclude_sub_id) do
-      Some(Subscription(_, id, _, _)) -> id
+      Some(Subscription(_, id, _, _, _)) -> id
       None -> -1
     end
     deliver(topic, exclude, event, payload_json)
@@ -642,7 +911,7 @@ mod Bastion.PubSub do
   """
   fn broadcast_from_handle(sub : Subscription, event : String, payload_json : String) : Unit do
     match sub do
-    Subscription(topic, id, _, _) -> deliver(topic, id, event, payload_json)
+    Subscription(topic, id, _, _, _) -> deliver(topic, id, event, payload_json)
     end
   end
 
@@ -675,10 +944,20 @@ mod Bastion.PubSub do
     end
   end
 
+  -- The number of workers for `k` delivery chunks:
+  -- min(max_workers(), sys_cpu_count(), k), at least 1.
+  pfn worker_count(k : Int) : {Int | _ > 0} do
+    let cpu0 = sys_cpu_count()
+    let cap = max_workers()
+    let cpu = if cap < cpu0 do cap else cpu0 end
+    let w0 = if cpu < k do cpu else k end
+    if w0 < 1 do 1 else w0 end
+  end
+
   doc """
-  The slot ranges a parallel broadcast over `slots` slots hands to its
-  workers: the 512-slot chunks of `PubSubModel.ranges(0, slots, 512)`, with
-  adjacent chunks merged so there are
+  The slot ranges a parallel broadcast over one shard of `slots` slots hands
+  to its workers: the 512-slot chunks of `PubSubModel.ranges(0, slots, 512)`,
+  with adjacent chunks merged so there are
   min(max_workers(), sys_cpu_count(), ceil(slots / 512)) ranges.  Together
   they cover [0, slots) exactly once, in order.
   """
@@ -686,12 +965,93 @@ mod Bastion.PubSub do
     -- 512 slots per delivery chunk
     let chunks = PM.ranges(0, slots, 512)
     let k = List.length(chunks)
-    let cpu0 = sys_cpu_count()
-    let cap = max_workers()
-    let cpu = if cap < cpu0 do cap else cpu0 end
-    let w0 = if cpu < k do cpu else k end
-    let w = if w0 < 1 do 1 else w0 end
+    let w = worker_count(k)
     merge_ranges(chunks, k / w, k % w)
+  end
+
+  -- Deal `ps` into groups of adjacent elements whose sizes differ by at most
+  -- one: the first `extra` groups take `per + 1`.  Concatenated, the groups
+  -- are `ps`.
+  @[no_warn_recursion]
+  pfn deal(ps : List(a), per : Int, extra : Int) : List(List(a)) do
+    match ps do
+    Nil -> Nil
+    Cons(_, _) ->
+      let take = if extra > 0 do per + 1 else per end
+      let n = if take < 1 do 1 else take end
+      Cons(List.take(ps, n), deal(List.drop(ps, n), per, extra - 1))
+    end
+  end
+
+  -- The shards of `topic` (shard keys k..0 of an n-shard topic, walking
+  -- down) that have a snapshot, as (k, snapshot), in shard order.
+  @[decreases(k + 1)]
+  @[no_warn_recursion]
+  pfn shard_snaps(topics : Vault(Bastion.TopicSubs.Subs(String -> String -> ())), topic : String, k : Int, acc : List((Int, Bastion.TopicSubs.Subs(String -> String -> ())))) : List((Int, Bastion.TopicSubs.Subs(String -> String -> ()))) do
+    if k < 0 do
+      acc
+    else
+      match Vault.get(topics, shard_key(topic, k)) do
+      Some(s) -> shard_snaps(topics, topic, k - 1, Cons((k, s), acc))
+      None -> shard_snaps(topics, topic, k - 1, acc)
+      end
+    end
+  end
+
+  -- Every non-empty shard's snapshot of `topic`, in shard order: what one
+  -- broadcast reads.  Before the topic has spread, only shard 0 can hold a
+  -- subscriber (see "Shards").
+  pfn snapshots(topic : String) : List((Int, Bastion.TopicSubs.Subs(String -> String -> ()))) do
+    -- the frozen S only; before the freeze nothing is subscribed
+    let n = frozen_or_0()
+    let top = if n > 1 && spread(topic) do n - 1 else (if n > 0 do 0 else -1 end) end
+    shard_snaps(topics_table(), topic, top, Nil)
+  end
+
+  pfn live_total(snaps : List((Int, Bastion.TopicSubs.Subs(String -> String -> ())))) : {Int | _ >= 0} do
+    let n = List.fold_left(snaps, 0, fn (acc, ks) ->
+      let (_, s) = ks
+      acc + TS.live_count(s))
+    if n < 0 do 0 else n end
+  end
+
+  -- The delivery chunks of `snaps`: shard by shard, the shard's chunks from
+  -- PubSubModel.shard_ranges (proved to deliver every live subscriber of a
+  -- well-formed sharded topic exactly once), as (shard, snapshot, lo, hi).
+  pfn pieces(snaps : List((Int, Bastion.TopicSubs.Subs(String -> String -> ())))) : List((Int, Bastion.TopicSubs.Subs(String -> String -> ()), Int, Int)) do
+    let counts = List.map(snaps, fn ks ->
+      let (_, s) = ks
+      TS.slot_count(s))
+    -- 512 slots per delivery chunk
+    let plan = PM.shard_ranges(counts, 512)
+    List.concat(List.map(List.zip(snaps, plan), fn kp ->
+      let ((k, s), rs) = kp
+      List.map(rs, fn r ->
+        let (lo, hi) = r
+        (k, s, lo, hi))))
+  end
+
+  -- The chunks dealt into worker groups:
+  -- min(max_workers(), sys_cpu_count(), chunks) groups of adjacent chunks.
+  pfn groups(snaps : List((Int, Bastion.TopicSubs.Subs(String -> String -> ())))) : List(List((Int, Bastion.TopicSubs.Subs(String -> String -> ()), Int, Int))) do
+    let ps = pieces(snaps)
+    let k = List.length(ps)
+    let w = worker_count(k)
+    deal(ps, k / w, k % w)
+  end
+
+  doc """
+  The plan a broadcast to `topic` would follow now if it went parallel: one
+  list per worker of (shard, lo, hi) slot ranges, the first for the calling
+  task.  Concatenated, they cover every shard's slots exactly once, in shard
+  order.  (A broadcast to at most 512 live subscribers runs on the calling
+  task instead.)  Introspection for tests.
+  """
+  fn delivery_plan(topic : String) : List(List((Int, Int, Int))) do
+    List.map(groups(snapshots(topic)), fn g ->
+      List.map(g, fn p ->
+        let (k, _, lo, hi) = p
+        (k, lo, hi)))
   end
 
   -- deliver_range over the range `r`, clamped to a valid one
@@ -700,6 +1060,12 @@ mod Bastion.PubSub do
     let lo2 = if lo < 0 do 0 else lo end
     let hi2 = if hi < lo2 do lo2 else hi end
     deliver_range(s, lo2, hi2, exclude, event, payload_json)
+  end
+
+  pfn deliver_group(g : List((Int, Bastion.TopicSubs.Subs(String -> String -> ()), Int, Int)), exclude : Int, event : String, payload_json : String) : Unit do
+    List.each(g, fn p ->
+      let (_, s, lo, hi) = p
+      deliver_pair(s, (lo, hi), exclude, event, payload_json))
   end
 
   -- Re-raise the first failed worker on the calling task.  A compiled panic
@@ -716,37 +1082,31 @@ mod Bastion.PubSub do
   end
 
   pfn deliver(topic : String, exclude : Int, event : String, payload_json : String) : Unit do
-    match Vault.get(topics_table(), topic) do
-    None -> ()
-    Some(s) ->
-      let slots = TS.slot_count(s)
-      let n = if slots < 0 do 0 else slots end
-      if TS.live_count(s) <= parallel_threshold do
-        deliver_range(s, 0, n, exclude, event, payload_json)
-      else
-        match worker_ranges(n) do
-        Nil -> ()
-        Cons(first, rest) ->
-          -- Spawn the other ranges first, then deliver the first range on the
-          -- calling task, so a panic there unwinds the caller exactly as on
-          -- the serial path.
-          let tasks = List.map(rest, fn r ->
-            Authority.must(Task.async(fn () -> deliver_pair(s, r, exclude, event, payload_json))))
-          deliver_pair(s, first, exclude, event, payload_json)
-          reraise_first(Task.await_many(tasks))
-        end
+    let snaps = snapshots(topic)
+    if live_total(snaps) <= parallel_threshold do
+      List.each(snaps, fn ks ->
+        let (_, s) = ks
+        deliver_pair(s, (0, TS.slot_count(s)), exclude, event, payload_json))
+    else
+      match groups(snaps) do
+      Nil -> ()
+      Cons(first, rest) ->
+        -- Spawn the other groups first, then deliver the first group on the
+        -- calling task, so a panic there unwinds the caller exactly as on
+        -- the serial path.
+        let tasks = List.map(rest, fn g ->
+          Authority.must(Task.async(fn () -> deliver_group(g, exclude, event, payload_json))))
+        deliver_group(first, exclude, event, payload_json)
+        reraise_first(Task.await_many(tasks))
       end
     end
   end
 
   -- ── Introspection (useful for tests) ─────────────────────────────────────
 
-  doc "Return the number of active subscribers for a topic, in O(1)."
+  doc "Return the number of active subscribers for a topic, in O(shards)."
   fn subscriber_count(topic : String) : {Int | _ >= 0} do
-    match Vault.get(topics_table(), topic) do
-    Some(s) -> TS.live_count(s)
-    None -> 0
-    end
+    live_total(snapshots(topic))
   end
 
   doc "Return true if any subscriber is registered for a topic."
