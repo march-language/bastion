@@ -47,22 +47,29 @@ mod Bastion.TopicSubs do
   -- position in [lo, hi) of the live slot for `id`, or -1: a binary search,
   -- since every slot's id (dead ones keep theirs) is strictly increasing.
   -- Terminates: lo <= mid < hi, so each call shrinks [lo, hi).
+  @[decreases(hi - lo)]
   @[no_warn_recursion]
   pfn find_pos(slots : Array.PVec(Slot(f)), id : Int, lo : {Int | _ >= 0}, hi : Int) : Int do
     if lo < hi do
       let mid = lo + (hi - lo) / 2
-      let sl = Array.get(slots, mid)
-      let x = slot_id(sl)
-      if x == id do
-        match sl do
-        Live(_, _) -> mid
-        Dead(_) -> -1
-        end
+      -- never taken (lo <= mid < hi); the guard states it for the
+      -- termination check, which does not reason about the division
+      if mid < lo || mid >= hi do
+        -1
       else
-        if x < id do
-          find_pos(slots, id, mid + 1, hi)
+        let sl = Array.get(slots, mid)
+        let x = slot_id(sl)
+        if x == id do
+          match sl do
+          Live(_, _) -> mid
+          Dead(_) -> -1
+          end
         else
-          find_pos(slots, id, lo, mid)
+          if x < id do
+            find_pos(slots, id, mid + 1, hi)
+          else
+            find_pos(slots, id, lo, mid)
+          end
         end
       end
     else
@@ -92,7 +99,8 @@ mod Bastion.TopicSubs do
 
   doc "Unsubscribe `id`. With the generation `gen` the position was issued under,
 this is an O(log n) set; once a compaction has moved the slots it falls back to
-a linear search by id. Removing an unknown or already-removed id changes nothing."
+a binary search by id (O(log n) as well: ids are strictly increasing, and dead
+slots keep theirs). Removing an unknown or already-removed id changes nothing."
   fn remove(s : Subs(f), id : Int, pos : {Int | _ >= 0}, gen : Int) : Subs(f) do
     match s do
     Subs(slots, _, _, g) ->
