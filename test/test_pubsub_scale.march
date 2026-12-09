@@ -89,6 +89,26 @@ describe "PubSubScale" do
     assert (bad == [])
   end
 
+  -- One task per WebSocket, all closing at once: each handler's teardown
+  -- calls unsubscribe_handle on the same topic.  With a yield-and-retry
+  -- writer lock this was a convoy (~80 removals/s at ~8 cores for 25k island
+  -- sockets; SIGTERM could not exit meanwhile).  Contended removals are now
+  -- queued and applied by the lock holder in one batch.
+  test "a burst of concurrent unsubscribe_handle calls drains fast and leaves no topic" do
+    let topic = "pss:burst"
+    let n = 6000
+    let hs = List.map(List.range(0, n), fn _ -> PubSub.subscribe_handle(topic, fn (_ev, _p) -> ()))
+    assert (PubSub.subscriber_count(topic) == n)
+    let t0 = Authority.must(System.now_ms())
+    let tasks = List.map(hs, fn h -> Authority.must(Task.async(fn () -> PubSub.unsubscribe_handle(h))))
+    let _ = Task.await_many(tasks)
+    let ms = Authority.must(System.now_ms()) - t0
+    assert (PubSub.subscriber_count(topic) == 0)
+    assert (!topic_present(topic))
+    -- generous: the convoy needed minutes for this; the queue takes well under a second
+    assert (ms < 15000)
+  end
+
   test "concurrent subscribe and unsubscribe lose nothing and leave no topic" do
     let topic = "pss:conc"
     let f = fn (_ev, _p) -> ()

@@ -18,7 +18,9 @@
 -- ── Writers ───────────────────────────────────────────────────────────────────
 --
 -- Every change to a topic runs with that topic's writer lock held
--- (`Vault.put_new` claims it, `task_yield` while another writer has it):
+-- (`Vault.put_new` claims it; a waiter yields, then sleeps, between tries;
+-- `unsubscribe_handle` never waits: under contention it queues the removal
+-- for the holder to apply on release -- see "Queued unsubscribes" below):
 -- read the snapshot, apply TopicSubs.add / remove / maybe_compact, then
 -- `Vault.set` the new snapshot, or `Vault.drop` it when no live subscriber
 -- is left, and release.  `Vault.update` is not atomic, so it is not used.
@@ -142,19 +144,138 @@ mod Bastion.PubSub do
 
   -- ── Writer discipline ─────────────────────────────────────────────────────
 
-  -- Claim `topic`'s writer lock, yielding while another writer holds it.
-  @[no_warn_recursion]
+  -- Claim `topic`'s writer lock.  A waiter yields a few times, then sleeps
+  -- (1 ms, later 5 ms) between attempts: it must not stay runnable.  With
+  -- one waiter per WebSocket (every handler unsubscribes when its socket
+  -- closes) thousands of yield-and-retry loops kept every scheduler thread
+  -- busy, and the holder waited behind all of them for a turn to finish and
+  -- release: 25k island sockets closing took ~5 minutes of ~8 cores (~80
+  -- unsubscribes/s), and SIGTERM could not exit until they were done.
   pfn lock(locks : Vault(Int), topic : String) : Unit do
+    lock_try(locks, topic, 0)
+  end
+
+  @[no_warn_recursion]
+  pfn lock_try(locks : Vault(Int), topic : String, n : Int) : Unit do
     if Vault.put_new(locks, topic, 1) do
       ()
     else
-      let _ = task_yield()
-      lock(locks, topic)
+      if n < 4 do
+        let _ = task_yield()
+        ()
+      else
+        sleep_ms(if n < 50 do 1 else 5 end)
+      end
+      lock_try(locks, topic, n + 1)
     end
   end
 
+  -- Release `topic`'s lock, then apply any unsubscribes queued meanwhile
+  -- (see `unsubscribe_handle`): a queued removal is applied by whoever holds
+  -- the lock next, and this check after the release is what guarantees one.
   pfn unlock(locks : Vault(Int), topic : String) : Unit do
     Vault.drop(locks, topic)
+    if queued(topic) do flush(locks, topic) else () end
+  end
+
+  -- ── Queued unsubscribes ───────────────────────────────────────────────────
+  --
+  -- `unsubscribe_handle` never waits for the lock.  When it is free the
+  -- removal is applied at once, as before.  When another writer holds it, the
+  -- handle is queued (ticket = Vault.incr of the topic's tail counter, then
+  -- Vault.set under that ticket) and the call returns; the holder drains the
+  -- queue in `unlock`, in ONE snapshot rewrite for the whole batch.  No
+  -- removal is lost: a producer sets its entry, then tries the lock; if that
+  -- fails, the holder's release happens after the set, and the release
+  -- checks the queue (`queued`) and drains it.  A drain stops at a ticket
+  -- whose entry is not set yet (its producer is between incr and set); that
+  -- producer's own try, or the re-check, picks it up.
+  --
+  --   _bastion_pubsub_queue  "topic#ticket" -> Subscription to remove
+  --   _bastion_pubsub_qhead  topic -> last ticket applied (lock holder only)
+  --   _bastion_pubsub_ids    "q:topic" -> last ticket issued
+
+  pfn queue_table() : Vault(Subscription) do
+    Authority.must(Vault.open("_bastion_pubsub_queue"))
+  end
+
+  pfn qhead_table() : Vault(Int) do
+    Authority.must(Vault.open("_bastion_pubsub_qhead"))
+  end
+
+  pfn tail_key(topic : String) : String do
+    "q:" ++ topic
+  end
+
+  pfn queue_key(topic : String, ticket : Int) : String do
+    topic ++ "#" ++ int_to_string(ticket)
+  end
+
+  -- Some queued removal of `topic` is not applied yet.  Read without the
+  -- lock: a stale answer only costs one extra try of the lock.
+  pfn queued(topic : String) : Bool do
+    Vault.get_or(qhead_table(), topic, 0) < Vault.get_or(ids_table(), tail_key(topic), 0)
+  end
+
+  -- Take the lock if it is free, drain, release (which re-checks).  If it is
+  -- held, its holder drains on release.
+  pfn flush(locks : Vault(Int), topic : String) : Unit do
+    if Vault.put_new(locks, topic, 1) do
+      let applied = drain(topic)
+      -- Nothing applied: the next entry's producer has not set it yet; let
+      -- it run rather than re-check at once.
+      if applied == 0 do
+        let _ = task_yield()
+        ()
+      else ()
+      end
+      unlock(locks, topic)
+    else ()
+    end
+  end
+
+  -- Apply the queued removals of `topic`, in ticket order, as one snapshot
+  -- change.  Call with the lock held.  Returns how many were applied.
+  -- Only the lock holder writes a topic's qhead entry.
+  @[no_warn_race]
+  pfn drain(topic : String) : Int do
+    let qh = qhead_table()
+    let head = Vault.get_or(qh, topic, 0)
+    let tail = Vault.get_or(ids_table(), tail_key(topic), 0)
+    let topics = topics_table()
+    let s0 = current(topics, topic)
+    let (s1, h1) = drain_go(queue_table(), topic, s0, head, tail)
+    if h1 > head do
+      Vault.set(qh, topic, h1)
+      store(topics, topic, TS.maybe_compact(s1))
+    else ()
+    end
+    h1 - head
+  end
+
+  @[no_warn_recursion]
+  pfn drain_go(q : Vault(Subscription), topic : String, s : Bastion.TopicSubs.Subs(String -> String -> ()), h : Int, tail : Int) : (Bastion.TopicSubs.Subs(String -> String -> ()), Int) do
+    if h >= tail do
+      (s, h)
+    else
+      let k = queue_key(topic, h + 1)
+      match Vault.get(q, k) do
+      Some(sub) ->
+        Vault.drop(q, k)
+        drop_name(sub)
+        drain_go(q, topic, remove_only(s, sub), h + 1, tail)
+      None -> (s, h)
+      end
+    end
+  end
+
+  -- Remove `sub` from `s` without compacting (a drain compacts once).
+  pfn remove_only(s : Bastion.TopicSubs.Subs(String -> String -> ()), sub : Subscription) : Bastion.TopicSubs.Subs(String -> String -> ()) do
+    match sub do
+    Subscription(_, id, pos, gen) ->
+      let p = if pos < 0 do 0 else pos end
+      TS.remove(s, id, p, gen)
+    end
   end
 
   -- The topic's snapshot, or an empty one.  Call with the lock held.
@@ -211,19 +332,30 @@ mod Bastion.PubSub do
   doc """
   Remove the subscription behind a handle.  Unsubscribing a handle twice, or
   one whose topic is gone, changes nothing.
+
+  Never waits for another writer: when the topic's lock is free the removal
+  is applied before this returns; when it is held, the removal is queued and
+  the holder applies it before it releases the lock.  So a broadcast that
+  starts after this returns can, under contention, still reach the
+  subscriber -- as one already in flight always could.
   """
   fn unsubscribe_handle(sub : Subscription) : Unit do
     match sub do
     Subscription(topic, _, _, _) ->
-      let topics = topics_table()
       let locks = locks_table()
-      lock(locks, topic)
-      drop_name(sub)
-      match Vault.get(topics, topic) do
-      Some(s) -> store(topics, topic, without(s, sub))
-      None -> ()
+      if Vault.put_new(locks, topic, 1) do
+        let topics = topics_table()
+        drop_name(sub)
+        match Vault.get(topics, topic) do
+        Some(s) -> store(topics, topic, without(s, sub))
+        None -> ()
+        end
+        unlock(locks, topic)
+      else
+        let t = Vault.incr(ids_table(), tail_key(topic), 1)
+        Vault.set(queue_table(), queue_key(topic, t), sub)
+        flush(locks, topic)
       end
-      unlock(locks, topic)
     end
   end
 
