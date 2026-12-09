@@ -93,6 +93,40 @@ At 10k delivery is best with 1-2 workers and about twice as slow with 4-8
 (on loopback the clients share the server's CPUs); at 50k it is bound by the
 4 Python client processes. See the `Bastion.PubSub` header.
 
+### PubSub shards
+
+Each topic can be split into S shards, each with its own writer lock
+(`PubSub.set_shards(n)`, `Bastion.with_pubsub_shards(opts, n)`). S is
+process-wide, frozen by the first subscribe, and **defaults to 1**
+(unsharded): on loopback S=14 showed no end-to-end gain. `island_bench`
+reads `PUBSUB_SHARDS=<n>` at startup:
+
+```bash
+PUBSUB_SHARDS=14 PROCS=4 PUSHES=5 ./run.sh ./island_bench 25000 9901,9902
+```
+
+2026-12-09, `local-abort-02aea8f`, macOS arm64 14 cores (shared machine),
+`PORTS=9901,9902`, `PROCS=4`, `PUSHES=5`, interleaved rounds, medians:
+
+| N | S | connect s | server_fanout_ms | all_received_ms |
+|---|---|---|---|---|
+| 25000 | 1 | 6.48 | 257 | 1357 |
+| 25000 | 14 | 6.15 | 235 | 1596 |
+| 50000 | 1 | 14.7 / 18.0 | 1226 / 1871 | 10882 / 13478 |
+| 50000 | 14 | 27.6 / 39.0 | 963 / 1653 | 12064 / 13919 |
+
+(50k: the two clean rounds; a third degraded both.) 25k teardown: idle
+within 0.6 s with both; SIGTERM exit 1.28 s (S=1) / 1.57 s (S=14). At 50k
+connect was about 2x slower with S=14, cause not established (possibly the
+14 lock holders taking CPU from the client processes on the same machine);
+re-measure with off-box clients before changing the default.
+
+`../pubsub_small/small_topic.march` measures PubSub alone, in process:
+small-topic broadcast latency and memory (`TOPICS`, `SUBS`, `CASTS`,
+`NAMED=1`) and concurrent subscribe/unsubscribe storms on one topic
+(`STORM=<n>`). Build it like `build.sh` does, with `MARCH_LIB_PATH` set to
+`lib/` and its subdirectories.
+
 ### Teardown (every socket closing at once)
 
 ```bash
