@@ -73,25 +73,23 @@ rebuild:
 PUBSUB_MAX_WORKERS=2 PUSHES=5 ./run.sh ./island_bench 8000
 ```
 
-The default cap is **1** (serial delivery). Median `server_fanout_ms`,
-2026-12-08, macOS arm64 14 cores, PROCS=1, PUSHES=5, five interleaved rounds
-on a heavily loaded machine (load average 80-680, so compare within a round):
+The default cap is **4**. Since broadcasts queue frames with
+`WebSocket.send_queued` (`Bastion.WsSend`), a worker only appends to a socket's
+send queue, so parallel delivery pays. Median `server_fanout_ms`, 2026-12-09,
+March main-0093b7b4, macOS arm64 14 cores (shared machine), `PORTS=9901,9902`,
+`PROCS=4`, `PUSHES=5`, 4 interleaved rounds (rounds at load average > 100 left
+out); the baseline is the same toolchain with the old blocking
+`WebSocket.send_frame` send_fns:
 
-| N | workers | round 1 | 2 | 3 | 4 | 5 |
-|---|---|---|---|---|---|---|
-| 1000 | 1 | 50 | 98 | 67 | 62 | 52 |
-| 1000 | 2 | 35 | 48 | 48 | 47 | 28 |
-| 1000 | 4 | 23 | 45 | 45 | 32 | 34 |
-| 8000 | 1 | 308 | 2251 | 852 | 1168 | 483 |
-| 8000 | 2 | 324 | 3237 | 2085 | 1923 | 846 |
-| 8000 | 4 | 530 | 2499 | 4477 | 3023 | 2798 |
+| N | blocking, 1 worker | queued, 1 | 2 | 4 | 8 |
+|---|---|---|---|---|---|
+| 10000 | 168 | 168 | 105 | 67 | 56 |
+| 50000 | 3436 | 2606 | 1049 | 945 | 340 |
 
-Each send is a blocking `WebSocket.send_frame` on its socket's OS thread, and
-concurrent loopback writes serialize in the kernel, so extra workers only add
-contention at large N (see `.superpowers/sdd/2026-12-08-websocket-scale/perf-regression-report.md`).
-Once broadcasts use non-blocking queued sends (`WebSocket.send_queued`, a
-later runtime release), a worker only appends to a queue: raise the default
-and re-run this sweep.
+Median `all_received_ms` (client side; on loopback the clients share the
+server's CPUs): at 10000, 303 / 283 / 276 / 559 / 648; at 50000 15-19 s in every
+configuration (bound by the 4 Python client processes). See the
+`Bastion.PubSub` header for why the default is 4 and not 8.
 
 ### Source ports
 

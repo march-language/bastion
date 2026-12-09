@@ -37,18 +37,32 @@
 -- min(max_workers(), sys_cpu_count()) workers, and each worker delivers its
 -- range on its own task.
 --
--- The worker cap defaults to 1, so by default every broadcast is delivered
--- serially on the calling task.  Today a send_fn is a blocking
--- WebSocket.send_frame on a thread-per-socket backend, and on macOS loopback
--- concurrent writers serialize in the kernel: bench/ws_scale at 8000 island
--- sockets measured median fan-out 308-2251 ms with 1 worker against 324-3237
--- ms with 2 and 530-4477 ms with 4 (1 worker best in all 5 interleaved
--- rounds).  At 1000 sockets more workers help (about 50-98 ms with 1, 28-48
--- with 2, 23-45 with 4), but by tens of milliseconds, against hundreds lost
--- at 8000.  Raise the cap (`set_max_workers`, or
--- `Bastion.with_max_broadcast_workers`) once broadcasts use non-blocking
--- queued sends (`WebSocket.send_queued`, B7), when a worker only appends to a
--- queue and parallel delivery should pay off; re-measure with bench/ws_scale.
+-- The worker cap defaults to 4.  Island and channel send_fns queue their
+-- frame with WebSocket.send_queued (Bastion.WsSend): a send appends to the
+-- socket's send queue and never waits for the peer, so workers no longer
+-- contend on blocking writes.  bench/ws_scale on March main-0093b7b4, macOS
+-- arm64 (14 cores, shared machine), loopback, 2 server ports, 4 client
+-- processes, 5 pushes per run, 4 interleaved rounds; median of the per-run
+-- median server fan-out in ms (rounds taken at load average above 100 are
+-- left out of the median and shown in brackets):
+--
+--   N       blocking send_frame, 1 worker   send_queued, workers 1 / 2 / 4 / 8
+--   10000   168  (184 168 161 [911])        168 / 105 / 67 / 56
+--   50000   3436 (7458 3889 1395 2982)      2606 / 1049 / 945 / 340
+--
+-- Queuing alone (1 worker) is about as fast as the blocking send; the
+-- parallel workers it makes possible are what pay: with 4 workers fan-out is
+-- 2.5x faster at 10k and 3.6x at 50k than the blocking baseline.  8 workers
+-- are faster again on the server (1.2x at 10k, 2.8x at 50k over 4), but the
+-- time until every client had the frame (all_received_ms, loopback, clients
+-- sharing the server's CPUs) gets worse as workers grow: at 10k the median
+-- was 283 ms with 1 worker, 276 with 2, 559 with 4 and 648 with 8; at 50k it
+-- was 15-19 s in every configuration (bound by the 4 Python client
+-- processes).  4 is the compromise: most of the server-side gain, half the
+-- cores of 8 held during a broadcast.  With blocking sends (before
+-- send_queued) more workers were slower: 8000 sockets measured 308-2251 ms
+-- with 1 worker against 324-3237 with 2 and 530-4477 with 4.  Re-measure
+-- with bench/ws_scale (PUBSUB_MAX_WORKERS) before changing the default.
 -- A slow send_fn delays the rest of its own worker's range, not other ranges.
 -- The first range runs on the calling task and the rest on spawned tasks.
 -- A send_fn panic in the first range unwinds the caller, as on the serial
@@ -61,7 +75,7 @@
 --   -- Subscribe to a topic (typically done inside a WebSocket loop):
 --   let sub_id = "conn:" ++ conn_id ++ ":" ++ topic
 --   Bastion.PubSub.subscribe(topic, sub_id, fn event -> fn payload_json ->
---     WebSocket.send_frame(ws, TextFrame(make_frame(topic, event, payload_json)))
+--     Bastion.WsSend.send(ws, conn_key, TextFrame(make_frame(topic, event, payload_json)))
 --   )
 --
 --   -- Or hold a handle instead of naming the subscription:
@@ -95,11 +109,11 @@ mod Bastion.PubSub do
   end
 
   doc """
-  The broadcast worker cap used when nothing sets one: 1.  Chosen from
+  The broadcast worker cap used when nothing sets one: 4.  Chosen from
   bench/ws_scale measurements; see the module header.
   """
   fn builtin_default_max_workers() : {Int | _ > 0} do
-    1
+    4
   end
 
   doc """
