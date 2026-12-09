@@ -33,6 +33,19 @@ mod BastionServer do
     start_plug(Router.to_plug(router), opts)
   end
 
+  -- Opts.pubsub_shards is applied only when it differs from the built-in
+  -- default (1) and from the current S: default Opts never override an
+  -- explicit PubSub.set_shards, and never log.  set_shards itself refuses,
+  -- with a warning, once the first subscribe has frozen S.
+  pfn apply_pubsub_shards(opts : Opts) : Unit do
+    let n = opts_pubsub_shards(opts)
+    if n != Bastion.PubSub.builtin_default_shards() && n != Bastion.PubSub.shards() do
+      let _ = Bastion.PubSub.set_shards(n)
+      ()
+    else ()
+    end
+  end
+
   doc """
   Start the Bastion server with a pre-built plug and options.  Use this when
   you need to wrap the router in middleware (logger, static-file, etc.)
@@ -43,6 +56,12 @@ mod BastionServer do
     let pipeline = fn conn ->
       Middleware.pipeline([Middleware.logger, static_plug, Router.to_plug(router)], conn)
     BastionServer.start_plug(pipeline, Bastion.default_opts(4000))
+
+  PubSub shards: `Opts.pubsub_shards` is applied (`PubSub.set_shards`) only
+  when it differs from the built-in default, 1, so default Opts keep a shard
+  count set directly with `PubSub.set_shards`.  S is process-wide and frozen
+  by the first subscribe: a subscribe made before this call freezes it, and
+  a non-default Opts count then only logs a warning.
   """
   fn start_plug(plug : Conn -> Conn needs c, opts : Opts) : Unit needs c do
     let wrapped = fn conn -> run_after_send(safe_call_plug(plug, conn))
@@ -50,13 +69,7 @@ mod BastionServer do
     Opts(port, mc, it, mw, _, _) -> do
       WsLimit.set_default_max(opts_max_ws_connections(opts))
       Bastion.PubSub.set_max_workers(opts_max_broadcast_workers(opts))
-      -- S freezes at the first subscribe; set_shards logs if that already
-      -- happened with a different count
-      if opts_pubsub_shards(opts) != Bastion.PubSub.shards() do
-        let _ = Bastion.PubSub.set_shards(opts_pubsub_shards(opts))
-        ()
-      else ()
-      end
+      apply_pubsub_shards(opts)
       let server = HttpServer.new(port)
         |> HttpServer.max_connections(mc)
         |> HttpServer.idle_timeout(it)
@@ -82,19 +95,15 @@ mod BastionServer do
   Start the server in a subprocess that handles exactly n requests, then exits.
   Returns an integer handle that can be passed to BastionServer.wait_for/1.
   Useful for integration tests — lets the test drive request count.
+  PubSub shards are applied as in `start_plug`: only a non-default
+  `Opts.pubsub_shards`, and only before the first subscribe freezes S.
   """
   fn spawn_n(router : Router needs c, opts : Opts, n : Int) : Int needs c do
     match opts do
     Opts(port, mc, it, mw, _, _) -> do
       WsLimit.set_default_max(opts_max_ws_connections(opts))
       Bastion.PubSub.set_max_workers(opts_max_broadcast_workers(opts))
-      -- S freezes at the first subscribe; set_shards logs if that already
-      -- happened with a different count
-      if opts_pubsub_shards(opts) != Bastion.PubSub.shards() do
-        let _ = Bastion.PubSub.set_shards(opts_pubsub_shards(opts))
-        ()
-      else ()
-      end
+      apply_pubsub_shards(opts)
       let router_plug = Router.to_plug(router)
       let plug = fn conn -> run_after_send(router_plug(conn))
       let server = HttpServer.new(port)

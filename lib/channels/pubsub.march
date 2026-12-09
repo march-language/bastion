@@ -16,8 +16,9 @@
 -- S is process-wide and frozen by the first subscribe in the process
 -- (`frozen_shards`); `set_shards` / `Bastion.with_pubsub_shards` only take
 -- effect before that, and a later `set_shards` returns false and logs.
--- BastionServer applies `Opts.pubsub_shards` at startup, so a subscribe made
--- before `start_plug` freezes S at the built-in default.
+-- BastionServer applies a non-default `Opts.pubsub_shards` at startup (a
+-- default one leaves a direct `set_shards` alone), so a subscribe made before
+-- `start_plug` freezes S at whatever was requested by then.
 --
 -- The default is S = 1: sharding is opt-in.  Measured on loopback (macOS
 -- arm64, 14 cores, island_bench, 4 Python client processes), S = 14 against
@@ -248,8 +249,10 @@ mod Bastion.PubSub do
   takes effect before the first subscribe in the process: that freezes S.
   Returns true when applied; after the freeze it changes nothing, logs a
   warning and returns false.  `BastionServer.start_plug` / `spawn_n` call it
-  with `Opts.pubsub_shards`, so a subscribe made before the server starts
-  freezes S at `builtin_default_shards()`.
+  with `Opts.pubsub_shards` only when that differs from
+  `builtin_default_shards()`, so default Opts keep a direct `set_shards`; a
+  subscribe made before the server starts freezes S at the value requested
+  by then.
   """
   fn set_shards(n : {Int | _ > 0}) : Bool do
     let cfg = config_table()
@@ -262,6 +265,14 @@ mod Bastion.PubSub do
       Logger.warn("Bastion.PubSub.set_shards(" ++ int_to_string(n) ++ ") ignored: S is frozen at " ++ int_to_string(shards()) ++ " by the first subscribe")
     end
     ok
+  end
+
+  -- The frozen S, or 0 when nothing has subscribed yet.  Readers that must
+  -- agree with the subscribes (broadcast, named unsubscribe) use this, not
+  -- `shards()`, whose pre-freeze answer can still change.
+  pfn frozen_or_0() : {Int | _ >= 0} do
+    let f = Vault.get_or(config_table(), "frozen_shards", 0)
+    if f > 0 do f else 0 end
   end
 
   -- S for a subscribe, freezing it on the first call.
@@ -819,7 +830,10 @@ mod Bastion.PubSub do
   -- every writer of that name takes the same lock.
   @[no_warn_race]
   pfn unsubscribe_key(topic : String, key : String) : Unit do
-    let n = shards()
+    -- only the frozen S: absent means nothing has subscribed yet, so there
+    -- is nothing to remove, and this linearizes before the first subscribe
+    -- (the requested S could still change before that freeze)
+    let n = frozen_or_0()
     if n > 0 do
       let topics = topics_table()
       let names = names_table()
@@ -988,7 +1002,8 @@ mod Bastion.PubSub do
   -- broadcast reads.  Before the topic has spread, only shard 0 can hold a
   -- subscriber (see "Shards").
   pfn snapshots(topic : String) : List((Int, Bastion.TopicSubs.Subs(String -> String -> ()))) do
-    let n = shards()
+    -- the frozen S only; before the freeze nothing is subscribed
+    let n = frozen_or_0()
     let top = if n > 1 && spread(topic) do n - 1 else (if n > 0 do 0 else -1 end) end
     shard_snaps(topics_table(), topic, top, Nil)
   end
