@@ -1,6 +1,8 @@
 # March Syntax Quick Reference
 
-A terse example of every construct. See `lib/parser/parser.mly` for authoritative grammar.
+A terse example of every construct. The authoritative grammar is
+`lib/parser/parser.mly` in the March compiler repo (`/Users/80197052/code/march`);
+the full language reference lives in that repo's `specs/lang/`.
 
 ---
 
@@ -258,8 +260,8 @@ Arms separated by newlines or `|`. Multi-statement arms need no wrapper:
 match result do
   Ok(v)  ->
     let s = to_string(v)
-    print(s)
-  Err(e) -> print(e)
+    println(s)
+  Err(e) -> println(e)
 end
 ```
 
@@ -313,24 +315,25 @@ Each `pat <- expr` binding: if `expr` matches `pat`, continue; otherwise fall th
 
 ## If / Else
 
-```march
-if x > 0 do
-  "positive"
-end
-```
-
-With optional `else` block (both branches can be multi-statement):
+`if` is an expression and **always needs an `else` branch**. Both branches
+can be multi-statement:
 
 ```march
 if x > 0 do
   let msg = "positive"
-  print(msg)
+  println(msg)
 else
-  print("non-positive")
+  println("non-positive")
 end
+
+let sign = if x < 0 do -1 else 1 end      -- one-line form
 ```
 
-`else` is optional — `if` without `else` returns `()`. There is no `then` keyword.
+`if cond do ... end` with no `else` is a **parse error**. Both branches must
+have the same type. IO calls return a `Result`: `println` returns
+`Result((), CapError)`. So a conditional print needs
+`if c do println("x") else Ok(()) end`. There is no `then` keyword:
+`if c then a else b` is rejected with a hint to use `do`.
 
 ---
 
@@ -545,11 +548,14 @@ end
 
 ---
 
-## Derive
+## Derive / Satisfy
 
 ```march
 derive Json, Eq for MyType
 derive Show for Color
+
+satisfy Eq, Ord for MyType, Other   -- wire EXISTING top-level fns (matched by
+                                    -- method name) into impls for these types
 ```
 
 ---
@@ -604,11 +610,30 @@ end
 
 ## Capabilities
 
+A module declares the capabilities it uses, **and so does each function that
+uses them** (directly or by calling one that does):
+
 ```march
-needs IO.Network, IO.Clock
+mod Main do
+  needs IO.Console, IO.Network
+
+  fn greet(name) needs IO.Console do
+    println("Hello, " ++ name)
+  end
+
+  fn main() needs IO.Console do
+    greet("world")
+  end
+end
 ```
 
-Declares capability requirements for the module.
+`print` is internal to the stdlib; use `println` or `IO.write`. Calling
+`println` from a function without `needs IO.Console` fails with a
+`cap_needs` error (`march --explain cap_needs`).
+
+Module-level capability attributes include `cap verified` (see Refinement
+Types), `cap pure`, `cap no_panic`, `cap no_extern`, `cap deterministic` and
+`cap no_alloc`. See `specs/lang/capabilities.md` in the March repo.
 
 ---
 
@@ -701,6 +726,138 @@ end
 type Resource = { linear fd: FileDesc }
 ```
 
+Typestate (resource lifecycles such as open → read → close) uses
+`always_linear type` plus a `transitions Handle do ... end` block. See
+`specs/lang/capabilities.md` in the March repo.
+
+---
+
+## Refinement Types
+
+A refinement is `{ BaseType | predicate }`. Inside the predicate, `_` stands for
+the value; you can also name it with `{ v : Int | ... }`. Refinements can go
+anywhere a type can:
+
+```march
+{Int | _ >= 0}                     -- non-negative
+{Int | _ != 0}                     -- safe divisor
+{v : Int | v >= 0 && v < 100}      -- named binder
+{List(a) | len(_) > 0}             -- non-empty list (len is a built-in measure)
+```
+
+- **Parameter refinements are preconditions**, checked at every call site.
+- **Return refinements are postconditions**, checked on every return path and
+  then usable as facts by callers.
+- **Relational refinements** can mention other parameters, for example
+  `{Int | _ < n}` or `{Int | _ < len(xs)}`.
+- A refined `let` annotation is checked against its right-hand side.
+
+```march
+fn safe_div(a: Int, b: {Int | _ != 0}): Int do a / b end
+fn count(xs: List(a)): {Int | _ >= 0} do List.length(xs) end
+fn head(xs: {List(a) | len(_) > 0}): a do ... end
+
+fn clamp_low(n: Int): {Int | _ >= 0} do
+  if n < 0 do 0 else n end              -- both paths satisfy _ >= 0
+end
+
+safe_div(10, 0)                         -- compile error [refinement_violated]
+```
+
+**Guards establish facts.** A condition from an `if` or a `when` guard is known
+inside that branch, so the way to meet a precondition is "guard, then call":
+
+```march
+fn checked(d: Int): Int do
+  if d != 0 do safe_div(10, d) else 0 end
+end
+```
+
+The predicate language is linear integer arithmetic (`+ - *`, where `*` only
+multiplies by a literal), comparisons, `&& || not`, and measures. It also
+covers `Bool`, `Float` (compared against literals), `String` (`len`, and
+`==`/`!=` against literals), and ADT constructor tags.
+
+**The default is definite failure only.** The checker reports an error only
+when it can prove a violation. Anything it cannot decide is silently skipped.
+
+### Measures
+
+A measure is a total, structurally recursive function that returns `Int` or
+`Bool`. Once marked with `@[measure]`, it can be used inside predicates:
+
+```march
+type Tree = Leaf | Node(Tree, Int, Tree)
+
+@[measure]
+fn size(t: Tree): Int do
+  match t do
+    Leaf          -> 0
+    Node(l, _, r) -> 1 + size(l) + size(r)
+  end
+end
+
+fn get(t: Tree, i: {Int | _ >= 0 && _ < size(t)}): Int do ... end
+```
+
+A relational postcondition on a structurally recursive function is proved by
+induction on the matched parameter, and then propagates to callers:
+
+```march
+fn insert(t: Tree, x: Int): {Tree | size(_) == size(t) + 1} do
+  match t do
+    Leaf          -> Node(Leaf, x, Leaf)
+    Node(l, v, r) -> if x < v do Node(insert(l, x), v, r) else Node(l, v, insert(r, x)) end
+  end
+end
+```
+
+### Lemmas: `assert` as an assumption
+
+March has no `lemma` keyword. A lemma is an `assert(p)`: the checker **assumes**
+`p` for the rest of the block (it is still checked at runtime). Use it for a
+fact you know is true but the checker cannot derive on its own:
+
+```march
+fn g(i: Int): Int do
+  assert(i >= 0)       -- lemma: from here on, i >= 0 is a known fact
+  take_pos(i)          -- ok: precondition discharged by the assert
+end
+```
+
+Keep lemmas small and close to the call that needs them. Each one is a
+documented assumption, not a proof.
+
+### `cap verified` and `@[trusted]`
+
+To make undecided obligations into errors as well, declare `cap verified` in
+the module. That turns every precondition the checker cannot discharge into a
+compile error. `@[trusted]` is a per-function escape hatch: it accepts that
+function's undischarged obligations as assertions. They are still recorded,
+and `--refine-report` counts them separately as `trusted`:
+
+```march
+mod Checked do
+  cap verified
+
+  fn inner(xs: {List(Int) | len(_) > 0}): Int do 0 end
+
+  @[trusted]
+  fn go(zs: List(Int)): Int do
+    inner(zs)          -- not provable here; accepted because `go` is trusted
+  end
+end
+```
+
+Tooling:
+- `march --refine-report file.march` counts obligations as proved, violated,
+  trusted or skipped.
+- `forge refine` proposes contracts for you.
+
+Two things look enforced but aren't: a refinement in an `interface`, `sig` or
+`extern` signature enforces nothing and only warns. Full details are in
+`specs/lang/refinement-types.md` in the March repo.
+
 ---
 
 ## Testing
@@ -741,7 +898,7 @@ dbg(some_expr)                -- trace / conditional
 ```march
 mod Main do
 
-use List.*
+needs IO.Console
 
 type Shape = Circle(Float) | Rect(Float, Float)
 
@@ -752,10 +909,10 @@ fn area(Rect(w, h)) do
   w *. h
 end
 
-fn main() do
+fn main() needs IO.Console do
   let shapes = [Circle(1.0), Rect(2.0, 3.0)]
-  let areas  = shapes |> map(fn s -> area(s))
-  print(to_string(areas))
+  let areas  = shapes |> List.map(fn s -> area(s))
+  println(to_string(areas))
 end
 
 end
