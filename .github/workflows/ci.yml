@@ -22,15 +22,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Pinned to a March release; keep it in step with .march-version.
-      # v0.9.0: written capture sets on public signatures are checked at
-      # callers (v0.8.1 misreports them). v0.8.0: checked capability results,
-      # typed named Vaults, `needs` on main. (v0.7.0 was the first release with HttpServer.bind_host, which
-      # BastionServer.start_plug_at needs, march-language/march#1043.)
+      # .march-version is the single pin. Until Bastion and March are versioned
+      # together it names a March main commit as `main-<sha>`; setup-march
+      # builds that commit from source. A release tag (vX.Y.Z) works too.
+      # Needs March main >= 0093b7b4: WebSockets on green threads
+      # (march-language/march#1460) and WebSocket.send_queued (#1458).
+      - name: Read the March pin
+        id: pin
+        run: |
+          pin=$(tr -d '[:space:]' < .march-version)
+          echo "ref=${pin#main-}" >> "$GITHUB_OUTPUT"
+
       - name: Set up March
         uses: march-language/setup-march@main
         with:
-          march-version: v0.9.0
+          march-version: ${{ steps.pin.outputs.ref }}
 
       # setup-march builds into ~/.local/march, but forge looks for the
       # .march-version pin under ~/.march/versions and, finding nothing,

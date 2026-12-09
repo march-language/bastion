@@ -3,13 +3,13 @@
 #
 # Env overrides:
 #   MARCH_BIN   path to the march compiler (default: ~/.march/versions/$TOOLCHAIN/bin/march)
-#   TOOLCHAIN   toolchain dir name under ~/.march/versions (default: v0.9.0)
+#   TOOLCHAIN   toolchain dir name under ~/.march/versions (default: Bastion's .march-version pin)
 #   DEPOT_LIB   depot library dir (default: newest semver ~/.march/cas/deps/depot/N.N.N/lib)
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 out="${1:-$here/island_bench}"
-TOOLCHAIN="${TOOLCHAIN:-v0.9.0}"
+TOOLCHAIN="${TOOLCHAIN:-$(tr -d '[:space:]' < "$root/.march-version")}"
 MARCH_BIN="${MARCH_BIN:-$HOME/.march/versions/$TOOLCHAIN/bin/march}"
 
 if [ -z "${DEPOT_LIB:-}" ]; then

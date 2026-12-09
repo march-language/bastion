@@ -37,7 +37,7 @@ check-ref:
 	case "$$ref" in *[!0-9a-f]*|"") ;; *) echo "march_ref $$ref looks like a SHA; skipping ls-remote"; exit 0;; esac; \
 	echo "checking March ref '$$ref' in $$repo"; \
 	git ls-remote --exit-code "$$repo" "refs/heads/$$ref" "refs/tags/$$ref" >/dev/null || { \
-	  echo "March ref '$$ref' not found upstream. The default (perf/ws-green-threads) is not published yet;"; \
+	  echo "March ref '$$ref' not found upstream."; \
 	  echo "pass an existing ref: make up MARCH_REF=<tag-or-branch> (and the same for make provision)."; exit 1; }
 
 # terraform apply (asks for confirmation unless AUTO_APPROVE=1); the local_file
