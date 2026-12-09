@@ -211,6 +211,11 @@ describe "PubSubScale" do
     assert (!topic_present(topic))
   end
 
+  -- (d) at the PubSub level: a send_fn that takes 200 ms. Island and channel
+  -- sockets no longer have such a send_fn: they queue with
+  -- WebSocket.send_queued (Bastion.WsSend), so a peer that stops reading
+  -- delays no one, even in its own range, and is closed with 1013 once its
+  -- queue is full. That needs real sockets: test/test_ws_slow_peer.sh.
   test "a slow subscriber does not delay subscribers in other worker ranges" do
     let topic = "pss:slow"
     let ts = cells("_t_pss_slow")

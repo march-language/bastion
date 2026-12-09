@@ -1,0 +1,144 @@
+-- lib/channels/ws_send.march — server-to-client WebSocket sends that never
+-- wait on a slow peer, for the island and channel sockets.
+--
+-- ## Why
+--
+-- A broadcast calls every subscriber's send_fn in turn (PubSub delivers a
+-- range of subscribers on one task).  With `WebSocket.send_frame` a peer that
+-- stops reading parks that task once the kernel buffers fill, and everyone
+-- after it in the range waits.  `send` uses `WebSocket.send_queued` instead:
+-- the frame is appended to the socket's send queue (a background task writes
+-- what the kernel cannot take yet) and the caller moves on.
+--
+-- ## A peer that falls too far behind
+--
+-- The queue refuses a frame (`send_queued` returns false) once it holds more
+-- than `MARCH_WS_SENDQ_MAX` bytes (runtime default 1 MiB), or when the socket
+-- is closed.  `send` then evicts the connection:
+--
+--   1. The first refusal records the connection in `_bastion_ws_evicted`
+--      (`Vault.put_new`, so exactly one caller wins) and spawns a task that
+--      sends `Close(1013, "send queue full")`.  That frame waits behind the
+--      queued ones, so it parks the spawned task, never the broadcaster.
+--      Later refusals for the same connection only return.
+--   2. The connection's own loop waits for client frames with `recv` below,
+--      which wakes every `check_ms()` ms.  When it sees the connection
+--      evicted it returns `Close(1013, "send queue full")`, so the loop ends
+--      through its normal Close arm (unsubscribes, gives its WsLimit slot
+--      back) and the runtime closes the TCP connection, which also releases
+--      the spawned closer.
+--
+-- So a peer that never reads costs a broadcaster one refused append per
+-- frame, holds at most the queue cap plus kernel buffers, and is gone within
+-- about `check_ms()` ms of its first refused frame.  A peer that resumes
+-- reading in time drains its queue, gets the 1013 Close frame and is closed
+-- the same way.
+--
+-- ## wss://
+--
+-- Over TLS `send_queued` behaves like `send_frame` (stdlib/websocket.march):
+-- it may park the caller and the byte cap does not apply, so a slow wss://
+-- peer can still stall a broadcaster.  Plain ws:// (TLS terminated by a
+-- proxy in front of Bastion) never parks.
+
+mod Bastion.WsSend do
+  needs IO.Mut
+  needs IO.Spawn
+  needs IO.WebSocket
+
+  let evicted_table_name = "_bastion_ws_evicted"
+
+  let close_code = 1013
+
+  let close_reason = "send queue full"
+
+  pfn evicted_table() : Vault(Int) do
+    Authority.must(Vault.open(evicted_table_name))
+  end
+
+  pfn config_table() : Vault(Int) do
+    Authority.must(Vault.open("_bastion_ws_send_config"))
+  end
+
+  doc """
+  How often (ms) a socket loop waiting for client frames checks whether its
+  connection was evicted, when nothing sets it: 10_000.  Each check is one
+  wake-up per idle socket, so 1M sockets cost about 100k wake-ups/s at this
+  value; an evicted peer stays connected for up to this long.
+  """
+  fn builtin_default_check_ms() : {Int | _ > 0} do
+    10000
+  end
+
+  doc "The eviction check interval in ms: the value last set by `set_check_ms`, or `builtin_default_check_ms()`."
+  fn check_ms() : {Int | _ > 0} do
+    let n = Vault.get_or(config_table(), "check_ms", 0)
+    if n > 0 do n else builtin_default_check_ms() end
+  end
+
+  doc "Set the process-wide eviction check interval in ms (n > 0). Sockets already waiting pick it up at their next wake-up."
+  fn set_check_ms(n : {Int | _ > 0}) : () do
+    Vault.set(config_table(), "check_ms", n)
+  end
+
+  doc """
+  Queue `frame` on `ws_sock` without waiting for the peer. When the socket's
+  queue refuses it (the peer is more than the queue cap behind, or the socket
+  is closed), evict the connection `conn_key` (see the module header). Never
+  parks on plain ws:// and never panics, so it is safe inside a PubSub
+  send_fn.
+  """
+  fn send(ws_sock : WsSocket, conn_key : String, frame : WsFrame) : () do
+    if WebSocket.send_queued(ws_sock, frame) do () else evict(ws_sock, conn_key) end
+  end
+
+  doc """
+  Mark `conn_key` evicted and, the first time only, send
+  `Close(1013, "send queue full")` on `ws_sock` from a spawned task, so the
+  caller never waits for it.
+  """
+  fn evict(ws_sock : WsSocket, conn_key : String) : () do
+    if Vault.put_new(evicted_table(), conn_key, 1) do
+      let _ = Task.async(fn () -> WebSocket.close(ws_sock, close_code, close_reason))
+      ()
+    else
+      ()
+    end
+  end
+
+  doc "Whether `conn_key` has been evicted and its loop has not yet called `forget`."
+  fn evicted(conn_key : String) : Bool do
+    match Vault.get(evicted_table(), conn_key) do
+    Some(_) -> true
+    None -> false
+    end
+  end
+
+  doc "Drop `conn_key`'s eviction mark. A socket loop calls this once it has ended."
+  fn forget(conn_key : String) : () do
+    Vault.delete(evicted_table(), conn_key)
+  end
+
+  doc """
+  The next frame from the client, like `WebSocket.recv`, except that an
+  evicted connection gets `Close(1013, "send queue full")` instead: at its
+  next client frame, or within about `check_ms()` ms when its peer sends
+  nothing.
+  """
+  fn recv(ws_sock : WsSocket, conn_key : String) : WsFrame do
+    let r = WebSocket.select(ws_sock, check_ms())
+    if evicted(conn_key) do
+      WsFrame.Close(close_code, close_reason)
+    else
+      match r do
+      WsData(frame) -> frame
+      _ -> recv(ws_sock, conn_key)
+      end
+    end
+  end
+
+  doc "A key that names one connection for `send` / `recv`: unique within the process."
+  fn new_conn_key() : String do
+    "ws" ++ int_to_string(Vault.incr(config_table(), "conn_seq", 1))
+  end
+end
