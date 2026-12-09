@@ -40,6 +40,7 @@ mod Bastion.ChannelServer do
   needs IO.Mut
   import HttpServer
   alias Bastion.WsLimit as WsLimit
+  alias Bastion.WsSend as WsSend
   alias Bastion.Channel as Channel
   alias Bastion.PubSub as PubSub
 
@@ -139,6 +140,13 @@ mod Bastion.ChannelServer do
   -- returns only after a Close frame (client-sent, or the runtime's
   -- synthesised "going away" on a reset). A panic in the loop skips the
   -- release (no HttpServer.try_call yet): see WsLimit.
+  --
+  -- Every frame to the client (pushes, PubSub broadcasts, replies, Pong) is
+  -- queued (WsSend.send), never waited for: the push and PubSub send_fns run
+  -- on the broadcaster's task, and a reply must not park this loop behind
+  -- frames a peer will never read. A peer that falls more than the send
+  -- queue cap behind is aborted with 1013: the recv below returns Close at
+  -- once and the loop ends through its Close arm.
   pfn run_socket(ws_sock, routes : ChannelRoutes(Channel.ChannelConn), limit_name : String) do
     let conn_id = Bastion.Crypto.generate_token(16)
     WsLimit.hold(limit_name, fn -> channel_loop(ws_sock, [], routes, conn_id))
@@ -163,7 +171,7 @@ mod Bastion.ChannelServer do
       let active2 = handle_frame(ws_sock, text, active_conns, routes, conn_id)
       channel_loop(ws_sock, active2, routes, conn_id)
     Ping ->
-      WebSocket.send_frame(ws_sock, Pong)
+      WsSend.send(ws_sock, Pong)
       channel_loop(ws_sock, active_conns, routes, conn_id)
     WsFrame.Close(_, _) ->
       unsubscribe_active(active_conns)
@@ -219,7 +227,7 @@ mod Bastion.ChannelServer do
     None ->
       -- Build push_fn: sends server-initiated events to this client
       let topic_push_fn = fn (ev, payload_json) ->
-        WebSocket.send_frame(ws_sock, TextFrame(make_push_frame(topic, ev, payload_json)))
+        WsSend.send(ws_sock, TextFrame(make_push_frame(topic, ev, payload_json)))
       let cc = Channel.new_conn(topic, conn_id, topic_push_fn)
       match find_route(routes, topic) do
       None ->
@@ -232,7 +240,7 @@ mod Bastion.ChannelServer do
           Ok(joined_cc) ->
             -- Register with PubSub so broadcasts reach this socket
             let sub_fn = fn (ev, payload_json) ->
-              WebSocket.send_frame(ws_sock, TextFrame(make_push_frame(topic, ev, payload_json)))
+              WsSend.send(ws_sock, TextFrame(make_push_frame(topic, ev, payload_json)))
             let sub = PubSub.subscribe_handle_named(topic, Channel.sub_id(joined_cc, topic), sub_fn)
             send_reply(ws_sock, topic, "ok", "{}", ref)
             Cons((topic, Channel.with_sub(joined_cc, sub), sub), active_conns)
@@ -374,7 +382,7 @@ mod Bastion.ChannelServer do
     ref : String
   ) do
     let frame = make_reply_frame(topic, status, response_json, ref)
-    WebSocket.send_frame(ws_sock, TextFrame(frame))
+    WsSend.send(ws_sock, TextFrame(frame))
   end
 
   doc "The text frame that answers a client message. `response_json` is already JSON."

@@ -1,0 +1,69 @@
+-- Fixture for test/test_ws_slow_peer.sh: island sockets on /ws, every one a
+-- server-mode "Board" island on topic "slow". GET /push?<seq>-<pad> broadcasts
+-- a payload carrying <seq> and <pad> filler bytes and replies with the ms the
+-- fan-out took in the server; GET /subs returns the subscriber count.
+--
+-- Env: PORT (default 9931).
+mod SlowPeerServer do
+  needs IO.Console
+  needs IO.NetListen
+  needs IO.WebSocket
+  needs IO.Mut
+  needs IO.Clock
+  needs IO.Process
+  needs IO.Random
+  needs IO.Spawn
+
+  pfn upd(pair : (String, String)) : String do
+    match pair do (s, _) -> s end
+  end
+
+  pfn rnd(s : String) : String do
+    "<div>" ++ s ++ "</div>"
+  end
+
+  pfn filler(n : Int) : String do
+    String.repeat("x", n)
+  end
+
+  -- "<seq>-<pad>" -> (seq, pad)
+  pfn parse_push(q : String) : (String, Int) do
+    match String.split(q, "-") do
+    Cons(seq, Cons(pad, _)) -> (seq, Option.unwrap_or(string_to_int(pad), 0))
+    _ -> (q, 0)
+    end
+  end
+
+  pfn router(conn) do
+    match HttpServer.path(conn) do
+    "/push" -> do
+      let (seq, pad) = parse_push(HttpServer.query_string(conn))
+      let t0 = Authority.must(System.now_ms())
+      let _ = Bastion.IslandServer.push("slow", "{\"v\":\"" ++ seq ++ "\",\"pad\":\"" ++ filler(pad) ++ "\"}")
+      let t1 = Authority.must(System.now_ms())
+      HttpServer.text(conn, 200, int_to_string(t1 - t0))
+    end
+    "/subs" -> HttpServer.text(conn, 200, int_to_string(Bastion.IslandServer.subscriber_count("slow")))
+    _ -> HttpServer.text(conn, 404, "nf")
+    end
+  end
+
+  pfn env_int(name : String, dflt : Int) : Int do
+    match Process.env(name) do
+    Ok(Some(s)) -> Option.unwrap_or(string_to_int(String.trim(s)), dflt)
+    _ -> dflt
+    end
+  end
+
+  fn main() do
+    let port = env_int("PORT", 9931)
+    let reg = IslandSocket.new_registry()
+              |> IslandSocket.register_with_dataflow("Board", upd, rnd, "server")
+    let cfg = IslandSocket.make_config("/ws")
+    let _ = println("listening " ++ int_to_string(port))
+    Authority.must(HttpServer.new(port)
+      |> HttpServer.plug(IslandSocket.plug(cfg, reg))
+      |> HttpServer.plug(router)
+      |> HttpServer.listen())
+  end
+end
