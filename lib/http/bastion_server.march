@@ -47,9 +47,10 @@ mod BastionServer do
   fn start_plug(plug : Conn -> Conn needs c, opts : Opts) : Unit needs c do
     let wrapped = fn conn -> run_after_send(safe_call_plug(plug, conn))
     match opts do
-    Opts(port, mc, it, mw, _) -> do
+    Opts(port, mc, it, mw, _, _) -> do
       WsLimit.set_default_max(opts_max_ws_connections(opts))
       Bastion.PubSub.set_max_workers(opts_max_broadcast_workers(opts))
+      Bastion.PubSub.set_shards(opts_pubsub_shards(opts))
       let server = HttpServer.new(port)
         |> HttpServer.max_connections(mc)
         |> HttpServer.idle_timeout(it)
@@ -78,9 +79,10 @@ mod BastionServer do
   """
   fn spawn_n(router : Router needs c, opts : Opts, n : Int) : Int needs c do
     match opts do
-    Opts(port, mc, it, mw, _) -> do
+    Opts(port, mc, it, mw, _, _) -> do
       WsLimit.set_default_max(opts_max_ws_connections(opts))
       Bastion.PubSub.set_max_workers(opts_max_broadcast_workers(opts))
+      Bastion.PubSub.set_shards(opts_pubsub_shards(opts))
       let router_plug = Router.to_plug(router)
       let plug = fn conn -> run_after_send(router_plug(conn))
       let server = HttpServer.new(port)

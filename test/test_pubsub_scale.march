@@ -1,6 +1,12 @@
 -- test/test_pubsub_scale.march — Bastion.PubSub at scale: exactly-once
 -- delivery across the parallel fan-out, broadcast_from exclusion, concurrent
--- subscribe/unsubscribe on one topic, a slow subscriber, and topic isolation.
+-- subscribe/unsubscribe on one topic, a slow subscriber, and topic isolation;
+-- and the same across a topic's shards.
+--
+-- Tests that poke one shard's internals (its lock, queue tickets, qhead) or
+-- depend on the single-shard worker ranges create their topic with 1 shard
+-- (`with_shards`): the queue machinery is per shard, so that is the old
+-- machinery exactly.  Everything else runs at the default shard count.
 
 mod TestPubSubScale do
 
@@ -27,12 +33,37 @@ pfn subscribe_counting(topic, c, n) do
       ()))
 end
 
+-- some shard of `topic` still has a snapshot
 pfn topic_present(topic) : Bool do
   let t : Vault(Bastion.TopicSubs.Subs(String -> String -> ())) = Authority.must(Vault.open("_bastion_pubsub_topics"))
-  match Vault.get(t, topic) do
-  Some(_) -> true
-  None -> false
+  List.any(List.range(0, PubSub.topic_shards(topic)), fn k -> Vault.has(t, PubSub.shard_key(topic, k)))
+end
+
+-- how many shards of `topic` have a snapshot
+pfn shards_present(topic) : Int do
+  let t : Vault(Bastion.TopicSubs.Subs(String -> String -> ())) = Authority.must(Vault.open("_bastion_pubsub_topics"))
+  List.length(List.filter(List.range(0, PubSub.topic_shards(topic)), fn k -> Vault.has(t, PubSub.shard_key(topic, k))))
+end
+
+pfn first_of(xs) do
+  match xs do
+  Cons(x, _) -> x
+  Nil -> panic("first_of: empty list")
   end
+end
+
+-- run `f` with new topics created with `n` shards, then restore the setting
+pfn with_shards(n, f) do
+  let saved = PubSub.shards()
+  PubSub.set_shards(n)
+  let r = f()
+  PubSub.set_shards(saved)
+  r
+end
+
+-- the shard key a handle's subscriber lives under
+pfn hkey(h) : String do
+  PubSub.subscription_key(h)
 end
 
 pfn locks() : Vault(Int) do
@@ -141,7 +172,8 @@ describe "PubSubScale" do
   test "removing through pre-compaction handles stays fast" do
     let topic = "pss:stale"
     let n = 20000
-    let hs = List.map(List.range(0, n), fn _ -> PubSub.subscribe_handle(topic, fn (_ev, _p) -> ()))
+    -- one shard, so removing the first half surely compacts
+    let hs = with_shards(1, fn () -> List.map(List.range(0, n), fn _ -> PubSub.subscribe_handle(topic, fn (_ev, _p) -> ())))
     -- removing the first half compacts (dead > live, > 64): the rest are stale
     List.each(List.take(hs, n / 2), fn h -> PubSub.unsubscribe_handle(h))
     assert (PubSub.subscriber_count(topic) == n / 2)
@@ -169,15 +201,15 @@ describe "PubSubScale" do
     let _ = PubSub.subscribe_handle(topic, fn (_ev, _p) ->
       let _ = Vault.incr(c, "kept", 1)
       ())
-    -- stand in for another writer holding the topic lock
-    assert (Vault.put_new(locks(), topic, 1))
+    -- stand in for another writer holding the lock of h's shard
+    assert (Vault.put_new(locks(), hkey(h), 1))
     let u = Authority.must(Task.async(fn () ->
       PubSub.unsubscribe_handle(h)
       Vault.set(flag, "done", 1)))
     sleep_ms(200)
     -- if it already returned, every broadcast from now on is "later"
     if Vault.get_or(flag, "done", 0) == 1 do PubSub.broadcast(topic, "e", "{}") else () end
-    Vault.drop(locks(), topic)
+    Vault.drop(locks(), hkey(h))
     let _ = Task.await_many([u])
     PubSub.broadcast(topic, "e", "{}")
     assert (Vault.get_or(c, "gone", 0) == 0)
@@ -194,13 +226,13 @@ describe "PubSubScale" do
     let h = PubSub.subscribe_handle(topic, fn (_ev, _p) ->
       let _ = Vault.incr(c, "gone", 1)
       ())
-    assert (Vault.put_new(locks(), topic, 1))
+    assert (Vault.put_new(locks(), hkey(h), 1))
     -- the dead producer: a ticket taken, its entry never set
-    let _ = Vault.incr(ids(), "q:" ++ topic, 1)
+    let _ = Vault.incr(ids(), "q:" ++ hkey(h), 1)
     let t0 = Authority.must(System.now_ms())
     let u = Authority.must(Task.async(fn () -> PubSub.unsubscribe_handle(h)))
     sleep_ms(50)
-    Vault.drop(locks(), topic)
+    Vault.drop(locks(), hkey(h))
     let _ = Task.await_many([u])
     let ms = Authority.must(System.now_ms()) - t0
     PubSub.broadcast(topic, "e", "{}")
@@ -217,28 +249,31 @@ describe "PubSubScale" do
     let topic = "pss:late"
     let start = Authority.must(System.now_ms())
     let c = cells("_t_pss_late")
-    let h1 = PubSub.subscribe_handle(topic, fn (_ev, _p) ->
+    -- h1 and h2 must share a shard: one shard
+    let h1 = with_shards(1, fn () -> PubSub.subscribe_handle(topic, fn (_ev, _p) ->
       let _ = Vault.incr(c, "gone", 1)
-      ())
+      ()))
+    assert (PubSub.topic_shards(topic) == 1)
     let h2 = PubSub.subscribe_handle(topic, fn (_ev, _p) -> ())
     let _ = PubSub.subscribe_handle(topic, fn (_ev, _p) ->
       let _ = Vault.incr(c, "kept", 1)
       ())
-    assert (Vault.put_new(locks(), topic, 1))
+    let sk = hkey(h1)
+    assert (Vault.put_new(locks(), sk, 1))
     -- h1's producer takes ticket t and pauses before setting its entry
-    let t = Vault.incr(ids(), "q:" ++ topic, 1)
+    let t = Vault.incr(ids(), "q:" ++ sk, 1)
     -- h2 queues behind it (ticket t + 1); once the lock is free its drain
     -- applies t + 1 and skips the unset t
     let u = Authority.must(Task.async(fn () -> PubSub.unsubscribe_handle(h2)))
     sleep_ms(50)
-    Vault.drop(locks(), topic)
+    Vault.drop(locks(), sk)
     let _ = Task.await_many([u])
     let qh : Vault(Int) = Authority.must(Vault.open("_bastion_pubsub_qhead"))
-    assert (Vault.get_or(qh, topic, 0) >= t + 1)
+    assert (Vault.get_or(qh, sk, 0) >= t + 1)
     assert (PubSub.subscriber_count(topic) == 2)
     -- h1's producer resumes: sets its entry under ticket t, then waits
     let q : Vault(Bastion.PubSub.Subscription) = Authority.must(Vault.open("_bastion_pubsub_queue"))
-    let k = topic ++ "#" ++ int_to_string(t)
+    let k = sk ++ "#" ++ int_to_string(t)
     Vault.set(q, k, h1)
     let t0 = Authority.must(System.now_ms())
     PubSub.await_queued_for_test(h1, t)
@@ -263,16 +298,19 @@ describe "PubSubScale" do
   test "unset queue tickets do not hold up the removals queued behind them" do
     let topic = "pss:gaps"
     let n = 2000
-    let hs = List.map(List.range(0, n), fn _ -> PubSub.subscribe_handle(topic, fn (_ev, _p) -> ()))
-    assert (Vault.put_new(locks(), topic, 1))
+    -- every handle behind the one held lock: one shard
+    let hs = with_shards(1, fn () -> List.map(List.range(0, n), fn _ -> PubSub.subscribe_handle(topic, fn (_ev, _p) -> ())))
+    assert (PubSub.topic_shards(topic) == 1)
+    let sk = PubSub.shard_key(topic, 0)
+    assert (Vault.put_new(locks(), sk, 1))
     -- five producers paused between Vault.incr and Vault.set
     List.each(List.range(0, 5), fn _ ->
-      let _ = Vault.incr(ids(), "q:" ++ topic, 1)
+      let _ = Vault.incr(ids(), "q:" ++ sk, 1)
       ())
     let tasks = List.map(hs, fn h -> Authority.must(Task.async(fn () -> PubSub.unsubscribe_handle(h))))
     sleep_ms(100)
     let t0 = Authority.must(System.now_ms())
-    Vault.drop(locks(), topic)
+    Vault.drop(locks(), sk)
     let _ = Task.await_many(tasks)
     let ms = Authority.must(System.now_ms()) - t0
     assert (PubSub.subscriber_count(topic) == 0)
@@ -347,10 +385,11 @@ describe "PubSubScale" do
   test "a slow subscriber does not delay subscribers in other worker ranges" do
     let topic = "pss:slow"
     let ts = cells("_t_pss_slow")
-    -- subscriber 0 sleeps 200 ms; every subscriber records when it ran
-    PubSub.subscribe(topic, "conn:slow:" ++ topic, fn (_ev, _p) ->
+    -- subscriber 0 sleeps 200 ms; every subscriber records when it ran.
+    -- One shard, so the worker ranges are worker_ranges(2000).
+    with_shards(1, fn () -> PubSub.subscribe(topic, "conn:slow:" ++ topic, fn (_ev, _p) ->
       let _ = sleep_ms(200)
-      Vault.set(ts, "0", Authority.must(System.now_ms())))
+      Vault.set(ts, "0", Authority.must(System.now_ms()))))
     List.each(List.range(1, 2000), fn i ->
       PubSub.subscribe(topic, "conn:f" ++ int_to_string(i) ++ ":" ++ topic, fn (_ev, _p) ->
         Vault.set(ts, int_to_string(i), Authority.must(System.now_ms()))))
@@ -451,8 +490,10 @@ describe "PubSubScale" do
   -- process in compiled code and cannot be caught by a test without undefined
   -- behaviour (try_call's jump buffer is process-global), so it is not tested.
   test "a panicking send_fn surfaces the same way on small and parallel topics" do
-    subscribe_panicking("pss:boom_small", 10)
-    subscribe_panicking("pss:boom_big", 2000)
+    -- one shard, so the panicking subscriber's slot 0 is in the caller's range
+    with_shards(1, fn () ->
+      subscribe_panicking("pss:boom_small", 10)
+      subscribe_panicking("pss:boom_big", 2000))
     let saved = PubSub.max_workers()
     PubSub.set_max_workers(4)
     let small = broadcast_outcome("pss:boom_small")
@@ -491,6 +532,241 @@ describe "PubSubScale" do
     assert (PubSub.subscriber_count("pss:ua1") == 0)
     assert (PubSub.subscriber_count("pss:ua2") == 1)
     assert (!topic_present("pss:ua1"))
+  end
+
+  -- ── shards ──────────────────────────────────────────────────────────────
+
+  test "default shard count is min(cpu, 16), set through Opts" do
+    let c = sys_cpu_count()
+    assert (PubSub.builtin_default_shards() == (if c > 16 do 16 else (if c < 1 do 1 else c end) end))
+    assert (Bastion.opts_pubsub_shards(Bastion.default_opts(4000)) == PubSub.builtin_default_shards())
+    assert (Bastion.opts_pubsub_shards(Bastion.with_pubsub_shards(Bastion.default_opts(4000), 3)) == 3)
+    -- the other fields survive the new one
+    assert (Bastion.opts_max_broadcast_workers(Bastion.with_pubsub_shards(Bastion.with_max_broadcast_workers(Bastion.default_opts(4000), 3), 5)) == 3)
+  end
+
+  test "a topic keeps the shard count it was created with" do
+    let topic = "pss:keep"
+    let c = cells("_t_pss_keep")
+    let h1 = with_shards(4, fn () -> PubSub.subscribe_handle(topic, fn (_ev, _p) ->
+      let _ = Vault.incr(c, "n", 1)
+      ()))
+    assert (PubSub.topic_shards(topic) == 4)
+    -- a changed setting applies to new topics only
+    with_shards(2, fn () ->
+      List.each(List.range(0, 20), fn _ ->
+        let _ = PubSub.subscribe_handle(topic, fn (_ev, _p) ->
+          let _ = Vault.incr(c, "n", 1)
+          ())
+        ())
+      let _ = PubSub.subscribe_handle("pss:keep2", fn (_ev, _p) -> ())
+      ())
+    assert (PubSub.topic_shards(topic) == 4)
+    assert (PubSub.topic_shards("pss:keep2") == 2)
+    assert (PubSub.topic_shards("pss:never") == 0)
+    PubSub.broadcast(topic, "e", "{}")
+    assert (Vault.get_or(c, "n", 0) == 21)
+    PubSub.unsubscribe_handle(h1)
+    assert (PubSub.subscriber_count(topic) == 20)
+  end
+
+  test "a subscriber's id is in its shard: id mod S is the shard index" do
+    let topic = "pss:idmod"
+    let hs = with_shards(4, fn () -> List.map(List.range(0, 200), fn _ -> PubSub.subscribe_handle(topic, fn (_ev, _p) -> ())))
+    let bad = List.filter(hs, fn h ->
+      let k = PubSub.subscription_shard(h)
+      PubSub.subscription_id(h) % 4 != k || k >= 4)
+    assert (List.length(bad) == 0)
+    -- spread: 200 handles leave no shard empty
+    assert (shards_present(topic) == 4)
+    List.each(hs, fn h -> PubSub.unsubscribe_handle(h))
+    assert (!topic_present(topic))
+  end
+
+  -- Storms from many tasks on one 4-shard topic: handles and named
+  -- subscriptions subscribed and some unsubscribed concurrently; then one
+  -- broadcast must reach exactly the survivors, each once.
+  test "S=4: concurrent subscribe/unsubscribe storms leave exactly the live set" do
+    let topic = "pss:storm"
+    let got = cells("_t_pss_storm")
+    let tasks_n = 8
+    let per = 400
+    let rec = fn (k) -> fn (_ev, _p) ->
+      let _ = Vault.incr(got, k, 1)
+      ()
+    -- create the topic with 4 shards, then storm it at any setting
+    let first = with_shards(4, fn () -> PubSub.subscribe_handle(topic, rec("first")))
+    assert (PubSub.topic_shards(topic) == 4)
+    let tasks = List.map(List.range(0, tasks_n), fn t ->
+      Authority.must(Task.async(fn () ->
+        List.each(List.range(0, per), fn j ->
+          let k = int_to_string(t) ++ "x" ++ int_to_string(j)
+          if j % 2 == 0 do
+            -- a handle; every 4th one is unsubscribed again at once
+            let h = PubSub.subscribe_handle(topic, rec("h" ++ k))
+            if j % 4 == 0 do PubSub.unsubscribe_handle(h) else () end
+          else
+            -- a named subscription; every 3rd one unsubscribed, every 5th resubscribed (replaced)
+            let sid = "conn:n" ++ k ++ ":" ++ topic
+            PubSub.subscribe(topic, sid, rec("n" ++ k))
+            if j % 3 == 0 do PubSub.unsubscribe(topic, sid) else () end
+            if j % 5 == 0 do PubSub.subscribe(topic, sid, rec("n" ++ k)) else () end
+          end))))
+    let _ = Task.await_many(tasks)
+    let live_of = fn (_t, j) ->
+      if j % 2 == 0 do j % 4 != 0 else (j % 3 != 0 || j % 5 == 0) end
+    let expected = 1 + List.length(List.filter(List.range(0, tasks_n * per), fn i -> live_of(i / per, i % per)))
+    assert (PubSub.subscriber_count(topic) == expected)
+    assert (shards_present(topic) == 4)
+    let saved = PubSub.max_workers()
+    PubSub.set_max_workers(4)
+    PubSub.broadcast(topic, "e", "{}")
+    PubSub.set_max_workers(saved)
+    let bad = List.filter(List.range(0, tasks_n * per), fn i ->
+      let t = i / per
+      let j = i % per
+      let k = int_to_string(t) ++ "x" ++ int_to_string(j)
+      let key = if j % 2 == 0 do "h" ++ k else "n" ++ k end
+      Vault.get_or(got, key, 0) != (if live_of(t, j) do 1 else 0 end))
+    assert (bad == [])
+    assert (Vault.get_or(got, "first", 0) == 1)
+    PubSub.unsubscribe_handle(first)
+  end
+
+  test "S=4: every subscriber gets exactly one delivery; the plan covers every shard once" do
+    let topic = "pss:once4"
+    let c = cells("_t_pss_once4")
+    with_shards(4, fn () -> subscribe_counting(topic, c, 3000))
+    assert (PubSub.topic_shards(topic) == 4)
+    assert (shards_present(topic) == 4)
+    let saved = PubSub.max_workers()
+    PubSub.set_max_workers(4)
+    let plan = PubSub.delivery_plan(topic)
+    PubSub.broadcast(topic, "e", "{}")
+    PubSub.set_max_workers(saved)
+    let bad = List.filter(List.range(0, 3000), fn i -> cell(c, i) != 1)
+    assert (bad == [])
+    -- at most min(4, cpu) workers; concatenated, the ranges walk each shard
+    -- 0, 1, 2, 3 from slot 0 with no gap or overlap
+    assert (List.length(plan) <= 4)
+    assert (List.length(plan) <= sys_cpu_count())
+    let flat = List.concat(plan)
+    let walk = List.fold_left(flat, (0, 0), fn (at, r) ->
+      let (k0, pos) = at
+      let (k, lo, hi) = r
+      if k == k0 && lo == pos && hi > lo do (k, hi)
+      else (if k == k0 + 1 && lo == 0 && hi > lo do (k, hi) else (-1, -1) end) end)
+    let (last_k, _) = walk
+    assert (last_k == 3)
+  end
+
+  test "S=4: broadcast_from and broadcast_from_handle skip only the sender" do
+    let topic = "pss:from4"
+    let c = cells("_t_pss_from4")
+    with_shards(4, fn () -> subscribe_counting(topic, c, 2000))
+    let hc = cells("_t_pss_from4_h")
+    let h = PubSub.subscribe_handle(topic, fn (_ev, _p) ->
+      let _ = Vault.incr(hc, "h", 1)
+      ())
+    let saved = PubSub.max_workers()
+    PubSub.set_max_workers(4)
+    PubSub.broadcast_from("conn:s7:" ++ topic, topic, "e", "{}")
+    PubSub.broadcast_from_handle(h, "e", "{}")
+    PubSub.set_max_workers(saved)
+    assert (cell(c, 7) == 1)
+    assert (Vault.get_or(hc, "h", 0) == 1)
+    let bad = List.filter(List.range(0, 2000), fn i -> i != 7 && cell(c, i) != 2)
+    assert (bad == [])
+  end
+
+  -- The churn test above at S=4, with the epoch check: no broadcast that
+  -- started after an unsubscribe returned reaches that subscriber, whichever
+  -- shard it is in, and nothing is left behind.
+  test "S=4: concurrent handle churn under broadcasts: no late delivery, no ghost" do
+    let topic = "pss:churn4"
+    let n = 3000
+    let ret = cells("_t_pss_churn4_ret")
+    let ep = cells("_t_pss_churn4_ep")
+    let late = cells("_t_pss_churn4_late")
+    -- a resident subscriber creates the topic with 4 shards
+    let resident = with_shards(4, fn () -> PubSub.subscribe_handle(topic, fn (_ev, _p) -> ()))
+    let tasks = List.map(List.range(0, n), fn i ->
+      Authority.must(Task.async(fn () ->
+        let k = int_to_string(i)
+        let h = PubSub.subscribe_handle(topic, fn (_ev, p) ->
+          let r = Vault.get_or(ret, k, -1)
+          let e = Option.unwrap_or(string_to_int(p), 0)
+          if r >= 0 && e > r do
+            let _ = Vault.incr(late, "n", 1)
+            ()
+          else ()
+          end)
+        let _ = task_yield()
+        PubSub.unsubscribe_handle(h)
+        Vault.set(ret, k, Vault.get_or(ep, "e", 0))
+        let _ = Vault.incr(ep, "done", 1)
+        ())))
+    let deadline = Authority.must(System.now_ms()) + 60000
+    let caster = Authority.must(Task.async(fn () -> broadcast_until(topic, ep, n, deadline)))
+    let _ = Task.await_many(tasks)
+    let _ = Task.await_many([caster])
+    assert (PubSub.topic_shards(topic) == 4)
+    assert (Vault.get_or(ep, "done", 0) == n)
+    assert (Vault.get_or(late, "n", 0) == 0)
+    assert (PubSub.subscriber_count(topic) == 1)
+    PubSub.unsubscribe_handle(resident)
+    assert (PubSub.subscriber_count(topic) == 0)
+    assert (!topic_present(topic))
+  end
+
+  -- The returned-unsubscribe invariant on one shard of four, while the
+  -- shard's lock is held: the queued removal returns only once published.
+  test "S=4: unsubscribe_handle under a held shard lock returns only once no broadcast can reach it" do
+    let topic = "pss:held4"
+    let c = cells("_t_pss_held4")
+    let flag = cells("_t_pss_held4_flag")
+    let hs = with_shards(4, fn () -> List.map(List.range(0, 40), fn i -> PubSub.subscribe_handle(topic, fn (_ev, _p) ->
+      let _ = Vault.incr(c, int_to_string(i), 1)
+      ())))
+    let h = first_of(hs)
+    let sk = hkey(h)
+    assert (Vault.put_new(locks(), sk, 1))
+    let u = Authority.must(Task.async(fn () ->
+      PubSub.unsubscribe_handle(h)
+      Vault.set(flag, "done", 1)))
+    sleep_ms(200)
+    if Vault.get_or(flag, "done", 0) == 1 do PubSub.broadcast(topic, "e", "{}") else () end
+    -- other shards stay writable meanwhile
+    let other = List.filter(hs, fn x -> hkey(x) != sk)
+    PubSub.unsubscribe_handle(first_of(other))
+    Vault.drop(locks(), sk)
+    let _ = Task.await_many([u])
+    PubSub.broadcast(topic, "e", "{}")
+    assert (Vault.get_or(c, "0", 0) == 0)
+    assert (PubSub.subscriber_count(topic) == 38)
+  end
+
+  -- A small topic (10 subscribers, default shards) behaves as before: one
+  -- delivery each, broadcast_from skips the sender, unsubscribe and
+  -- resubscribe by name work, and the topic is gone at the end.
+  test "a small topic behaves as before" do
+    let topic = "pss:small"
+    let c = cells("_t_pss_small")
+    subscribe_counting(topic, c, 10)
+    assert (PubSub.subscriber_count(topic) == 10)
+    assert (PubSub.topic_shards(topic) == PubSub.shards())
+    PubSub.broadcast(topic, "e", "{}")
+    assert (List.filter(List.range(0, 10), fn i -> cell(c, i) != 1) == [])
+    PubSub.broadcast_from("conn:s3:" ++ topic, topic, "e", "{}")
+    assert (cell(c, 3) == 1)
+    assert (List.filter(List.range(0, 10), fn i -> i != 3 && cell(c, i) != 2) == [])
+    PubSub.unsubscribe(topic, "conn:s3:" ++ topic)
+    PubSub.subscribe(topic, "conn:s4:" ++ topic, fn (_ev, _p) -> ())
+    assert (PubSub.subscriber_count(topic) == 9)
+    List.each(List.range(0, 10), fn i -> PubSub.unsubscribe(topic, "conn:s" ++ int_to_string(i) ++ ":" ++ topic))
+    assert (PubSub.subscriber_count(topic) == 0)
+    assert (!PubSub.has_subscribers(topic))
+    assert (!topic_present(topic))
   end
 end
 
