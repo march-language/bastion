@@ -145,12 +145,14 @@ mod Bastion.PubSub do
   -- ── Writer discipline ─────────────────────────────────────────────────────
 
   -- Claim `topic`'s writer lock.  A waiter yields a few times, then sleeps
-  -- (1 ms, later 5 ms) between attempts: it must not stay runnable.  With
-  -- one waiter per WebSocket (every handler unsubscribes when its socket
-  -- closes) thousands of yield-and-retry loops kept every scheduler thread
-  -- busy, and the holder waited behind all of them for a turn to finish and
-  -- release: 25k island sockets closing took ~5 minutes of ~8 cores (~80
-  -- unsubscribes/s), and SIGTERM could not exit until they were done.
+  -- with exponential backoff (1, 2, 4 ... 32, then 50 ms) between attempts.
+  -- It must not stay runnable, and the retry rate must FALL as waiters pile
+  -- up: with one waiter per WebSocket (every island handler subscribes on
+  -- connect and unsubscribes on close) thousands of yield-and-retry loops --
+  -- or even 1 ms sleeps -- flooded the run queue, the holder waited behind
+  -- them for a turn to finish and release, and the backlog fed itself: 25k
+  -- island sockets closing took ~5 minutes of ~8 cores (~80 unsubscribes/s),
+  -- SIGTERM could not exit meanwhile, and at ~42k connects stalled.
   pfn lock(locks : Vault(Int), topic : String) : Unit do
     lock_try(locks, topic, 0)
   end
@@ -164,10 +166,19 @@ mod Bastion.PubSub do
         let _ = task_yield()
         ()
       else
-        sleep_ms(if n < 50 do 1 else 5 end)
+        sleep_ms(backoff_ms(n - 4))
       end
       lock_try(locks, topic, n + 1)
     end
+  end
+
+  pfn backoff_ms(k : Int) : Int do
+    if k >= 6 do 50 else 1 * pow2(k) end
+  end
+
+  @[no_warn_recursion]
+  pfn pow2(k : Int) : Int do
+    if k <= 0 do 1 else 2 * pow2(k - 1) end
   end
 
   -- Release `topic`'s lock, then apply any unsubscribes queued meanwhile
