@@ -34,6 +34,14 @@ pfn topic_present(topic) : Bool do
   end
 end
 
+pfn locks() : Vault(Int) do
+  Authority.must(Vault.open("_bastion_pubsub_locks"))
+end
+
+pfn ids() : Vault(Int) do
+  Authority.must(Vault.open("_bastion_pubsub_ids"))
+end
+
 -- end of the first delivery worker's range, i.e. of slots [0, g)
 pfn first_group_end(n) : Int do
   match PubSub.worker_ranges(n) do
@@ -126,6 +134,62 @@ describe "PubSubScale" do
     assert (PubSub.subscriber_count(topic) == 0)
     assert (!topic_present(topic))
     assert (ms < 3000)
+  end
+
+  -- The binding invariant: an unsubscribe that returned is in no later
+  -- snapshot.  While another writer holds the topic lock, unsubscribe_handle
+  -- queues its removal; it must not return until the removal is published,
+  -- or a broadcast that starts after it returns still reaches the handle
+  -- (a push after phx_leave's "ok", a double push after an island
+  -- re-subscribe, a send on a closed socket).
+  test "unsubscribe_handle under a held lock returns only once no broadcast can reach the handle" do
+    let topic = "pss:held"
+    let c = cells("_t_pss_held")
+    let flag = cells("_t_pss_held_flag")
+    let h = PubSub.subscribe_handle(topic, fn (_ev, _p) ->
+      let _ = Vault.incr(c, "gone", 1)
+      ())
+    let _ = PubSub.subscribe_handle(topic, fn (_ev, _p) ->
+      let _ = Vault.incr(c, "kept", 1)
+      ())
+    -- stand in for another writer holding the topic lock
+    assert (Vault.put_new(locks(), topic, 1))
+    let u = Authority.must(Task.async(fn () ->
+      PubSub.unsubscribe_handle(h)
+      Vault.set(flag, "done", 1)))
+    sleep_ms(200)
+    -- if it already returned, every broadcast from now on is "later"
+    if Vault.get_or(flag, "done", 0) == 1 do PubSub.broadcast(topic, "e", "{}") else () end
+    Vault.drop(locks(), topic)
+    let _ = Task.await_many([u])
+    PubSub.broadcast(topic, "e", "{}")
+    assert (Vault.get_or(c, "gone", 0) == 0)
+    assert (Vault.get_or(c, "kept", 0) >= 1)
+    assert (PubSub.subscriber_count(topic) == 1)
+  end
+
+  -- A producer that dies between taking a ticket and queuing its entry
+  -- must not stall the topic forever: a waiter blocked behind the unset
+  -- ticket skips it after about a second (see PubSub "Queued unsubscribes").
+  test "an unset queue ticket (dead producer) is skipped, not waited on forever" do
+    let topic = "pss:deadq"
+    let c = cells("_t_pss_deadq")
+    let h = PubSub.subscribe_handle(topic, fn (_ev, _p) ->
+      let _ = Vault.incr(c, "gone", 1)
+      ())
+    assert (Vault.put_new(locks(), topic, 1))
+    -- the dead producer: a ticket taken, its entry never set
+    let _ = Vault.incr(ids(), "q:" ++ topic, 1)
+    let t0 = Authority.must(System.now_ms())
+    let u = Authority.must(Task.async(fn () -> PubSub.unsubscribe_handle(h)))
+    sleep_ms(50)
+    Vault.drop(locks(), topic)
+    let _ = Task.await_many([u])
+    let ms = Authority.must(System.now_ms()) - t0
+    PubSub.broadcast(topic, "e", "{}")
+    assert (Vault.get_or(c, "gone", 0) == 0)
+    assert (!topic_present(topic))
+    assert (ms < 10000)
   end
 
   test "concurrent subscribe and unsubscribe lose nothing and leave no topic" do

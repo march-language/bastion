@@ -13,12 +13,12 @@ broadcast takes to reach all of them.
 ## Quick start (macOS or Linux, loopback)
 
 ```bash
-./build.sh                      # -> ./island_bench  (toolchain v0.9.0)
+./build.sh                      # -> ./island_bench  (toolchain: Bastion's .march-version)
 ./run.sh ./island_bench 8000    # JSON on stdout, copy in results/8000.json
 PROCS=4 ./run.sh ./island_bench 20000 9901,9902   # 4 client procs, 2 server ports
 ```
 
-`build.sh` env: `TOOLCHAIN` (default `v0.9.0`), `MARCH_BIN`, `DEPOT_LIB`
+`build.sh` env: `TOOLCHAIN` (default: Bastion's `.march-version` pin), `MARCH_BIN`, `DEPOT_LIB`
 (default: newest semver dir under `~/.march/cas/deps/depot/`).
 
 `run.sh BIN N [PORTS]` env: `PROCS`, `PUSHES` (default 3), `SRC` (first

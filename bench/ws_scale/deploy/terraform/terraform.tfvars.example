@@ -13,4 +13,4 @@ allowed_ssh_cidr = "203.0.113.7/32"
 # server_size  = "m-4vcpu-32gb"
 # client_size  = "c-8"
 # client_count = 4
-# march_ref    = "perf/ws-green-threads"
+# march_ref    = "0093b7b454f64c6beff6f944df9405215b9d4408"
