@@ -36,14 +36,20 @@
 --
 -- ## Release on every exit
 --
--- A slot is released when the socket loop ends. The loop ends on a Close
--- frame, and the runtime delivers one on every ordinary way a connection dies:
--- `march_ws_recv` turns any failed read (peer FIN, TCP reset, read error) into
--- `Close(1001, "going away")` (runtime/march_http.c, `closed:` label), which
--- the loops match like a client-sent Close. Known gap: a panic inside a loop
--- body kills the handler thread without running the release (there is no
--- `HttpServer.try_call` yet to wrap it), so that slot leaks until restart.
--- `current` makes a leak visible; recovery needs the panic-recovery primitive.
+-- A slot is released when the socket loop ends, by `hold`. The loop ends on a
+-- Close frame, and the runtime delivers one on every ordinary way a
+-- connection dies: `march_ws_recv` turns any failed read (peer FIN, TCP
+-- reset, read error) into `Close(1001, "going away")` (runtime/march_http.c,
+-- `closed:` label), which the loops match like a client-sent Close. A panic
+-- inside the loop (a handler bug a client can trigger) does not skip the
+-- release: `hold` runs the body under `try_finally`, so the slot is given
+-- back first and the panic then goes on to the runtime's per-handler catcher,
+-- which closes that one connection and leaves the server running (on the
+-- default green-thread path; with `MARCH_WS_OS_THREADS=1` the runtime still
+-- exits the process after the cleanup has run). The socket
+-- loops wrap their own subscription cleanup (`Bastion.ConnSubs.release`)
+-- inside the body, so subscriptions are dropped before the slot is released,
+-- on a panic as on a Close.
 
 mod Bastion.WsLimit do
   needs IO.Mut
@@ -111,11 +117,12 @@ mod Bastion.WsLimit do
   doc """
   Run `body` (a socket loop) to its end, then release the slot `name` that
   the caller took with `acquire`. Every socket loop returns only when its
-  connection is over, so this is the single place a slot is given back.
+  connection is over, so this is the single place a slot is given back. The
+  slot is released exactly once whether `body` returns or panics; a panic is
+  raised again after the release (`try_finally`).
   """
   fn hold(name : String, body : () -> Unit needs c) : Unit needs c do
-    body()
-    release(name)
+    try_finally(fn _ -> body(), fn _ -> release(name))
   end
 
   doc "How many slots the counter `name` currently holds."

@@ -56,6 +56,15 @@ describe "WsLimit" do
     assert (WsLimit.current("t_neg") == 1)
   end
 
+  test "hold releases the slot when the body returns" do
+    assert (WsLimit.acquire("t_hold", 1))
+    let ran = Authority.must(Vault.open("t_hold_ran"))
+    WsLimit.hold("t_hold", fn -> Vault.set(ran, "ran", 1))
+    assert (Vault.get_or(ran, "ran", 0) == 1)
+    assert (WsLimit.current("t_hold") == 0)
+    assert (WsLimit.acquire("t_hold", 1))
+  end
+
   test "counters are independent per name" do
     assert (WsLimit.acquire("t_a", 1))
     assert (WsLimit.acquire("t_b", 1))

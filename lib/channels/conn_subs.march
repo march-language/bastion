@@ -1,0 +1,108 @@
+-- lib/channels/conn_subs.march — the PubSub subscriptions each live
+-- WebSocket connection holds, where a panic cleanup can find them.
+--
+-- ## Why
+--
+-- The channel and island socket loops keep their subscription handles in
+-- loop-local state (`active_conns`, the island store) and drop them in their
+-- Close arm. A panic in a handler skips that arm, and the cleanup that runs
+-- instead (`try_finally` in the socket's run function) cannot see the loop's
+-- state. So each connection also records its live handles here, under a key
+-- of its own, and the cleanup calls `release(key)`.
+--
+-- ## Cost
+--
+-- A record changes only when the connection subscribes or unsubscribes
+-- (channel join/leave, island first mount/last destroy on a topic), never per
+-- message. A connection that holds no subscription has no record at all.
+--
+-- ## Exactly once
+--
+-- Only the connection's own handler (one green thread) writes its key, so
+-- the non-atomic get-then-set here never races. The Close arm drops the
+-- handles from its loop state and then `forget`s the record; the cleanup's
+-- `release` then finds nothing. On a panic the Close arm never ran and
+-- `release` drops every handle the record still holds. Either way the key is
+-- gone afterwards. (`PubSub.unsubscribe_handle` on a handle already removed
+-- does nothing, so even an overlap would be harmless.)
+
+mod Bastion.ConnSubs do
+  needs IO.Mut
+
+  alias Bastion.PubSub as PubSub
+
+  let table_name = "bastion:ws_conn_subs"
+
+  let ids_name = "bastion:ws_conn_ids"
+
+  pfn table() : Vault(List(Bastion.PubSub.Subscription)) do
+    Authority.must(Vault.open(table_name))
+  end
+
+  doc "A fresh key for a connection that has no id of its own."
+  fn new_key() : String do
+    "ws:" ++ int_to_string(Vault.incr(Authority.must(Vault.open(ids_name)), "next", 1))
+  end
+
+  doc "Record that connection `key` now holds `sub`. An empty `key` records nothing."
+  @[no_warn_race]
+  fn track(key : String, sub : Bastion.PubSub.Subscription) : Unit do
+    if String.is_empty(key) do
+      ()
+    else
+      let t = table()
+      Vault.set(t, key, Cons(sub, Vault.get_or(t, key, Nil)))
+    end
+  end
+
+  doc "Record that connection `key` no longer holds `sub` (after unsubscribing it)."
+  @[no_warn_race]
+  fn untrack(key : String, sub : Bastion.PubSub.Subscription) : Unit do
+    if String.is_empty(key) do
+      ()
+    else
+      let t = table()
+      match Vault.get(t, key) do
+      None -> ()
+      Some(subs) ->
+        let id = PubSub.subscription_id(sub)
+        let rest = List.filter(subs, fn s -> PubSub.subscription_id(s) != id)
+        if List.is_empty(rest) do Vault.drop(t, key) else Vault.set(t, key, rest) end
+      end
+    end
+  end
+
+  doc "Drop connection `key`'s record without unsubscribing (its loop already did)."
+  fn forget(key : String) : Unit do
+    if String.is_empty(key) do () else Vault.drop(table(), key) end
+  end
+
+  doc """
+  Unsubscribe every handle connection `key` still records, and drop the
+  record. The socket's panic cleanup; a no-op after a normal Close.
+  """
+  fn release(key : String) : Unit do
+    if String.is_empty(key) do
+      ()
+    else
+      let t = table()
+      match Vault.get(t, key) do
+      None -> ()
+      Some(subs) ->
+        Vault.drop(t, key)
+        List.each(subs, fn s -> PubSub.unsubscribe_handle(s))
+      end
+    end
+  end
+
+  doc "The handles connection `key` records (for tests)."
+  fn tracked(key : String) : List(Bastion.PubSub.Subscription) do
+    Vault.get_or(table(), key, Nil)
+  end
+
+  doc "How many connections hold a record (0 when no socket holds a subscription)."
+  fn live_count() : {Int | _ >= 0} do
+    let n = Vault.size(table())
+    if n < 0 do 0 else n end
+  end
+end

@@ -1,0 +1,262 @@
+"""Client for test/test_ws_panic.sh (see there). Prints one PASS/FAIL line per check.
+
+usage: panic_client.py PORT LIMIT
+
+For the channel socket (/chan) and the island socket (/ws) in turn:
+  1. S survivors and P panickers connect and subscribe; then each panicker
+     sends the message that makes its handler panic.
+  2. The server must stay up, the endpoint's WsLimit count must fall back by
+     exactly P, the topic's subscriber count must fall back by exactly P, and
+     a broadcast must still reach every survivor.
+  3. The survivors close normally: the count and the subscribers return to
+     their starting values and no per-connection subscription record is left.
+  4. LIMIT + 5 connections open, subscribe and panic one after another; the
+     next upgrade must still be admitted (a leaked slot per panic would make
+     it 503).
+"""
+import base64, json, os, socket, struct, sys, time
+
+S = 2   # survivors
+P = 2   # panickers
+failures = []
+
+
+def check(ok, msg):
+    print(("PASS: " if ok else "FAIL: ") + msg, flush=True)
+    if not ok:
+        failures.append(msg)
+
+
+def frame(opcode, payload):
+    mask = os.urandom(4)
+    n = len(payload)
+    hdr = bytes([0x80 | opcode]) + (bytes([0x80 | n]) if n < 126 else bytes([0x80 | 126]) + struct.pack(">H", n))
+    return hdr + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+
+
+def recv_exact(s, n):
+    data = b""
+    while len(data) < n:
+        chunk = s.recv(n - len(data))
+        if not chunk:
+            raise EOFError
+        data += chunk
+    return data
+
+
+def read_frame(s):
+    h = recv_exact(s, 2)
+    n = h[1] & 0x7F
+    if n == 126:
+        n = struct.unpack(">H", recv_exact(s, 2))[0]
+    elif n == 127:
+        n = struct.unpack(">Q", recv_exact(s, 8))[0]
+    return h[0] & 0x0F, recv_exact(s, n)
+
+
+def http_get(port, path):
+    s = socket.create_connection(("127.0.0.1", port), timeout=10)
+    s.sendall(f"GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".encode())
+    data = b""
+    while chunk := s.recv(65536):
+        data += chunk
+    s.close()
+    return data.split(b"\r\n\r\n", 1)[1].decode()
+
+
+def stats(port):
+    isl_slots, chan_slots, isl_subs, chan_subs, keys = map(int, http_get(port, "/stats").split())
+    return {"isl_slots": isl_slots, "chan_slots": chan_slots,
+            "isl_subs": isl_subs, "chan_subs": chan_subs, "keys": keys}
+
+
+def upgrade(port, path):
+    """Open a WebSocket on path. Returns (socket, status line)."""
+    s = socket.create_connection(("127.0.0.1", port), timeout=10)
+    key = base64.b64encode(os.urandom(16)).decode()
+    s.sendall((f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n"
+               f"Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
+               f"Sec-WebSocket-Version: 13\r\n\r\n").encode())
+    resp = b""
+    while b"\r\n\r\n" not in resp:
+        chunk = s.recv(1)
+        if not chunk:
+            break
+        resp += chunk
+    return s, resp.split(b"\r\n")[0].decode(errors="replace")
+
+
+def send_text(s, obj):
+    s.sendall(frame(1, json.dumps(obj).encode()))
+
+
+def read_text_until(s, pred, timeout=5.0):
+    """Read text frames until pred(body) holds; True when it did."""
+    s.settimeout(timeout)
+    deadline = time.time() + timeout
+    try:
+        while time.time() < deadline:
+            op, body = read_frame(s)
+            if op == 8:
+                return False
+            if op == 1 and pred(body):
+                return True
+    except (socket.timeout, EOFError, OSError):
+        return False
+    return False
+
+
+def wait_eof(s, timeout=5.0):
+    """True once the server has closed the connection."""
+    s.settimeout(timeout)
+    deadline = time.time() + timeout
+    try:
+        while time.time() < deadline:
+            if not s.recv(65536):
+                return True
+    except (socket.timeout, OSError):
+        return False
+    return False
+
+
+def close_ws(s):
+    try:
+        s.sendall(frame(8, struct.pack(">H", 1000)))
+    except OSError:
+        pass
+    wait_eof(s, 3.0)
+    s.close()
+
+
+def wait_stats(port, want, timeout=5.0):
+    """Poll /stats until every key in want matches; returns the last stats."""
+    deadline = time.time() + timeout
+    st = stats(port)
+    while time.time() < deadline:
+        if all(st[k] == v for k, v in want.items()):
+            return st
+        time.sleep(0.05)
+        st = stats(port)
+    return st
+
+
+class Channel:
+    name = "channel"
+    path = "/chan"
+    slots = "chan_slots"
+    subs = "chan_subs"
+
+    @staticmethod
+    def subscribe(s, i):
+        send_text(s, {"topic": "room:1", "event": "join", "payload": {}, "ref": "j%d" % i})
+        return read_text_until(s, lambda b: b'"j%d"' % i in b)
+
+    @staticmethod
+    def panic(s, i):
+        send_text(s, {"topic": "room:1", "event": "boom", "payload": {}, "ref": "b%d" % i})
+
+    @staticmethod
+    def got_push(n):
+        return lambda b: b'"ev"' in b and (b'"n":"%d"' % n) in b.replace(b'\\"', b'"')
+
+
+class Island:
+    name = "island"
+    path = "/ws"
+    slots = "isl_slots"
+    subs = "isl_subs"
+
+    @staticmethod
+    def subscribe(s, i):
+        send_text(s, {"island": "P-%d" % i, "type": "init", "module": "Board",
+                      "payload": {"v": "0"}, "channel": "isl"})
+        return read_text_until(s, lambda b: True)
+
+    @staticmethod
+    def panic(s, i):
+        send_text(s, {"island": "P-%d" % i, "type": "msg", "payload": {"x": "boom"}})
+
+    @staticmethod
+    def got_push(n):
+        return lambda b: ('"v":"%d"' % n).encode() in b.replace(b'\\"', b'"')
+
+
+def run_endpoint(port, limit, ep, seq):
+    base = stats(port)
+    check(base[ep.slots] == 0 and base[ep.subs] == 0,
+          f"{ep.name}: starts with no slots and no subscribers ({base})")
+
+    socks = []
+    for i in range(S + P):
+        s, status = upgrade(port, ep.path)
+        if " 101 " not in status + " ":
+            check(False, f"{ep.name}: upgrade {i} admitted (got {status!r})")
+            return
+        if not ep.subscribe(s, i):
+            check(False, f"{ep.name}: connection {i} subscribed")
+            return
+        socks.append(s)
+    st = wait_stats(port, {ep.slots: S + P, ep.subs: S + P})
+    check(st[ep.slots] == S + P and st[ep.subs] == S + P,
+          f"{ep.name}: {S + P} connections hold {S + P} slots and subscriptions ({st})")
+
+    survivors, panickers = socks[:S], socks[S:]
+    for i, s in enumerate(panickers):
+        ep.panic(s, S + i)
+    closed = [wait_eof(s) for s in panickers]
+    for s in panickers:
+        s.close()
+    check(all(closed), f"{ep.name}: each panicking connection is closed by the server")
+
+    st = wait_stats(port, {ep.slots: S, ep.subs: S})
+    check(st[ep.slots] == S, f"{ep.name}: slots drop by exactly the {P} panicked connections ({st})")
+    check(st[ep.subs] == S, f"{ep.name}: subscribers drop by exactly the {P} panicked connections ({st})")
+    check(http_get(port, "/stats") != "", f"{ep.name}: server still serves after the panics")
+
+    http_get(port, "/push?%d" % seq)
+    got = [read_text_until(s, ep.got_push(seq)) for s in survivors]
+    check(all(got), f"{ep.name}: a broadcast after the panics reaches all {S} survivors ({got})")
+
+    for s in survivors:
+        close_ws(s)
+    st = wait_stats(port, {ep.slots: 0, ep.subs: 0, "keys": 0})
+    check(st[ep.slots] == 0 and st[ep.subs] == 0 and st["keys"] == 0,
+          f"{ep.name}: normal closes return slots, subscribers and records to zero ({st})")
+
+    # Fill past the limit with panics, one after another.
+    n = limit + 5
+    refused = None
+    for i in range(n):
+        s, status = upgrade(port, ep.path)
+        if " 101 " not in status + " ":
+            refused = (i, status)
+            s.close()
+            break
+        if not ep.subscribe(s, 100 + i):
+            refused = (i, "subscribe failed")
+            s.close()
+            break
+        ep.panic(s, 100 + i)
+        wait_eof(s)
+        s.close()
+    check(refused is None, f"{ep.name}: {n} panicking connections in a row are all admitted (limit {limit}; refused: {refused})")
+    s, status = upgrade(port, ep.path)
+    check(" 101 " in status + " ", f"{ep.name}: the next upgrade after {n} panics is admitted ({status!r})")
+    s.close()
+    st = wait_stats(port, {ep.slots: 0, ep.subs: 0, "keys": 0})
+    check(st[ep.slots] == 0 and st[ep.subs] == 0 and st["keys"] == 0,
+          f"{ep.name}: nothing is left behind after the panics ({st})")
+
+
+def main():
+    port = int(sys.argv[1])
+    limit = int(sys.argv[2])
+    run_endpoint(port, limit, Channel, 1)
+    run_endpoint(port, limit, Island, 2)
+    if failures:
+        print(f"{len(failures)} check(s) failed", flush=True)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
