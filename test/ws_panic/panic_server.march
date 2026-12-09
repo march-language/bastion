@@ -1,0 +1,88 @@
+-- Fixture for test/test_ws_panic.sh: a channel socket on /chan (topic
+-- "room:1") whose handle_in panics on the event "boom", and an island socket
+-- on /ws (server-mode "Board" islands on topic "isl") whose update panics on
+-- a payload containing "boom". Both endpoints have a WebSocket limit of
+-- LIMIT (default 5).
+--
+--   GET /stats   -> "<island slots> <channel slots> <isl subs> <room:1 subs> <conn-sub keys>"
+--   GET /push?N  -> broadcasts N on "room:1" (event "ev") and on "isl"
+--
+-- Env: PORT (default 9932), LIMIT (default 5).
+mod WsPanicServer do
+  needs IO.Console
+  needs IO.NetListen
+  needs IO.WebSocket
+  needs IO.Mut
+  needs IO.Clock
+  needs IO.Process
+  needs IO.Random
+  needs IO.Spawn
+
+  alias Bastion.WsLimit as WsLimit
+  alias Bastion.PubSub as PubSub
+
+  pfn join(cc, _topic, _params) do
+    Ok(cc)
+  end
+
+  pfn handle_in(cc, event, _payload) do
+    if event == "boom" do panic("ws_panic fixture: handle_in") else cc end
+  end
+
+  pfn upd(pair : (String, String)) : String do
+    match pair do
+    (s, m) -> if String.contains(m, "boom") do panic("ws_panic fixture: update") else s end
+    end
+  end
+
+  pfn rnd(s : String) : String do
+    "<div>" ++ s ++ "</div>"
+  end
+
+  pfn stats() : String do
+    int_to_string(WsLimit.current("island:/ws")) ++ " "
+      ++ int_to_string(WsLimit.current("channel:/chan")) ++ " "
+      ++ int_to_string(PubSub.subscriber_count("isl")) ++ " "
+      ++ int_to_string(PubSub.subscriber_count("room:1")) ++ " "
+      ++ int_to_string(Bastion.ConnSubs.live_count())
+  end
+
+  pfn router(conn) do
+    match HttpServer.path(conn) do
+    "/push" -> do
+      let n = HttpServer.query_string(conn)
+      let _ = PubSub.broadcast("room:1", "ev", "{\"n\":\"" ++ n ++ "\"}")
+      let _ = Bastion.IslandServer.push("isl", "{\"v\":\"" ++ n ++ "\"}")
+      HttpServer.text(conn, 200, "ok")
+    end
+    "/stats" -> HttpServer.text(conn, 200, stats())
+    _ -> HttpServer.text(conn, 404, "nf")
+    end
+  end
+
+  pfn env_int(name : String, dflt : Int) : Int do
+    match Process.env(name) do
+    Ok(Some(s)) -> Option.unwrap_or(string_to_int(String.trim(s)), dflt)
+    _ -> dflt
+    end
+  end
+
+  fn main() do
+    let port = env_int("PORT", 9932)
+    let limit = env_int("LIMIT", 5)
+    let lim = if limit > 0 do limit else 5 end
+    -- The channel endpoint reads the process-wide default when its plug is built.
+    WsLimit.set_default_max(lim)
+    let reg = IslandSocket.new_registry()
+              |> IslandSocket.register_with_dataflow("Board", upd, rnd, "server")
+    let cfg = IslandSocket.with_max_connections(IslandSocket.make_config("/ws"), lim)
+    let routes = Bastion.ChannelServer.new_routes()
+                 |> Bastion.ChannelServer.add_route("room:", join, handle_in)
+    let _ = println("listening " ++ int_to_string(port))
+    Authority.must(HttpServer.new(port)
+      |> HttpServer.plug(IslandSocket.plug(cfg, reg))
+      |> HttpServer.plug(Bastion.ChannelServer.plug_at("/chan", routes))
+      |> HttpServer.plug(router)
+      |> HttpServer.listen())
+  end
+end
