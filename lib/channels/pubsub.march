@@ -189,7 +189,7 @@ mod Bastion.PubSub do
   -- the release, so no unlock -> flush -> unlock recursion.
   pfn unlock(locks : Vault(Int), topic : String) : Unit do
     if queued(topic) do
-      let _ = drain(topic, -1)
+      let _ = drain(topic)
       ()
     else ()
     end
@@ -211,17 +211,24 @@ mod Bastion.PubSub do
   -- read.  That is the invariant "an unsubscribe that returned is in no
   -- later snapshot".
   --
-  -- A drain stops at a ticket whose entry is not set yet (its producer is
-  -- between incr and set).  If that producer died there, the topic's queue
-  -- would stop forever and every later waiter with it.  So a waiter that has
-  -- slept `stall_ms` in all while qhead stayed at the same value h, and then
-  -- holds the lock and still finds ticket h + 1 unset, skips that ONE ticket
-  -- (`drain(topic, h)`).  A skip is safe even when the producer was only
-  -- slow: a drain drops each entry it applies before it advances qhead, so a
+  -- A drain never waits for a ticket whose entry is not set yet (its
+  -- producer is between incr and set: preempted, or blocked on a busy Vault
+  -- shard): it applies every entry that IS set up to the tail it read, and
+  -- moves qhead to that tail, skipping the unset tickets.  A skip is safe: a
+  -- drain drops each entry it applies before it advances qhead, so a
   -- producer that sees qhead >= t while its own entry is still queued knows
   -- it was skipped, and applies its removal itself under the lock
-  -- (`apply_skipped`) before returning.  A producer that really died never
-  -- set an entry, so nothing is left behind.
+  -- (`apply_skipped`) before returning.  No later drain looks at a skipped
+  -- ticket, so the removal is applied exactly once.  A producer that died
+  -- between incr and set never set an entry, so nothing is left behind.
+  --
+  -- The drain used to stop at the first unset ticket, and a waiter skipped
+  -- it only after sleeping a second with qhead stuck, one ticket per
+  -- second.  Under a mass teardown (25k island sockets closing) producers
+  -- caught between incr and set were common, every removal behind each one
+  -- waited a second, and the waiters' polling (one per closing socket,
+  -- each poll several Vault calls) saturated the Vault mutexes, which made
+  -- the producers slower still: minutes at 900-1500% CPU.
   --
   --   _bastion_pubsub_queue  "topic#ticket" -> Subscription to remove
   --   _bastion_pubsub_qhead  topic -> last ticket applied or skipped (lock holder only)
@@ -249,10 +256,6 @@ mod Bastion.PubSub do
     topic ++ "#" ++ int_to_string(ticket)
   end
 
-  -- Milliseconds a waiter sleeps, with qhead not moving, before it skips an
-  -- unset ticket (a producer that died between incr and set).
-  let stall_ms = 1000
-
   pfn qhead(topic : String) : Int do
     Vault.get_or(qhead_table(), topic, 0)
   end
@@ -263,28 +266,26 @@ mod Bastion.PubSub do
     qhead(topic) < Vault.get_or(ids_table(), tail_key(topic), 0)
   end
 
-  -- Wait, sleeping, until ticket `t` of `topic` is applied (see "Queued
-  -- unsubscribes").  `n` is the backoff step; `stuck_head` / `stuck_ms` are
-  -- the qhead seen on the previous wake and how long it has not moved.
-  -- A single self-recursive loop in tail position.
+  -- Wait, sleeping, until ticket `t` of `topic` is applied or skipped (see
+  -- "Queued unsubscribes"); if it was skipped, apply it.  `n` is the backoff
+  -- step.  The first drain to start after our entry was set covers `t`, so
+  -- the wait is one critical section, not a queue position.  A single
+  -- self-recursive loop in tail position.
   @[no_warn_recursion]
-  pfn await_applied(locks : Vault(Int), topic : String, sub : Subscription, t : Int, n : Int, stuck_head : Int, stuck_ms : Int) : Unit do
-    let head = qhead(topic)
-    if head >= t do
+  pfn await_applied(locks : Vault(Int), topic : String, sub : Subscription, t : Int, n : Int) : Unit do
+    if qhead(topic) >= t do
       if Vault.has(queue_table(), queue_key(topic, t)) do apply_skipped(locks, topic, sub, t) else () end
     else
-      let stuck = if head == stuck_head do stuck_ms else 0 end
       if Vault.put_new(locks, topic, 1) do
-        let _ = drain(topic, if stuck >= stall_ms do head else -1 end)
+        let _ = drain(topic)
         Vault.drop(locks, topic)
       else ()
       end
       if qhead(topic) >= t do
-        await_applied(locks, topic, sub, t, n, head, stuck)
+        await_applied(locks, topic, sub, t, n)
       else
-        let d = backoff_ms(n)
-        sleep_ms(d)
-        await_applied(locks, topic, sub, t, n + 1, head, stuck + d)
+        sleep_ms(backoff_ms(n))
+        await_applied(locks, topic, sub, t, n + 1)
       end
     end
   end
@@ -309,43 +310,42 @@ mod Bastion.PubSub do
     unlock(locks, topic)
   end
 
-  -- Apply the queued removals of `topic`, in ticket order, as one snapshot
-  -- change.  Call with the lock held.  Returns how many tickets it moved
-  -- qhead past.  `skip_at` = h skips ticket h + 1 if it is unset and the
-  -- drain starts at h (a dead producer); -1 never skips.
+  -- Apply the queued removals of `topic` with tickets in (qhead, tail], in
+  -- ticket order, as one snapshot change, skipping tickets whose entry is
+  -- not set (their producers apply them: `apply_skipped`).  Call with the
+  -- lock held.  Returns how many tickets it moved qhead past.
   -- Only the lock holder writes a topic's qhead entry, and it writes it
   -- AFTER publishing the snapshot: a waiter that sees its ticket covered may
   -- return at once.
   @[no_warn_race]
-  pfn drain(topic : String, skip_at : Int) : Int do
+  pfn drain(topic : String) : Int do
     let qh = qhead_table()
     let head = Vault.get_or(qh, topic, 0)
     let tail = Vault.get_or(ids_table(), tail_key(topic), 0)
-    let topics = topics_table()
-    let s0 = current(topics, topic)
-    let (s1, h1) = drain_go(queue_table(), topic, s0, head, tail, skip_at)
-    if h1 > head do
+    if tail > head do
+      let topics = topics_table()
+      let s1 = drain_go(queue_table(), topic, current(topics, topic), head, tail)
       store(topics, topic, TS.maybe_compact(s1))
-      Vault.set(qh, topic, h1)
-    else ()
+      Vault.set(qh, topic, tail)
+      tail - head
+    else
+      0
     end
-    h1 - head
   end
 
   @[decreases(tail - h)]
   @[no_warn_recursion]
-  pfn drain_go(q : Vault(Subscription), topic : String, s : Bastion.TopicSubs.Subs(String -> String -> ()), h : Int, tail : Int, skip_at : Int) : (Bastion.TopicSubs.Subs(String -> String -> ()), Int) do
+  pfn drain_go(q : Vault(Subscription), topic : String, s : Bastion.TopicSubs.Subs(String -> String -> ()), h : Int, tail : Int) : Bastion.TopicSubs.Subs(String -> String -> ()) do
     if h >= tail do
-      (s, h)
+      s
     else
       let k = queue_key(topic, h + 1)
       match Vault.get(q, k) do
       Some(sub) ->
         Vault.drop(q, k)
         drop_name(sub)
-        drain_go(q, topic, remove_only(s, sub), h + 1, tail, skip_at)
-      None ->
-        if h == skip_at do drain_go(q, topic, s, h + 1, tail, -1) else (s, h) end
+        drain_go(q, topic, remove_only(s, sub), h + 1, tail)
+      None -> drain_go(q, topic, s, h + 1, tail)
       end
     end
   end
@@ -436,7 +436,7 @@ mod Bastion.PubSub do
       else
         let t = Vault.incr(ids_table(), tail_key(topic), 1)
         Vault.set(queue_table(), queue_key(topic, t), sub)
-        await_applied(locks, topic, sub, t, 0, -1, 0)
+        await_applied(locks, topic, sub, t, 0)
       end
     end
   end

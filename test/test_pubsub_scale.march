@@ -169,8 +169,8 @@ describe "PubSubScale" do
   end
 
   -- A producer that dies between taking a ticket and queuing its entry
-  -- must not stall the topic forever: a waiter blocked behind the unset
-  -- ticket skips it after about a second (see PubSub "Queued unsubscribes").
+  -- must not stall the topic forever: the next drain skips the unset
+  -- ticket (see PubSub "Queued unsubscribes").
   test "an unset queue ticket (dead producer) is skipped, not waited on forever" do
     let topic = "pss:deadq"
     let c = cells("_t_pss_deadq")
@@ -190,6 +190,33 @@ describe "PubSubScale" do
     assert (Vault.get_or(c, "gone", 0) == 0)
     assert (!topic_present(topic))
     assert (ms < 10000)
+  end
+
+  -- A producer between taking its ticket and queuing its entry (preempted,
+  -- or blocked on a busy Vault shard) must not hold up the removals queued
+  -- behind it.  The drain used to stop at such a ticket until a waiter had
+  -- slept a second, and then skip only that one ticket: k unset tickets cost
+  -- k seconds for every unsubscribe behind them, and the waiters polling
+  -- meanwhile (one per closing WebSocket) were the 25k-teardown spin.
+  test "unset queue tickets do not hold up the removals queued behind them" do
+    let topic = "pss:gaps"
+    let n = 2000
+    let hs = List.map(List.range(0, n), fn _ -> PubSub.subscribe_handle(topic, fn (_ev, _p) -> ()))
+    assert (Vault.put_new(locks(), topic, 1))
+    -- five producers paused between Vault.incr and Vault.set
+    List.each(List.range(0, 5), fn _ ->
+      let _ = Vault.incr(ids(), "q:" ++ topic, 1)
+      ())
+    let tasks = List.map(hs, fn h -> Authority.must(Task.async(fn () -> PubSub.unsubscribe_handle(h))))
+    sleep_ms(100)
+    let t0 = Authority.must(System.now_ms())
+    Vault.drop(locks(), topic)
+    let _ = Task.await_many(tasks)
+    let ms = Authority.must(System.now_ms()) - t0
+    assert (PubSub.subscriber_count(topic) == 0)
+    assert (!topic_present(topic))
+    -- one stalled second per unset ticket was >= 5000 ms
+    assert (ms < 2500)
   end
 
   test "concurrent subscribe and unsubscribe lose nothing and leave no topic" do
