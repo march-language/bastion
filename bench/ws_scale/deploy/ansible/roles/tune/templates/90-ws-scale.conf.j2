@@ -1,6 +1,8 @@
 # Managed by Ansible (bench/ws_scale/deploy). 1M-socket tuning.
 fs.nr_open = {{ fs_file_max }}
 fs.file-max = {{ fs_file_max }}
+# one mmap (>= 2 VMAs) per green-thread stack, i.e. per WebSocket
+vm.max_map_count = {{ vm_max_map_count }}
 net.ipv4.ip_local_port_range = 1024 65535
 # keep outbound connections off the bench listen ports
 net.ipv4.ip_local_reserved_ports = {{ bench_port_first }}-{{ (bench_port_first | int) + (bench_port_count | int) - 1 }}

@@ -161,8 +161,8 @@ mod Blog do
     -- not via Router.scope (which takes a sub-Router, not a plain plug).
     let static_plug = Static.serve_with_prefix("priv/static", "/static")
 
-    -- Build a single plug that threads the request through logger ->
-    -- request_id -> static files -> router.  Middleware.pipeline runs a
+    -- Build a single plug that threads the request through request_id ->
+    -- logger -> static files -> router.  Middleware.pipeline runs a
     -- list of plugs in order and halts early if any of them marks the
     -- conn as sent/halted.  (Middleware.compose is a two-plug helper; use
     -- pipeline for arbitrary lists.)  CORS is not wired in because the
@@ -171,8 +171,8 @@ mod Blog do
     let router_plug = Router.to_plug(router)
     let pipeline = fn conn ->
       Middleware.pipeline([
-        Middleware.logger,
         Middleware.request_id,
+        Middleware.logger,
         static_plug,
         router_plug
       ], conn)

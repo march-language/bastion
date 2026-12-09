@@ -39,8 +39,12 @@ mod Router do
   import HttpServer
   import ErrorView
 
+  -- One segment of a route pattern, classified once when the route is
+  -- registered so dispatch never re-inspects the pattern text.
+  type Seg = SegLit(String) | SegParam(String)
+
   -- A single registered route.
-  type Route = Route(Atom, List(String), Conn -> Conn)
+  type Route = Route(Atom, List(Seg), Conn -> Conn)
 
   -- Fallback handler: receives conn + ActionResult, returns Conn.
   -- Default renders ErrorView HTML pages.
@@ -136,7 +140,7 @@ mod Router do
   fn action(router : Router needs c, method : Atom, pattern : String, handler : Conn -> ActionResult needs c) : (Router needs c) do
     match router do
     Router(routes, fb) -> do
-      let segs = split_path(pattern)
+      let segs = compile_pattern(pattern)
       let wrapped = wrap_action(fb, handler)
       Router(List.append(routes, Cons(Route(method, segs, wrapped), Nil)), fb)
     end
@@ -152,7 +156,7 @@ mod Router do
     Router.scope(router, "/api", api_sub_router)
   """
   fn scope(router : Router needs c, prefix : String, sub_router : Router needs c) : (Router needs c) do
-    let prefix_segs = split_path(prefix)
+    let prefix_segs = compile_pattern(prefix)
     match sub_router do
     Router(sub_routes, _) -> do
       let prefixed = prefix_routes(sub_routes, prefix_segs)
@@ -194,7 +198,7 @@ mod Router do
   -- ── Internal helpers ──────────────────────────────────────────────
 
   pfn add_route(router : Router, method : Atom, pattern : String, handler : Conn -> Conn) : Router do
-    let segs = split_path(pattern)
+    let segs = compile_pattern(pattern)
     match router do
     Router(routes, fb) ->
       Router(List.append(routes, Cons(Route(method, segs, handler), Nil)), fb)
@@ -217,11 +221,24 @@ mod Router do
     List.filter(parts, fn s -> !String.is_empty(s))
   end
 
-  pfn prefix_routes(routes : List(Route), prefix : List(String)) : List(Route) do
+  -- Split a pattern into segments and classify each one: ":name" captures a
+  -- parameter, anything else must match literally.
+  pfn compile_pattern(pattern : String) : List(Seg) do
+    List.map(split_path(pattern), fn seg -> compile_seg(seg))
+  end
+
+  pfn compile_seg(seg : String) : Seg do
+    match String.starts_with(seg, ":") do
+    true  -> SegParam(String.slice_bytes(seg, 1, String.byte_size(seg) - 1))
+    false -> SegLit(seg)
+    end
+  end
+
+  pfn prefix_routes(routes : List(Route), prefix : List(Seg)) : List(Route) do
     prefix_routes_loop(routes, prefix, Nil)
   end
 
-  pfn prefix_routes_loop(routes : List(Route), prefix : List(String), acc : List(Route)) : List(Route) do
+  pfn prefix_routes_loop(routes : List(Route), prefix : List(Seg), acc : List(Route)) : List(Route) do
     match routes do
     Nil -> List.reverse(acc)
     Cons(Route(m, segs, h), rest) ->
@@ -252,7 +269,7 @@ mod Router do
   end
 
   -- Check if this route's method matches, then try its path pattern.
-  pfn try_route(m : Atom, pattern : List(String), handler : Conn -> Conn, rest : List(Route), method : Atom, path_segs : List(String), conn : Conn, fb : Fallback) : Conn do
+  pfn try_route(m : Atom, pattern : List(Seg), handler : Conn -> Conn, rest : List(Route), method : Atom, path_segs : List(String), conn : Conn, fb : Fallback) : Conn do
     match m == method do
     true ->
       dispatch_result(match_path(pattern, path_segs), handler, rest, method, path_segs, conn, fb)
@@ -274,32 +291,35 @@ mod Router do
   end
 
   -- Try to match a path against a pattern, collecting param bindings.
-  pfn match_path(pattern : List(String), path : List(String)) : Option(List((String, String))) do
+  pfn match_path(pattern : List(Seg), path : List(String)) : Option(List((String, String))) do
     match_path_acc(pattern, path, Nil)
   end
 
-  pfn match_path_acc(pattern : List(String), path : List(String), acc : List((String, String))) : Option(List((String, String))) do
-    match (pattern, path) do
-    (Nil, Nil) ->
-      Some(List.reverse(acc))
-    (Cons(seg, prest), Cons(part, rest)) ->
-      match_segment(seg, part, prest, rest, acc)
-    (_, _) ->
-      None
-    end
-  end
-
-  -- Match a single path segment: wildcard param or literal equality.
-  pfn match_segment(seg : String, part : String, prest : List(String), rest : List(String), acc : List((String, String))) : Option(List((String, String))) do
-    match String.starts_with(seg, ":") do
-    true -> do
-      let name = String.slice_bytes(seg, 1, String.byte_size(seg) - 1)
-      match_path_acc(prest, rest, Cons((name, part), acc))
-    end
-    false ->
-      match seg == part do
-      true  -> match_path_acc(prest, rest, acc)
-      false -> None
+  -- Nested matches rather than matching on a (pattern, path) tuple, so no
+  -- tuple is built per segment tried.
+  pfn match_path_acc(pattern : List(Seg), path : List(String), acc : List((String, String))) : Option(List((String, String))) do
+    match pattern do
+    Nil ->
+      match path do
+      Nil -> match acc do
+        Nil -> Some(Nil)
+        _   -> Some(List.reverse(acc))
+        end
+      _ -> None
+      end
+    Cons(seg, prest) ->
+      match path do
+      Nil -> None
+      Cons(part, rest) ->
+        match seg do
+        SegLit(lit) ->
+          match lit == part do
+          true  -> match_path_acc(prest, rest, acc)
+          false -> None
+          end
+        SegParam(name) ->
+          match_path_acc(prest, rest, Cons((name, part), acc))
+        end
       end
     end
   end

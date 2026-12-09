@@ -331,8 +331,9 @@ mod Bastion do
     "      let c = static_files(c)\n" ++
     "      match HttpServer.halted(c) do true -> c | false -> do\n" ++
     "      -- 4. Middleware + router\n" ++
-    "      let c = Middleware.logger(c)\n" ++
+    "      -- request_id runs before logger so every log line carries it.\n" ++
     "      let c = Middleware.request_id(c)\n" ++
+    "      let c = Middleware.logger(c)\n" ++
     "      -- CORS is not enabled by default; configure an explicit origin\n" ++
     "      -- allowlist instead:  let c = Middleware.cors([\"https://example.com\"])(c)\n" ++
     "      match HttpServer.halted(c) do\n" ++

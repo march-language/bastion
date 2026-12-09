@@ -35,6 +35,10 @@ server_private_ip: "{{ hostvars[groups['server'][0]]['private_ip'] }}"
 # --- kernel / limits (tune role) --------------------------------------------
 nofile_limit: 2100000 # limits.d and systemd LimitNOFILE
 fs_file_max: 2200000 # fs.nr_open and fs.file-max
+# Each green thread's stack is its own mmap: a PROT_NONE reservation plus the
+# usable pages, at least 2 VMAs per WebSocket. The Linux default (65530) stops
+# spawning at roughly 30k sockets, so allow 4 per socket at 2M sockets.
+vm_max_map_count: 8388608
 tcp_mem_pages_max: "{{ ((ansible_memtotal_mb | int) * 256 * 0.5) | int }}" # 50% of RAM, 4 KiB pages (1 MiB = 256 pages)
 tcp_mem: "{{ (tcp_mem_pages_max | int) // 4 }} {{ (tcp_mem_pages_max | int) // 2 }} {{ tcp_mem_pages_max }}"
 tcp_buf: "4096 16384 4194304"
