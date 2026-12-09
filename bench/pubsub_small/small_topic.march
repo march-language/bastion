@@ -1,0 +1,69 @@
+-- Small-topic PubSub cost: what sharding costs a topic with few subscribers.
+--
+--   PUBSUB_SHARDS=<n>  shard count for new topics (default PubSub's)
+--   TOPICS=<t>         topics with SUBS subscribers each, kept for the memory
+--                      measurement (run under /usr/bin/time -l; compare with TOPICS=0)
+--   SUBS=<k>           subscribers per topic (default 10)
+--   CASTS=<b>          broadcasts timed on one SUBS-subscriber topic (default 200000)
+--
+-- Prints one line: shards, per-broadcast us, per subscribe+unsubscribe us.
+mod SmallTopic do
+  needs IO.Console
+  needs IO.Mut
+  needs IO.Clock
+  needs IO.Process
+  needs IO.Spawn
+
+  alias Bastion.PubSub as PubSub
+
+  pfn env_int(name : String, d : Int) : Int do
+    match Process.env(name) do
+    Ok(Some(s)) -> Option.unwrap_or(string_to_int(String.trim(s)), d)
+    _ -> d
+    end
+  end
+
+  @[no_warn_recursion]
+  pfn cast_loop(topic : String, i : Int) : Unit do
+    if i <= 0 do () else
+      PubSub.broadcast(topic, "e", "{}")
+      cast_loop(topic, i - 1)
+    end
+  end
+
+  fn main() do
+    let s = env_int("PUBSUB_SHARDS", 0)
+    if s > 0 do PubSub.set_shards(s) else () end
+    let topics = env_int("TOPICS", 0)
+    let subs = env_int("SUBS", 10)
+    let casts = env_int("CASTS", 200000)
+    let c : Vault(Int) = Authority.must(Vault.open("_small_cnt"))
+    let f = fn (_ev, _p) ->
+      let _ = Vault.incr(c, "n", 1)
+      ()
+    -- memory: TOPICS topics of SUBS subscribers, held to the end
+    List.each(List.range(0, topics), fn t ->
+      List.each(List.range(0, subs), fn _ ->
+        let _ = PubSub.subscribe_handle("mem:" ++ int_to_string(t), f)
+        ()))
+    -- broadcast latency on one small topic
+    let hs = List.map(List.range(0, subs), fn _ -> PubSub.subscribe_handle("lat", f))
+    let t0 = Authority.must(System.now_ms())
+    cast_loop("lat", casts)
+    let t1 = Authority.must(System.now_ms())
+    -- subscribe + unsubscribe churn on the small topic
+    let churn = casts / 10
+    List.each(List.range(0, churn), fn _ ->
+      let h = PubSub.subscribe_handle("lat", f)
+      PubSub.unsubscribe_handle(h))
+    let t2 = Authority.must(System.now_ms())
+    let delivered = Vault.get_or(c, "n", 0)
+    println("shards=" ++ int_to_string(PubSub.topic_shards("lat"))
+      ++ " subs=" ++ int_to_string(List.length(hs))
+      ++ " topics=" ++ int_to_string(topics)
+      ++ " casts=" ++ int_to_string(casts)
+      ++ " broadcast_ns=" ++ int_to_string((t1 - t0) * 1000000 / (if casts > 0 do casts else 1 end))
+      ++ " sub_unsub_ns=" ++ int_to_string((t2 - t1) * 1000000 / (if churn > 0 do churn else 1 end))
+      ++ " delivered=" ++ int_to_string(delivered))
+  end
+end

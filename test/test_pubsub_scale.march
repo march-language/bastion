@@ -572,12 +572,13 @@ describe "PubSubScale" do
 
   test "a subscriber's id is in its shard: id mod S is the shard index" do
     let topic = "pss:idmod"
-    let hs = with_shards(4, fn () -> List.map(List.range(0, 200), fn _ -> PubSub.subscribe_handle(topic, fn (_ev, _p) -> ())))
+    let hs = with_shards(4, fn () -> List.map(List.range(0, 700), fn _ -> PubSub.subscribe_handle(topic, fn (_ev, _p) -> ())))
     let bad = List.filter(hs, fn h ->
       let k = PubSub.subscription_shard(h)
       PubSub.subscription_id(h) % 4 != k || k >= 4)
     assert (List.length(bad) == 0)
-    -- spread: 200 handles leave no shard empty
+    -- the first 512 fill shard 0; the rest spread and leave no shard empty
+    assert (List.length(List.filter(List.take(hs, 512), fn h -> PubSub.subscription_shard(h) != 0)) == 0)
     assert (shards_present(topic) == 4)
     List.each(hs, fn h -> PubSub.unsubscribe_handle(h))
     assert (!topic_present(topic))
@@ -688,8 +689,9 @@ describe "PubSubScale" do
     let ret = cells("_t_pss_churn4_ret")
     let ep = cells("_t_pss_churn4_ep")
     let late = cells("_t_pss_churn4_late")
-    -- a resident subscriber creates the topic with 4 shards
-    let resident = with_shards(4, fn () -> PubSub.subscribe_handle(topic, fn (_ev, _p) -> ()))
+    -- residents create the topic with 4 shards and fill shard 0, so the
+    -- churning handles spread over all 4
+    let residents = with_shards(4, fn () -> List.map(List.range(0, 600), fn _ -> PubSub.subscribe_handle(topic, fn (_ev, _p) -> ())))
     let tasks = List.map(List.range(0, n), fn i ->
       Authority.must(Task.async(fn () ->
         let k = int_to_string(i)
@@ -713,8 +715,9 @@ describe "PubSubScale" do
     assert (PubSub.topic_shards(topic) == 4)
     assert (Vault.get_or(ep, "done", 0) == n)
     assert (Vault.get_or(late, "n", 0) == 0)
-    assert (PubSub.subscriber_count(topic) == 1)
-    PubSub.unsubscribe_handle(resident)
+    assert (PubSub.subscriber_count(topic) == 600)
+    assert (shards_present(topic) == 4)
+    List.each(residents, fn h -> PubSub.unsubscribe_handle(h))
     assert (PubSub.subscriber_count(topic) == 0)
     assert (!topic_present(topic))
   end
@@ -725,7 +728,8 @@ describe "PubSubScale" do
     let topic = "pss:held4"
     let c = cells("_t_pss_held4")
     let flag = cells("_t_pss_held4_flag")
-    let hs = with_shards(4, fn () -> List.map(List.range(0, 40), fn i -> PubSub.subscribe_handle(topic, fn (_ev, _p) ->
+    -- 600 handles: shard 0 fills, the rest spread over all 4 shards
+    let hs = with_shards(4, fn () -> List.map(List.range(0, 600), fn i -> PubSub.subscribe_handle(topic, fn (_ev, _p) ->
       let _ = Vault.incr(c, int_to_string(i), 1)
       ())))
     let h = first_of(hs)
@@ -743,7 +747,22 @@ describe "PubSubScale" do
     let _ = Task.await_many([u])
     PubSub.broadcast(topic, "e", "{}")
     assert (Vault.get_or(c, "0", 0) == 0)
-    assert (PubSub.subscriber_count(topic) == 38)
+    assert (PubSub.subscriber_count(topic) == 598)
+  end
+
+  test "handles of a small topic share one shard; a big topic's spread over all" do
+    let small = with_shards(4, fn () -> List.map(List.range(0, 100), fn _ -> PubSub.subscribe_handle("pss:place_s", fn (_ev, _p) -> ())))
+    assert (shards_present("pss:place_s") == 1)
+    assert (List.length(List.filter(small, fn h -> PubSub.subscription_shard(h) != 0)) == 0)
+    let big = with_shards(4, fn () -> List.map(List.range(0, 2000), fn _ -> PubSub.subscribe_handle("pss:place_b", fn (_ev, _p) -> ())))
+    assert (shards_present("pss:place_b") == 4)
+    -- shard 0 holds its 512 plus about a quarter of the rest
+    let in0 = List.length(List.filter(big, fn h -> PubSub.subscription_shard(h) == 0))
+    assert (in0 >= 512 && in0 < 1200)
+    List.each(small, fn h -> PubSub.unsubscribe_handle(h))
+    List.each(big, fn h -> PubSub.unsubscribe_handle(h))
+    assert (!topic_present("pss:place_s"))
+    assert (!topic_present("pss:place_b"))
   end
 
   -- A small topic (10 subscribers, default shards) behaves as before: one

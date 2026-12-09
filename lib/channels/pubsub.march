@@ -26,8 +26,14 @@
 -- lock could be appended after a larger one.  The shard is chosen before the
 -- lock: from the name for a named subscription (`name_shard`, so every
 -- writer of one name takes the same shard lock and the name's side-table
--- entry stays under one lock), and spread by a counter otherwise
--- (`pick_shard`).
+-- entry stays under one lock).  An unnamed subscription (a handle) goes to
+-- shard 0 while shard 0 holds fewer than 512 live subscribers, and is
+-- spread over all S shards by a counter after that (`handle_shard`): a
+-- handle carries its shard, so placement is free, and a small handle topic
+-- then costs one snapshot, as before sharding, instead of up to S
+-- (measured: 10k topics of 10 subscribers took 2.7x the memory spread over
+-- 14 shards).  Correctness never depends on placement: a broadcast reads
+-- every shard.
 --
 -- ── Storage ───────────────────────────────────────────────────────────────────
 --
@@ -620,7 +626,22 @@ mod Bastion.PubSub do
   """
   fn subscribe_handle(topic : String, send_fn : String -> String -> () needs c) : Subscription needs c do
     let n = ensure_shards(topic)
-    add_sub(topic, n, pick_shard(n), "", false, send_fn)
+    add_sub(topic, n, handle_shard(topic, n), "", false, send_fn)
+  end
+
+  -- The shard for a new handle of an n-shard topic: 0 while shard 0 has
+  -- fewer than `parallel_threshold` live subscribers, then `pick_shard`.
+  -- Read without the lock: a stale count only moves one subscriber.
+  pfn handle_shard(topic : String, n : {Int | _ > 0}) : {Int | _ >= 0} do
+    if n == 1 do
+      0
+    else
+      let live0 = match Vault.get(topics_table(), shard_key(topic, 0)) do
+        Some(s) -> TS.live_count(s)
+        None -> 0
+      end
+      if live0 < parallel_threshold do 0 else pick_shard(n) end
+    end
   end
 
   doc """

@@ -78,12 +78,25 @@ mod IslandBench do
     end
   end
 
+  -- PUBSUB_SHARDS=<n>: override the PubSub shard count new topics get
+  -- (default min(cpu, 16)); 1 is the unsharded layout.
+  pfn apply_shards_env() : Unit do
+    match Process.env("PUBSUB_SHARDS") do
+    Ok(Some(s)) -> match string_to_int(String.trim(s)) do
+      Some(n) -> if n > 0 do Bastion.PubSub.set_shards(n) else () end
+      None -> ()
+      end
+    _ -> ()
+    end
+  end
+
   fn main() do
     apply_workers_env()
+    apply_shards_env()
     let ports = ports_from_env()
     let reg = IslandSocket.new_registry()
               |> IslandSocket.register_with_dataflow("Board", upd, rnd, "server")
-    let _ = println("listening " ++ String.join(List.map(ports, int_to_string), ",") ++ " max_workers=" ++ int_to_string(Bastion.PubSub.max_workers()))
+    let _ = println("listening " ++ String.join(List.map(ports, int_to_string), ",") ++ " max_workers=" ++ int_to_string(Bastion.PubSub.max_workers()) ++ " shards=" ++ int_to_string(Bastion.PubSub.shards()))
     match ports do
     Cons(p, Nil) -> serve(p, reg)
     _ -> do
