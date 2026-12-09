@@ -121,15 +121,14 @@ Bastion's own `.march-version` pin is overwritten on the droplet's copy
 with the toolchain name so `forge deps` resolves it. `forge deps` needs
 network access to the forge registry.
 
-`march_ref` defaults to `0093b7b454f64c6beff6f944df9405215b9d4408`, the March main commit that Bastion's
-`.march-version` pins (`main-0093b7b4`). It has the green-thread WebSocket
-runtime and `send_queued`. To test something else, pass
+`march_ref` defaults to `23b096cd333ce375a3eea477cc67eab59dc72db0`, the March main commit that Bastion's
+`.march-version` pins (`main-23b096cd`). It has the green-thread WebSocket
+runtime, `send_queued` and `WebSocket.abort`. To test something else, pass
 `make up MARCH_REF=<tag, branch or SHA>` and the same ref to `make provision`,
 or set it in `terraform.tfvars`. Branches and tags are checked with
 `git ls-remote` before any droplet is created; a full or short commit SHA skips
-that check. Releases up to
-v0.9.0 also build, but their runtime uses one OS thread per WebSocket, so the
-numbers are not comparable. The role checks that the ref exists upstream before starting
+that check. Releases up to v0.9.0 lack `WebSocket.abort` and no longer build
+Bastion. The role checks that the ref exists upstream before starting
 the long build.
 
 ### How the multi-client run works
