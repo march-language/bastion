@@ -44,7 +44,9 @@
 -- inside the loop (a handler bug a client can trigger) does not skip the
 -- release: `hold` runs the body under `try_finally`, so the slot is given
 -- back first and the panic then goes on to the runtime's per-handler catcher,
--- which closes that one connection and leaves the server running. The socket
+-- which closes that one connection and leaves the server running (on the
+-- default green-thread path; with `MARCH_WS_OS_THREADS=1` the runtime still
+-- exits the process after the cleanup has run). The socket
 -- loops wrap their own subscription cleanup (`Bastion.ConnSubs.release`)
 -- inside the body, so subscriptions are dropped before the slot is released,
 -- on a panic as on a Close.
