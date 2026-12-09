@@ -82,10 +82,11 @@ end
 
 ## Hydration markers
 
-`Islands.wrap` generates a `<div>` with three data attributes:
+`Islands.wrap` generates a `<div>` with these data attributes:
 
 ```html
 <div data-march-island="Counter"
+     data-march-dataflow="client"
      data-march-hydrate="eager"
      data-march-state='{"count":0}'>
   <!-- SSR content: shown immediately, replaced after WASM hydrates -->
@@ -100,25 +101,35 @@ end
 | Attribute | Value | Purpose |
 |-----------|-------|---------|
 | `data-march-island` | `"Counter"` | Matches the `.wasm` filename |
-| `data-march-hydrate` | `"eager"` | Hydration strategy |
+| `data-march-dataflow` | `"client"` / `"server"` | Who owns state (see `islands-data-flow.md`). `wrap` always emits `client`; use `wrap_with_dataflow` / `wrap_server` for Server mode |
+| `data-march-hydrate` | `"eager"` | Hydration strategy (absent or unknown → eager) |
 | `data-march-state` | `'{"count":0}'` | JSON initial state (single-quoted to allow JSON double-quotes) |
 
-Single quotes in state JSON are escaped as `&#39;` by `Islands.escape_state`.
+In state JSON, `&` is escaped as `&amp;` and `'` as `&#39;` (by the private helper `Islands.escape_sq`). Other variants can add `data-march-island-css`, `data-march-channel`, `data-march-parent`, or `data-march-form` / `data-march-redirect`.
 
 ## Hydration strategies
 
-| Strategy | `HydrateOn` | Trigger |
-|----------|-------------|---------|
-| `eager` | `Eager` | DOMContentLoaded |
-| `lazy` | `Lazy` | IntersectionObserver (viewport entry) |
-| `idle` | `OnIdle` | requestIdleCallback (or 200ms timeout on Safari) |
-| `interaction` | `OnInteraction` | First click / focusin / touchstart / pointerdown |
+| Attribute value | `HydrateOn` | Accessor | Trigger (`priv/js/march-islands.js`) |
+|-----------------|-------------|----------|--------------------------------------|
+| `eager` | `Eager` | `Islands.eager()` | As soon as the runtime starts (on `DOMContentLoaded`, or immediately if the DOM is already parsed) |
+| `lazy` | `Lazy` | `Islands.lazy_hydrate()` | After the window `load` event (next tick if the page has already loaded) |
+| `idle` | `OnIdle` | `Islands.on_idle()` | `requestIdleCallback` with a 2 s timeout; falls back to `setTimeout(200)` where it's unavailable (Safari) |
+| `interaction` | `OnInteraction` | `Islands.on_interaction()` | First `click`, `focus`, `keypress`, `touchstart` or `pointerdown` on the island or its descendants |
+| `on-visible` | `OnVisible` | `Islands.on_visible()` | Element enters the viewport (shared IntersectionObserver, 10% threshold); hydrates immediately if IntersectionObserver is unavailable |
 
 Choose based on the island's priority:
-- **Eager**: above-the-fold, immediately interactive components.
-- **Lazy**: below-the-fold components (infinite scroll items, accordions).
+- **Eager**: above-the-fold, immediately interactive components (nav, search, primary CTA).
+- **Lazy**: visible but non-urgent components. Lets the rest of the page (images, fonts) finish loading first.
 - **Idle**: analytics widgets, non-critical enhancements.
-- **Interaction**: components that only need to be interactive when touched.
+- **Interaction**: rarely used but heavy components that only need to work once touched (date pickers, rich editors).
+- **OnVisible**: below-the-fold components (comments, carousels, infinite-scroll items, accordions).
+
+Prefer the latest strategy that still feels instant. The SSR HTML is visible
+before hydration, so deferring costs nothing visible.
+
+From outside the `Islands` module, use the accessor functions, not the
+constructors. A constructor like `Islands.Eager` doesn't carry its fully
+qualified type across module boundaries.
 
 ## Event binding
 
@@ -181,8 +192,8 @@ The `loadWasmModule` stub in `march-islands.js` has the exact integration point 
 ```march
 let registry =
   Islands.empty_registry()
-  |> Islands.register(Islands.Descriptor("Counter", Islands.Eager, "/_march/Counter.wasm"))
-  |> Islands.register(Islands.Descriptor("Clock",   Islands.Lazy,  "/_march/Clock.wasm"))
+  |> Islands.register(Islands.Descriptor("Counter", Islands.eager(),      "/_march/Counter.wasm"))
+  |> Islands.register(Islands.Descriptor("Clock",   Islands.on_visible(), "/_march/Clock.wasm"))
 
 -- In your page template:
 let preloads = Islands.registry_preload_hints(registry, "/_march")

@@ -23,16 +23,21 @@ jobs:
       - uses: actions/checkout@v4
 
       # .march-version is the single pin. Until Bastion and March are versioned
-      # together it names a March main commit as `main-<sha>`; setup-march
-      # builds that commit from source. A release tag (vX.Y.Z) works too.
-      # Needs March main >= 0093b7b4: WebSockets on green threads
-      # (march-language/march#1460) and WebSocket.send_queued (#1458), plus
-      # WebSocket.abort (March branch feat/ws-abort, not yet on main).
+      # together it names a March commit as `<label>-<sha>` (usually
+      # `main-<sha>`); setup-march builds that commit from source. A release
+      # tag (vX.Y.Z) or nightly-YYYYMMDD is passed through as is.
+      # Needs WebSockets on green threads (march-language/march#1460),
+      # WebSocket.send_queued (#1458) and WebSocket.abort (#1466).
       - name: Read the March pin
         id: pin
         run: |
           pin=$(tr -d '[:space:]' < .march-version)
-          echo "ref=${pin#main-}" >> "$GITHUB_OUTPUT"
+          case "$pin" in
+            v[0-9]*|nightly-*) ref="$pin" ;;   # release or nightly tag
+            *-*) ref="${pin##*-}" ;;           # <label>-<sha>: the commit
+            *) ref="$pin" ;;
+          esac
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
       - name: Set up March
         uses: march-language/setup-march@main
