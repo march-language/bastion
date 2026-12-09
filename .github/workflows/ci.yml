@@ -56,6 +56,21 @@ jobs:
           sudo install -m 755 libblake3.so /usr/local/lib/libblake3.so
           sudo ldconfig
 
+      # `cap verified` modules (ws_limit_model, pubsub_model) need z3 to
+      # discharge their obligations; without it every obligation is
+      # undecided and the build fails. The Linux setup-march build does not
+      # ship one, so fetch the z3 release March expects and point MARCH_Z3 at it.
+      - name: Install z3 4.16.0 (Ubuntu)
+        if: runner.os == 'Linux'
+        run: |
+          curl -fsSL -o /tmp/z3.zip \
+            https://github.com/Z3Prover/z3/releases/download/z3-4.16.0/z3-4.16.0-x64-glibc-2.39.zip
+          unzip -q /tmp/z3.zip -d /tmp/z3
+          Z3=$(find /tmp/z3 -type f -path '*/bin/z3' | head -1)
+          test -x "$Z3"
+          "$Z3" --version
+          echo "MARCH_Z3=$Z3" >> "$GITHUB_ENV"
+
       - name: Install blake3 (macOS)
         if: runner.os == 'macOS'
         run: brew install blake3
