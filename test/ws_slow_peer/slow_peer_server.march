@@ -3,7 +3,7 @@
 -- a payload carrying <seq> and <pad> filler bytes and replies with the ms the
 -- fan-out took in the server; GET /subs returns the subscriber count.
 --
--- Env: PORT (default 9931); WS_CHECK_MS sets Bastion.WsSend.set_check_ms.
+-- Env: PORT (default 9931).
 mod SlowPeerServer do
   needs IO.Console
   needs IO.NetListen
@@ -57,12 +57,10 @@ mod SlowPeerServer do
 
   fn main() do
     let port = env_int("PORT", 9931)
-    let check = env_int("WS_CHECK_MS", 0)
-    let _ = if check > 0 do Bastion.WsSend.set_check_ms(check) else () end
     let reg = IslandSocket.new_registry()
               |> IslandSocket.register_with_dataflow("Board", upd, rnd, "server")
     let cfg = IslandSocket.make_config("/ws")
-    let _ = println("listening " ++ int_to_string(port) ++ " check_ms=" ++ int_to_string(Bastion.WsSend.check_ms()))
+    let _ = println("listening " ++ int_to_string(port))
     Authority.must(HttpServer.new(port)
       |> HttpServer.plug(IslandSocket.plug(cfg, reg))
       |> HttpServer.plug(router)

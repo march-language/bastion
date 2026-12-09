@@ -6,18 +6,14 @@
 #   bash test/test_ws_slow_peer.sh
 #
 # Builds test/ws_slow_peer/slow_peer_server.march with the toolchain named in
-# .march-version (override: MARCH_BIN) and runs two scenarios against it, each
-# with 10 reading island sockets and one slow socket (4 KB receive buffer) in
-# the middle of the subscriber order, and 320 broadcasts of ~64 KB frames
-# (about 20 MB per socket, well past the 1 MiB send queue cap plus kernel
-# buffers). Each broadcast must reach every reader before the next is sent.
-#
-#   drain  (WS_CHECK_MS=600000) the slow peer reads nothing until the
-#          broadcasts are done, then drains: it must get a prefix of the
-#          pushes, in order, then Close(1013, "send queue full"); after the
-#          Close handshake the server closes TCP and drops its subscription.
-#   timer  (WS_CHECK_MS=1000) the slow peer never reads: the server must drop
-#          its subscription within 5 s of the last broadcast and end its stream.
+# .march-version (override: MARCH_BIN) and runs it with 10 reading island
+# sockets and one slow socket (4 KB receive buffer, never read during the
+# broadcasts) in the middle of the subscriber order, and 320 broadcasts of
+# ~64 KB frames (about 20 MB per socket, well past the 1 MiB send queue cap
+# plus kernel buffers). Each broadcast must reach every reader, in order,
+# before the next is sent; the slow socket's queue hits the cap and it is
+# aborted (WebSocket.abort, 1013), so its subscription is gone by the end;
+# read afterwards it yields a prefix of the pushes and then end of stream.
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/.." && pwd)"
@@ -40,20 +36,17 @@ if ! MARCH_LIB_PATH="$dirs" "$MARCH_BIN" --compile -o "$bin" "$here/ws_slow_peer
 fi
 
 status=0
-for mode in drain timer; do
-  case "$mode" in drain) check=600000 ;; timer) check=1000 ;; esac
-  port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
-  echo "=== $mode: server on :$port, WS_CHECK_MS=$check ==="
-  PORT="$port" WS_CHECK_MS="$check" "$bin" > "$tmp/server.$mode.log" 2>&1 &
-  pid=$!
-  for _ in $(seq 1 100); do nc -z 127.0.0.1 "$port" 2>/dev/null && break; sleep 0.1; done
-  if ! python3 -I "$here/ws_slow_peer/slow_peer_client.py" "$mode" "$port"; then
-    status=1
-    echo "--- server log ($mode) ---"; tail -20 "$tmp/server.$mode.log"
-  fi
-  kill -0 "$pid" 2>/dev/null || { echo "FAIL: server died during $mode"; status=1; }
-  kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; pid=""
-done
+port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+echo "=== server on :$port ==="
+PORT="$port" "$bin" > "$tmp/server.log" 2>&1 &
+pid=$!
+for _ in $(seq 1 100); do nc -z 127.0.0.1 "$port" 2>/dev/null && break; sleep 0.1; done
+if ! python3 -I "$here/ws_slow_peer/slow_peer_client.py" "$port"; then
+  status=1
+  echo "--- server log ---"; tail -20 "$tmp/server.log"
+fi
+kill -0 "$pid" 2>/dev/null || { echo "FAIL: server died"; status=1; }
+kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; pid=""
 
 if [ "$status" = 0 ]; then echo "PASS: test_ws_slow_peer"; else echo "FAIL: test_ws_slow_peer"; fi
 exit "$status"

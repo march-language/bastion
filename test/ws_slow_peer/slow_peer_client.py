@@ -1,12 +1,10 @@
 """Client for test/test_ws_slow_peer.sh (see there). Prints one PASS/FAIL line per check.
 
-usage: slow_peer_client.py MODE PORT
-  MODE drain  server started with a long WS_CHECK_MS: the slow peer stops
-              reading, then drains and must find Close(1013, "send queue full").
-  MODE timer  server started with WS_CHECK_MS=1000: the slow peer never reads
-              and the server must drop its subscription within a few seconds.
-In both modes every reader must receive every push in order, in lockstep with
-the pushes, while the slow peer sits on a full queue.
+usage: slow_peer_client.py PORT
+Every reader must receive every push in order, in lockstep with the pushes,
+while the slow peer (which never reads during the pushes) fills its queue and
+is aborted; its subscription must be gone by the end of the pushes, and when
+it finally reads it gets a prefix of the pushes and then the end of the stream.
 """
 import asyncio, base64, os, re, socket, struct, sys, time
 
@@ -88,7 +86,7 @@ async def reader(idx, r, last, order_errors):
         return
 
 
-async def main(mode, port):
+async def main(port):
     loop = asyncio.get_running_loop()
     readers = []
     slow = None
@@ -125,55 +123,39 @@ async def main(mode, port):
     check(max(push_ms) < 5000, "no push waited on the slow peer (max fan-out < 5000 ms)")
 
     r, w = slow
-    if mode == "drain":
-        got, close = [], None
-        try:
-            while True:
-                op, body = await asyncio.wait_for(read_frame(r), 20)
-                if op == 8:
-                    code = struct.unpack(">H", body[:2])[0] if len(body) >= 2 else None
-                    close = (code, body[2:].decode(errors="replace"))
-                    break
-                m = SEQ.search(body)
-                if op == 1 and m and int(m.group(1)) > 0:
-                    got.append(int(m.group(1)))
-        except (asyncio.TimeoutError, asyncio.IncompleteReadError, ConnectionError) as e:
-            close = ("no close frame", repr(e))
-        print(f"INFO: slow peer drained {len(got)} pushes, then {close}", flush=True)
-        check(got == list(range(1, len(got) + 1)) and 0 < len(got) < K,
-              f"slow peer's queue was refused part-way: got pushes 1..{len(got)} of {K}, in order")
-        check(close == (1013, "send queue full"), f"slow peer closed with 1013 \"send queue full\" (got {close})")
-        w.write(frame(8, struct.pack(">H", 1000)))
-        try:
-            await w.drain()
-            rest = await asyncio.wait_for(r.read(), 10)
-            check(rest == b"", "server closed the TCP connection after the Close handshake")
-        except (asyncio.TimeoutError, ConnectionError) as e:
-            check(isinstance(e, ConnectionError), f"server closed the TCP connection ({e!r})")
-    else:
-        dropped_at = None
-        while time.time() < t_pushed + 15:
-            subs = int(await loop.run_in_executor(None, http_get, port, "/subs"))
-            if subs == R:
-                dropped_at = time.time() - t_pushed
-                break
-            await asyncio.sleep(0.1)
-        print(f"INFO: slow peer's subscription dropped {dropped_at} s after the last push", flush=True)
-        check(dropped_at is not None and dropped_at < 5,
-              "server evicted the never-reading peer within 5 s (check interval 1 s)")
-        # Draining now must end in EOF: the connection is gone server-side.
-        ended = False
-        try:
-            while True:
-                chunk = await asyncio.wait_for(r.read(1 << 20), 10)
-                if chunk == b"":
-                    ended = True
-                    break
-        except ConnectionError:
-            ended = True
-        except asyncio.TimeoutError:
-            pass
-        check(ended, "the evicted peer's stream ends (EOF or reset) once read")
+    # The slow peer was aborted part-way through the pushes (its queue hit the
+    # cap): its subscription must already be gone, or go within 2 s.
+    dropped_at = None
+    while time.time() < t_pushed + 2:
+        subs = int(await loop.run_in_executor(None, http_get, port, "/subs"))
+        if subs == R:
+            dropped_at = time.time() - t_pushed
+            break
+        await asyncio.sleep(0.05)
+    print(f"INFO: slow peer's subscription gone {dropped_at} s after the last push", flush=True)
+    check(dropped_at is not None, "the slow peer was aborted during the pushes (its subscription is gone within 2 s of the last one)")
+    # Reading now: a prefix of the pushes in order, then the end of the
+    # stream. A Close(1013) may or may not come first (abort tries once,
+    # without waiting, and the peer's window was full).
+    got, close, ended = [], None, False
+    try:
+        while True:
+            op, body = await asyncio.wait_for(read_frame(r), 20)
+            if op == 8:
+                close = (struct.unpack(">H", body[:2])[0], body[2:].decode(errors="replace")) if len(body) >= 2 else ()
+                continue
+            m = SEQ.search(body)
+            if op == 1 and m and int(m.group(1)) > 0:
+                got.append(int(m.group(1)))
+    except (asyncio.IncompleteReadError, ConnectionError):
+        ended = True
+    except asyncio.TimeoutError:
+        pass
+    print(f"INFO: slow peer read {len(got)} pushes, close frame {close}, stream ended {ended}", flush=True)
+    check(got == list(range(1, len(got) + 1)) and len(got) < K,
+          f"slow peer got a prefix of the pushes in order (1..{len(got)} of {K})")
+    check(close in (None, (1013, "send queue full")), f"any Close frame it got is 1013 \"send queue full\" (got {close})")
+    check(ended, "the slow peer's stream ends (EOF or reset)")
 
     subs1 = int(await loop.run_in_executor(None, http_get, port, "/subs"))
     deadline = time.time() + 5
@@ -189,4 +171,4 @@ async def main(mode, port):
 
 
 if __name__ == "__main__":
-    sys.exit(asyncio.run(main(sys.argv[1], int(sys.argv[2]))))
+    sys.exit(asyncio.run(main(int(sys.argv[1]))))
