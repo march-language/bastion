@@ -93,6 +93,23 @@ Once broadcasts use non-blocking queued sends (`WebSocket.send_queued`, a
 later runtime release), a worker only appends to a queue: raise the default
 and re-run this sweep.
 
+### Teardown (every socket closing at once)
+
+```bash
+./teardown.sh ./island_bench 25000            # PORTS default 9901,9902
+```
+
+`teardown_hold.py` holds N island sockets and on SIGTERM resets them all at
+once, so every handler unsubscribes in the same burst. `teardown.sh` prints
+`idle_from` (CPU < 25% for 2 s), `subs_eq_estab_from`, `zero_at`, `peak_cpu`
+and, on a fresh server with N connected, `sigterm_exit`. Killing a client
+process instead is not a burst on macOS loopback: the kernel delivers the
+closes over ~20 s and some server sockets stay ESTABLISHED for good, so their
+subscriptions (correctly) stay too. 2026-12-09, 25k sockets, macOS arm64:
+before the PubSub drain fix (e7b171e) 4 of 5 bursts spun at ~1100% CPU for
+12 s to over 90 s; after it, subscriptions reach 0 and CPU is idle within
+0.6 s.
+
 ### Source ports
 
 - Single client IP on loopback (the default): `load.py` binds explicit source
