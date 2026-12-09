@@ -40,6 +40,7 @@ mod Bastion.ChannelServer do
   needs IO.Mut
   import HttpServer
   alias Bastion.WsLimit as WsLimit
+  alias Bastion.ConnSubs as ConnSubs
   alias Bastion.WsSend as WsSend
   alias Bastion.Channel as Channel
   alias Bastion.PubSub as PubSub
@@ -136,10 +137,14 @@ mod Bastion.ChannelServer do
     end
   end
 
-  -- Run one connection to its end, then give its slot back. channel_loop
-  -- returns only after a Close frame (client-sent, or the runtime's
-  -- synthesised "going away" on a reset). A panic in the loop skips the
-  -- release (no HttpServer.try_call yet): see WsLimit.
+  -- Run one connection to its end, then drop its subscriptions and give its
+  -- slot back. channel_loop returns only after a Close frame (client-sent, or
+  -- the runtime's synthesised "going away" on a reset), whose arm drops the
+  -- subscriptions. A panic in the loop (in a channel's join or handle_in)
+  -- skips that arm, so the loop runs under try_finally: ConnSubs.release
+  -- drops whatever subscriptions the connection still holds (nothing after a
+  -- Close), then WsLimit.hold releases the slot, then the panic goes on to
+  -- the runtime, which closes this connection only.
   --
   -- Every frame to the client (pushes, PubSub broadcasts, replies, Pong) is
   -- queued (WsSend.send), never waited for: the push and PubSub send_fns run
@@ -149,7 +154,8 @@ mod Bastion.ChannelServer do
   -- once and the loop ends through its Close arm.
   pfn run_socket(ws_sock, routes : ChannelRoutes(Channel.ChannelConn), limit_name : String) do
     let conn_id = Bastion.Crypto.generate_token(16)
-    WsLimit.hold(limit_name, fn -> channel_loop(ws_sock, [], routes, conn_id))
+    WsLimit.hold(limit_name, fn ->
+      try_finally(fn _ -> channel_loop(ws_sock, [], routes, conn_id), fn _ -> ConnSubs.release(conn_id)))
   end
 
   -- ── WebSocket loop ────────────────────────────────────────────────────────
@@ -158,7 +164,9 @@ mod Bastion.ChannelServer do
   --   Tracks each topic this connection has joined, along with its current
   --   ChannelConn (which carries user assigns set during join/handle_in) and
   --   the exact PubSub Subscription handle, so close unsubscribes those
-  --   handles instead of scanning every subscription.
+  --   handles instead of scanning every subscription. Join and leave also
+  --   record each handle in ConnSubs under conn_id (never per message), the
+  --   copy a panic cleanup can read; the Close arm forgets it.
 
   pfn channel_loop(
     ws_sock,
@@ -175,6 +183,7 @@ mod Bastion.ChannelServer do
       channel_loop(ws_sock, active_conns, routes, conn_id)
     WsFrame.Close(_, _) ->
       unsubscribe_active(active_conns)
+      ConnSubs.forget(conn_id)
     _ ->
       channel_loop(ws_sock, active_conns, routes, conn_id)
     end
@@ -198,7 +207,7 @@ mod Bastion.ChannelServer do
       let payload_str = extract_payload(msg)
       match event do
       "join"      -> do_join(ws_sock, topic, payload_str, ref, active_conns, routes, conn_id)
-      "leave"     -> do_leave(ws_sock, topic, ref, active_conns)
+      "leave"     -> do_leave(ws_sock, topic, ref, active_conns, conn_id)
       "heartbeat" ->
         send_reply(ws_sock, "phoenix", "ok", "{}", ref)
         active_conns
@@ -242,6 +251,7 @@ mod Bastion.ChannelServer do
             let sub_fn = fn (ev, payload_json) ->
               WsSend.send(ws_sock, TextFrame(make_push_frame(topic, ev, payload_json)))
             let sub = PubSub.subscribe_handle_named(topic, Channel.sub_id(joined_cc, topic), sub_fn)
+            ConnSubs.track(conn_id, sub)
             send_reply(ws_sock, topic, "ok", "{}", ref)
             Cons((topic, Channel.with_sub(joined_cc, sub), sub), active_conns)
           Err(reason) ->
@@ -260,10 +270,13 @@ mod Bastion.ChannelServer do
     ws_sock,
     topic : String,
     ref : String,
-    active_conns : List((String, cc, PubSub.Subscription))
+    active_conns : List((String, cc, PubSub.Subscription)),
+    conn_id : String
   ) : List((String, cc, PubSub.Subscription)) do
     match find_sub(active_conns, topic) do
-    Some(sub) -> PubSub.unsubscribe_handle(sub)
+    Some(sub) ->
+      PubSub.unsubscribe_handle(sub)
+      ConnSubs.untrack(conn_id, sub)
     None -> ()
     end
     send_reply(ws_sock, topic, "ok", "{}", ref)

@@ -1,0 +1,86 @@
+-- test/test_conn_subs.march — Bastion.ConnSubs, the per-connection record of
+-- live PubSub handles that a WebSocket's panic cleanup reads.
+
+mod TestConnSubs do
+
+needs IO.Mut
+needs IO.Spawn
+
+alias Bastion.PubSub as PubSub
+alias Bastion.ConnSubs as ConnSubs
+
+pfn noop(_ev, _p) do () end
+
+describe "ConnSubs" do
+  test "release unsubscribes every recorded handle and drops the record" do
+    let k = ConnSubs.new_key()
+    let a = PubSub.subscribe_handle("cs:a", fn (e, p) -> noop(e, p))
+    let b = PubSub.subscribe_handle("cs:b", fn (e, p) -> noop(e, p))
+    ConnSubs.track(k, a)
+    ConnSubs.track(k, b)
+    assert (List.length(ConnSubs.tracked(k)) == 2)
+    ConnSubs.release(k)
+    assert (PubSub.subscriber_count("cs:a") == 0)
+    assert (PubSub.subscriber_count("cs:b") == 0)
+    assert (List.is_empty(ConnSubs.tracked(k)))
+  end
+
+  test "untrack forgets one handle; the last one drops the record" do
+    let k = ConnSubs.new_key()
+    let a = PubSub.subscribe_handle("cs:u", fn (e, p) -> noop(e, p))
+    let b = PubSub.subscribe_handle("cs:u", fn (e, p) -> noop(e, p))
+    let before = ConnSubs.live_count()
+    ConnSubs.track(k, a)
+    ConnSubs.track(k, b)
+    assert (ConnSubs.live_count() == before + 1)
+    PubSub.unsubscribe_handle(a)
+    ConnSubs.untrack(k, a)
+    assert (List.length(ConnSubs.tracked(k)) == 1)
+    -- release now drops only b: a is not unsubscribed a second time
+    ConnSubs.release(k)
+    assert (PubSub.subscriber_count("cs:u") == 0)
+    assert (ConnSubs.live_count() == before)
+    let c = PubSub.subscribe_handle("cs:u", fn (e, p) -> noop(e, p))
+    ConnSubs.track(k, c)
+    PubSub.unsubscribe_handle(c)
+    ConnSubs.untrack(k, c)
+    assert (ConnSubs.live_count() == before)
+  end
+
+  test "after forget (a normal Close), release unsubscribes nothing" do
+    let k = ConnSubs.new_key()
+    let a = PubSub.subscribe_handle("cs:f", fn (e, p) -> noop(e, p))
+    ConnSubs.track(k, a)
+    ConnSubs.forget(k)
+    ConnSubs.release(k)
+    assert (PubSub.subscriber_count("cs:f") == 1)
+    PubSub.unsubscribe_handle(a)
+    assert (PubSub.subscriber_count("cs:f") == 0)
+  end
+
+  test "unsubscribing a handle twice is harmless" do
+    let a = PubSub.subscribe_handle("cs:twice", fn (e, p) -> noop(e, p))
+    let b = PubSub.subscribe_handle("cs:twice", fn (e, p) -> noop(e, p))
+    PubSub.unsubscribe_handle(a)
+    PubSub.unsubscribe_handle(a)
+    assert (PubSub.subscriber_count("cs:twice") == 1)
+    PubSub.unsubscribe_handle(b)
+    assert (PubSub.subscriber_count("cs:twice") == 0)
+  end
+
+  test "an empty key records nothing" do
+    let before = ConnSubs.live_count()
+    let a = PubSub.subscribe_handle("cs:e", fn (e, p) -> noop(e, p))
+    ConnSubs.track("", a)
+    assert (ConnSubs.live_count() == before)
+    ConnSubs.release("")
+    assert (PubSub.subscriber_count("cs:e") == 1)
+    PubSub.unsubscribe_handle(a)
+  end
+
+  test "new_key gives distinct keys" do
+    assert (ConnSubs.new_key() != ConnSubs.new_key())
+  end
+end
+
+end

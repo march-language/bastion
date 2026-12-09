@@ -79,6 +79,7 @@ mod IslandSocket do
   alias Bastion.PubSub as PubSub
   import Vault
   alias Bastion.WsLimit as WsLimit
+  alias Bastion.ConnSubs as ConnSubs
   alias Bastion.WsSend as WsSend
   alias Bastion.JsonEscape as JsonEscape
 
@@ -480,7 +481,7 @@ mod IslandSocket do
   end
 
   -- Take a reference to island `id`'s key: subscribe on the first one.
-  pfn acquire(out : String -> Unit, store : IslandState, id : String) : IslandState do
+  pfn acquire(out : String -> Unit, ck : String, store : IslandState, id : String) : IslandState do
     match get_island(store, id) do
     Some(IslandEntry(module_name, Some(handler), _, topic)) ->
       if String.is_empty(topic) do
@@ -493,6 +494,7 @@ mod IslandSocket do
           Some((sub, n)) -> IslandState(entries, put_sub(subs, key, (sub, n + 1)))
           None -> do
             let sub = subscribe_push(out, topic, module_name, extract_render_fn(handler))
+            ConnSubs.track(ck, sub)
             IslandState(entries, put_sub(subs, key, (sub, 1)))
           end
           end
@@ -503,7 +505,7 @@ mod IslandSocket do
   end
 
   -- Drop one reference to `key`: unsubscribe when it was the last.
-  pfn release(store : IslandState, key_opt : Option((String, String))) : IslandState do
+  pfn release(ck : String, store : IslandState, key_opt : Option((String, String))) : IslandState do
     match key_opt do
     None -> store
     Some(key) ->
@@ -514,6 +516,7 @@ mod IslandSocket do
         Some((sub, n)) ->
           if n <= 1 do
             PubSub.unsubscribe_handle(sub)
+            ConnSubs.untrack(ck, sub)
             IslandState(entries, drop_sub(subs, key))
           else
             IslandState(entries, put_sub(subs, key, (sub, n - 1)))
@@ -596,10 +599,17 @@ mod IslandSocket do
 
   -- ── WebSocket loop ──────────────────────────────────────────────────────
 
-  -- Run one connection to its end, then give its slot back (WsLimit.hold). ws_loop returns
-  -- only after a Close frame, which the runtime also synthesises ("going
-  -- away") when the peer resets or vanishes. A panic in the loop skips the
-  -- release (no HttpServer.try_call yet): see WsLimit.
+  -- Run one connection to its end, then drop its subscriptions and give its
+  -- slot back (WsLimit.hold). ws_loop returns only after a Close frame, which
+  -- the runtime also synthesises ("going away") when the peer resets or
+  -- vanishes; its Close arm drops the subscriptions. A panic in the loop (an
+  -- island's update or render) skips that arm, so the loop runs under
+  -- try_finally: ConnSubs.release drops whatever subscriptions the
+  -- connection still holds under `ck` (nothing after a Close), then the slot
+  -- is released, then the panic goes on to the runtime, which closes this
+  -- connection only. `ck` keys the connection's ConnSubs record; acquire and
+  -- release (first mount / last destroy on a topic) keep it current, never
+  -- per message. Test entry points pass "", which records nothing.
   pfn run_socket(ws_sock : WsSocket, registry : Registry, limit_name : String) : Unit do
     -- Every frame to the client is queued (WsSend.send), never waited for:
     -- `out` is also every PubSub send_fn of this connection, so a peer that
@@ -608,21 +618,26 @@ mod IslandSocket do
     -- Close at once and the loop ends through its Close arm. Send errors are
     -- ignored, never raised: a panic on a delivery worker exits the process.
     let out = fn frame -> WsSend.send(ws_sock, TextFrame(frame))
-    WsLimit.hold(limit_name, fn -> ws_loop(ws_sock, out, empty_state(), registry))
+    let ck = ConnSubs.new_key()
+    WsLimit.hold(limit_name, fn ->
+      try_finally(fn _ -> ws_loop(ws_sock, out, ck, empty_state(), registry), fn _ -> ConnSubs.release(ck)))
   end
 
-  pfn ws_loop(ws_sock : WsSocket, out : String -> Unit, store : IslandState, registry : Registry) : Unit do
+  pfn ws_loop(ws_sock : WsSocket, out : String -> Unit, ck : String, store : IslandState, registry : Registry) : Unit do
     match WebSocket.recv(ws_sock) do
     TextFrame(text) -> do
-      let new_store = handle_text(out, text, store, registry)
-      ws_loop(ws_sock, out, new_store, registry)
+      let new_store = handle_text(out, ck, text, store, registry)
+      ws_loop(ws_sock, out, ck, new_store, registry)
     end
-    WsFrame.Close(_, _) -> unsubscribe_store(store)
+    WsFrame.Close(_, _) -> do
+      unsubscribe_store(store)
+      ConnSubs.forget(ck)
+    end
     Ping -> do
       WsSend.send(ws_sock, Pong)
-      ws_loop(ws_sock, out, store, registry)
+      ws_loop(ws_sock, out, ck, store, registry)
     end
-    _ -> ws_loop(ws_sock, out, store, registry)
+    _ -> ws_loop(ws_sock, out, ck, store, registry)
     end
   end
 
@@ -650,39 +665,39 @@ mod IslandSocket do
   -- frame is parsed once; every response the messages produce goes back in
   -- ONE frame (a bare object when there is one, an array otherwise).
 
-  pfn handle_text(out : String -> Unit, text : String, store : IslandState, registry : Registry) : IslandState do
-    let (new_store, responses) = handle_frame(out, text, store, registry)
+  pfn handle_text(out : String -> Unit, ck : String, text : String, store : IslandState, registry : Registry) : IslandState do
+    let (new_store, responses) = handle_frame(out, ck, text, store, registry)
     send_batch(out, responses)
     new_store
   end
 
   -- Handle one frame with its PubSub effects; the responses, in order.
-  pfn handle_frame(out : String -> Unit, text : String, store : IslandState, registry : Registry) : (IslandState, List(String)) do
+  pfn handle_frame(out : String -> Unit, ck : String, text : String, store : IslandState, registry : Registry) : (IslandState, List(String)) do
     match Json.parse(text) do
     Err(_) -> (store, Nil)
     Ok(parsed) -> do
       let (new_store, rev_responses) = match parsed do
-        JsonValue.Array(msgs) -> handle_many(out, msgs, store, registry, Nil)
-        msg -> handle_one(out, msg, store, registry, Nil)
+        JsonValue.Array(msgs) -> handle_many(out, ck, msgs, store, registry, Nil)
+        msg -> handle_one(out, ck, msg, store, registry, Nil)
         end
       (new_store, List.reverse(rev_responses))
     end
     end
   end
 
-  pfn handle_many(out : String -> Unit, msgs : List(JsonValue), store : IslandState, registry : Registry, acc : List(String)) : (IslandState, List(String)) do
+  pfn handle_many(out : String -> Unit, ck : String, msgs : List(JsonValue), store : IslandState, registry : Registry, acc : List(String)) : (IslandState, List(String)) do
     match msgs do
     Nil -> (store, acc)
     Cons(msg, rest) -> do
-      let (s2, acc2) = handle_one(out, msg, store, registry, acc)
-      handle_many(out, rest, s2, registry, acc2)
+      let (s2, acc2) = handle_one(out, ck, msg, store, registry, acc)
+      handle_many(out, ck, rest, s2, registry, acc2)
     end
     end
   end
 
   -- Handle one parsed message: the pure dispatch plus its PubSub effects.
   -- Responses are pushed onto `acc` (reversed).
-  pfn handle_one(out : String -> Unit, msg : JsonValue, store : IslandState, registry : Registry, acc : List(String)) : (IslandState, List(String)) do
+  pfn handle_one(out : String -> Unit, ck : String, msg : JsonValue, store : IslandState, registry : Registry, acc : List(String)) : (IslandState, List(String)) do
     let msg_type  = json_string_field(msg, "type")
     let island_id = json_string_field(msg, "island")
     match msg_type do
@@ -702,7 +717,7 @@ mod IslandSocket do
     end
     "destroy" -> do
       let key = island_key(store, island_id)
-      (release(handle_destroy(island_id, store), key), acc)
+      (release(ck, handle_destroy(island_id, store), key), acc)
     end
     "init" -> do
       -- A re-init (reconnect, re-hydration) may move the island to another
@@ -710,7 +725,7 @@ mod IslandSocket do
       let old_key = island_key(store, island_id)
       let (s1, responses) = dispatch_msg(msg, msg_type, island_id, store, registry)
       let new_key = island_key(s1, island_id)
-      let s2 = if old_key == new_key do s1 else acquire(out, release(s1, old_key), island_id) end
+      let s2 = if old_key == new_key do s1 else acquire(out, ck, release(ck, s1, old_key), island_id) end
       (s2, push_all(responses, acc))
     end
     _ -> do
@@ -940,7 +955,7 @@ mod IslandSocket do
   when done, as the socket does on close.
   """
   fn process_msg_live_for_test(text : String, store : IslandState needs c, registry : Registry needs c, out : String -> Unit needs c) : ((IslandState needs c), List(String)) needs c do
-    handle_frame(out, text, store, registry)
+    handle_frame(out, "", text, store, registry)
   end
 
   -- Extract the render function from an IslandHandler.
