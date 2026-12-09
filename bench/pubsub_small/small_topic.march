@@ -56,7 +56,10 @@ mod SmallTopic do
 
   fn main() do
     let s = env_int("PUBSUB_SHARDS", 0)
-    if s > 0 do PubSub.set_shards(s) else () end
+    if s > 0 do
+      let _ = PubSub.set_shards(s)
+      ()
+    else () end
     let st = env_int("STORM", 0)
     if st > 0 do storm(st) else run_small() end
   end
@@ -91,7 +94,7 @@ mod SmallTopic do
       PubSub.unsubscribe_handle(h))
     let t2 = Authority.must(System.now_ms())
     let delivered = Vault.get_or(c, "n", 0)
-    Authority.ignore(println("shards=" ++ int_to_string(PubSub.topic_shards("lat"))
+    Authority.ignore(println("shards=" ++ int_to_string(PubSub.shards())
       ++ " subs=" ++ int_to_string(List.length(hs))
       ++ " topics=" ++ int_to_string(topics)
       ++ " named=" ++ (if named do "1" else "0" end)

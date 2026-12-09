@@ -835,6 +835,9 @@ function's result inside a theorem."
     end
   end
 
+  -- range_full needs `hi > 0` from `hi >= mcount(s)` with s non-empty, i.e.
+  -- mcount(t) >= 0 for the tail: the return refinement of `mcount` is not a
+  -- fact inside a theorem, so the proof calls this lemma.
   @[lemma]
   fn mcount_nonneg(s : List(MSlot)) : {Unit | mcount(s) >= 0} do
     match s do

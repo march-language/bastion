@@ -50,7 +50,13 @@ mod BastionServer do
     Opts(port, mc, it, mw, _, _) -> do
       WsLimit.set_default_max(opts_max_ws_connections(opts))
       Bastion.PubSub.set_max_workers(opts_max_broadcast_workers(opts))
-      Bastion.PubSub.set_shards(opts_pubsub_shards(opts))
+      -- S freezes at the first subscribe; set_shards logs if that already
+      -- happened with a different count
+      if opts_pubsub_shards(opts) != Bastion.PubSub.shards() do
+        let _ = Bastion.PubSub.set_shards(opts_pubsub_shards(opts))
+        ()
+      else ()
+      end
       let server = HttpServer.new(port)
         |> HttpServer.max_connections(mc)
         |> HttpServer.idle_timeout(it)
@@ -82,7 +88,13 @@ mod BastionServer do
     Opts(port, mc, it, mw, _, _) -> do
       WsLimit.set_default_max(opts_max_ws_connections(opts))
       Bastion.PubSub.set_max_workers(opts_max_broadcast_workers(opts))
-      Bastion.PubSub.set_shards(opts_pubsub_shards(opts))
+      -- S freezes at the first subscribe; set_shards logs if that already
+      -- happened with a different count
+      if opts_pubsub_shards(opts) != Bastion.PubSub.shards() do
+        let _ = Bastion.PubSub.set_shards(opts_pubsub_shards(opts))
+        ()
+      else ()
+      end
       let router_plug = Router.to_plug(router)
       let plug = fn conn -> run_after_send(router_plug(conn))
       let server = HttpServer.new(port)

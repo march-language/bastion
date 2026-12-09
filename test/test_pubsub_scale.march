@@ -3,10 +3,15 @@
 -- subscribe/unsubscribe on one topic, a slow subscriber, and topic isolation;
 -- and the same across a topic's shards.
 --
--- Tests that poke one shard's internals (its lock, queue tickets, qhead) or
--- depend on the single-shard worker ranges create their topic with 1 shard
--- (`with_shards`): the queue machinery is per shard, so that is the old
--- machinery exactly.  Everything else runs at the default shard count.
+-- S is process-wide and frozen by the first subscribe; the sharded tests
+-- (S = 4) unfreeze it with `with_shards`, which uses the test-only
+-- PubSub.reset_shards_for_test, and put it back to 1 at their end.  That is
+-- only sound because no test uses another test's topic again: subscriptions
+-- earlier tests left behind keep their old placement.  Tests that poke one
+-- shard's internals (its lock, queue tickets, qhead) or depend on the
+-- single-shard worker ranges run with S = 1 (`with_shards(1, ...)`, which is
+-- also the default): the queue machinery is per shard, so that is the old
+-- machinery exactly.
 
 mod TestPubSubScale do
 
@@ -36,13 +41,13 @@ end
 -- some shard of `topic` still has a snapshot
 pfn topic_present(topic) : Bool do
   let t : Vault(Bastion.TopicSubs.Subs(String -> String -> ())) = Authority.must(Vault.open("_bastion_pubsub_topics"))
-  List.any(List.range(0, PubSub.topic_shards(topic)), fn k -> Vault.has(t, PubSub.shard_key(topic, k)))
+  List.any(List.range(0, PubSub.shards()), fn k -> Vault.has(t, PubSub.shard_key(topic, k)))
 end
 
 -- how many shards of `topic` have a snapshot
 pfn shards_present(topic) : Int do
   let t : Vault(Bastion.TopicSubs.Subs(String -> String -> ())) = Authority.must(Vault.open("_bastion_pubsub_topics"))
-  List.length(List.filter(List.range(0, PubSub.topic_shards(topic)), fn k -> Vault.has(t, PubSub.shard_key(topic, k))))
+  List.length(List.filter(List.range(0, PubSub.shards()), fn k -> Vault.has(t, PubSub.shard_key(topic, k))))
 end
 
 pfn first_of(xs) do
@@ -53,12 +58,11 @@ pfn first_of(xs) do
 end
 
 -- run `f` with new topics created with `n` shards, then restore the setting
+-- set S to `n` (unfreezing it, test-only) and run `f`; S stays `n`, so a
+-- test with n > 1 ends with `PubSub.reset_shards_for_test(1)`
 pfn with_shards(n, f) do
-  let saved = PubSub.shards()
-  PubSub.set_shards(n)
-  let r = f()
-  PubSub.set_shards(saved)
-  r
+  PubSub.reset_shards_for_test(n)
+  f()
 end
 
 -- the shard key a handle's subscriber lives under
@@ -253,7 +257,7 @@ describe "PubSubScale" do
     let h1 = with_shards(1, fn () -> PubSub.subscribe_handle(topic, fn (_ev, _p) ->
       let _ = Vault.incr(c, "gone", 1)
       ()))
-    assert (PubSub.topic_shards(topic) == 1)
+    assert (PubSub.shards() == 1)
     let h2 = PubSub.subscribe_handle(topic, fn (_ev, _p) -> ())
     let _ = PubSub.subscribe_handle(topic, fn (_ev, _p) ->
       let _ = Vault.incr(c, "kept", 1)
@@ -300,7 +304,7 @@ describe "PubSubScale" do
     let n = 2000
     -- every handle behind the one held lock: one shard
     let hs = with_shards(1, fn () -> List.map(List.range(0, n), fn _ -> PubSub.subscribe_handle(topic, fn (_ev, _p) -> ())))
-    assert (PubSub.topic_shards(topic) == 1)
+    assert (PubSub.shards() == 1)
     let sk = PubSub.shard_key(topic, 0)
     assert (Vault.put_new(locks(), sk, 1))
     -- five producers paused between Vault.incr and Vault.set
@@ -536,38 +540,63 @@ describe "PubSubScale" do
 
   -- ── shards ──────────────────────────────────────────────────────────────
 
-  test "default shard count is min(cpu, 16), set through Opts" do
-    let c = sys_cpu_count()
-    assert (PubSub.builtin_default_shards() == (if c > 16 do 16 else (if c < 1 do 1 else c end) end))
+  test "default shard count is 1, set through Opts" do
+    assert (PubSub.builtin_default_shards() == 1)
     assert (Bastion.opts_pubsub_shards(Bastion.default_opts(4000)) == PubSub.builtin_default_shards())
     assert (Bastion.opts_pubsub_shards(Bastion.with_pubsub_shards(Bastion.default_opts(4000), 3)) == 3)
     -- the other fields survive the new one
     assert (Bastion.opts_max_broadcast_workers(Bastion.with_pubsub_shards(Bastion.with_max_broadcast_workers(Bastion.default_opts(4000), 3), 5)) == 3)
   end
 
-  test "a topic keeps the shard count it was created with" do
-    let topic = "pss:keep"
-    let c = cells("_t_pss_keep")
-    let h1 = with_shards(4, fn () -> PubSub.subscribe_handle(topic, fn (_ev, _p) ->
+  test "S is frozen by the first subscribe; set_shards after it changes nothing" do
+    PubSub.reset_shards_for_test(1)
+    assert (PubSub.set_shards(4))
+    assert (PubSub.shards() == 4)
+    assert (PubSub.set_shards(3))
+    let c = cells("_t_pss_frozen")
+    let h = PubSub.subscribe_handle("pss:frozen", fn (_ev, _p) ->
       let _ = Vault.incr(c, "n", 1)
-      ()))
-    assert (PubSub.topic_shards(topic) == 4)
-    -- a changed setting applies to new topics only
-    with_shards(2, fn () ->
-      List.each(List.range(0, 20), fn _ ->
-        let _ = PubSub.subscribe_handle(topic, fn (_ev, _p) ->
-          let _ = Vault.incr(c, "n", 1)
-          ())
-        ())
-      let _ = PubSub.subscribe_handle("pss:keep2", fn (_ev, _p) -> ())
       ())
-    assert (PubSub.topic_shards(topic) == 4)
-    assert (PubSub.topic_shards("pss:keep2") == 2)
-    assert (PubSub.topic_shards("pss:never") == 0)
-    PubSub.broadcast(topic, "e", "{}")
-    assert (Vault.get_or(c, "n", 0) == 21)
-    PubSub.unsubscribe_handle(h1)
-    assert (PubSub.subscriber_count(topic) == 20)
+    assert (PubSub.shards() == 3)
+    -- frozen: refused, logged, nothing changes
+    assert (!PubSub.set_shards(5))
+    assert (PubSub.shards() == 3)
+    assert (PubSub.set_shards(3) == false)
+    PubSub.broadcast("pss:frozen", "e", "{}")
+    assert (Vault.get_or(c, "n", 0) == 1)
+    PubSub.unsubscribe_handle(h)
+    assert (!topic_present("pss:frozen"))
+    PubSub.reset_shards_for_test(1)
+  end
+
+  -- set_shards racing the first subscribes: whatever happens, every
+  -- subscribe sees one S, and a set_shards that returned true is that S
+  test "set_shards racing the first subscribes: one S, and a true set_shards is it" do
+    List.each(List.range(0, 20), fn round ->
+      PubSub.reset_shards_for_test(1)
+      let topic = "pss:frz" ++ int_to_string(round)
+      let subs = List.map(List.range(0, 8), fn _ ->
+        Authority.must(Task.async(fn () -> PubSub.subscription_shard(PubSub.subscribe_handle(topic, fn (_ev, _p) -> ())))))
+      let setter = Authority.must(Task.async(fn () -> if PubSub.set_shards(4) do 1 else 0 end))
+      let ks = List.filter_map(Task.await_many(subs), fn r ->
+        match r do
+        Ok(k) -> Some(k)
+        Err(_) -> None
+        end)
+      let applied = List.filter_map(Task.await_many([setter]), fn r ->
+        match r do
+        Ok(x) -> Some(x)
+        Err(_) -> None
+        end)
+      let s = PubSub.shards()
+      assert (List.length(ks) == 8)
+      assert (s == 1 || s == 4)
+      -- a true set_shards happened before the freeze, so S is its 4
+      assert (applied != [1] || s == 4)
+      assert (applied != [0] || s == 1)
+      assert (List.length(List.filter(ks, fn k -> k >= s)) == 0)
+      assert (PubSub.subscriber_count(topic) == 8))
+    PubSub.reset_shards_for_test(1)
   end
 
   test "a subscriber's id is in its shard: id mod S is the shard index" do
@@ -582,6 +611,7 @@ describe "PubSubScale" do
     assert (shards_present(topic) == 4)
     List.each(hs, fn h -> PubSub.unsubscribe_handle(h))
     assert (!topic_present(topic))
+    PubSub.reset_shards_for_test(1)
   end
 
   -- Storms from many tasks on one 4-shard topic: handles and named
@@ -597,7 +627,7 @@ describe "PubSubScale" do
       ()
     -- create the topic with 4 shards, then storm it at any setting
     let first = with_shards(4, fn () -> PubSub.subscribe_handle(topic, rec("first")))
-    assert (PubSub.topic_shards(topic) == 4)
+    assert (PubSub.shards() == 4)
     let tasks = List.map(List.range(0, tasks_n), fn t ->
       Authority.must(Task.async(fn () ->
         List.each(List.range(0, per), fn j ->
@@ -632,13 +662,14 @@ describe "PubSubScale" do
     assert (bad == [])
     assert (Vault.get_or(got, "first", 0) == 1)
     PubSub.unsubscribe_handle(first)
+    PubSub.reset_shards_for_test(1)
   end
 
   test "S=4: every subscriber gets exactly one delivery; the plan covers every shard once" do
     let topic = "pss:once4"
     let c = cells("_t_pss_once4")
     with_shards(4, fn () -> subscribe_counting(topic, c, 3000))
-    assert (PubSub.topic_shards(topic) == 4)
+    assert (PubSub.shards() == 4)
     assert (shards_present(topic) == 4)
     let saved = PubSub.max_workers()
     PubSub.set_max_workers(4)
@@ -659,6 +690,7 @@ describe "PubSubScale" do
       else (if k == k0 + 1 && lo == 0 && hi > lo do (k, hi) else (-1, -1) end) end)
     let (last_k, _) = walk
     assert (last_k == 3)
+    PubSub.reset_shards_for_test(1)
   end
 
   test "S=4: broadcast_from and broadcast_from_handle skip only the sender" do
@@ -678,6 +710,7 @@ describe "PubSubScale" do
     assert (Vault.get_or(hc, "h", 0) == 1)
     let bad = List.filter(List.range(0, 2000), fn i -> i != 7 && cell(c, i) != 2)
     assert (bad == [])
+    PubSub.reset_shards_for_test(1)
   end
 
   -- The churn test above at S=4, with the epoch check: no broadcast that
@@ -712,7 +745,7 @@ describe "PubSubScale" do
     let caster = Authority.must(Task.async(fn () -> broadcast_until(topic, ep, n, deadline)))
     let _ = Task.await_many(tasks)
     let _ = Task.await_many([caster])
-    assert (PubSub.topic_shards(topic) == 4)
+    assert (PubSub.shards() == 4)
     assert (Vault.get_or(ep, "done", 0) == n)
     assert (Vault.get_or(late, "n", 0) == 0)
     assert (PubSub.subscriber_count(topic) == 600)
@@ -720,6 +753,7 @@ describe "PubSubScale" do
     List.each(residents, fn h -> PubSub.unsubscribe_handle(h))
     assert (PubSub.subscriber_count(topic) == 0)
     assert (!topic_present(topic))
+    PubSub.reset_shards_for_test(1)
   end
 
   -- The returned-unsubscribe invariant on one shard of four, while the
@@ -748,6 +782,7 @@ describe "PubSubScale" do
     PubSub.broadcast(topic, "e", "{}")
     assert (Vault.get_or(c, "0", 0) == 0)
     assert (PubSub.subscriber_count(topic) == 598)
+    PubSub.reset_shards_for_test(1)
   end
 
   test "handles of a small topic share one shard; a big topic's spread over all" do
@@ -763,6 +798,7 @@ describe "PubSubScale" do
     List.each(big, fn h -> PubSub.unsubscribe_handle(h))
     assert (!topic_present("pss:place_s"))
     assert (!topic_present("pss:place_b"))
+    PubSub.reset_shards_for_test(1)
   end
 
   -- A topic whose subscribers are all in shard 0 is read from shard 0 only;
@@ -788,6 +824,7 @@ describe "PubSubScale" do
     List.each(hs, fn h -> PubSub.unsubscribe_handle(h))
     List.each(ns, fn h -> PubSub.unsubscribe_handle(h))
     assert (!topic_present(topic))
+    PubSub.reset_shards_for_test(1)
   end
 
   -- A small topic (10 subscribers, default shards) behaves as before: one
@@ -798,7 +835,7 @@ describe "PubSubScale" do
     let c = cells("_t_pss_small")
     subscribe_counting(topic, c, 10)
     assert (PubSub.subscriber_count(topic) == 10)
-    assert (PubSub.topic_shards(topic) == PubSub.shards())
+    assert (PubSub.shards() == PubSub.shards())
     PubSub.broadcast(topic, "e", "{}")
     assert (List.filter(List.range(0, 10), fn i -> cell(c, i) != 1) == [])
     PubSub.broadcast_from("conn:s3:" ++ topic, topic, "e", "{}")

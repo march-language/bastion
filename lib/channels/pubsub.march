@@ -13,10 +13,31 @@
 -- shard's lock, and S writers on one hot topic run in parallel instead of
 -- convoying on one lock.  A broadcast reads all S snapshots.
 --
--- S is fixed per topic: the first subscribe records `shards()` for the topic
--- (Vault.put_new; `set_shards`, `Bastion.with_pubsub_shards`), and the topic
--- keeps it for good, so changing the setting only affects topics created
--- later.  The default is min(sys_cpu_count(), 16).
+-- S is process-wide and frozen by the first subscribe in the process
+-- (`frozen_shards`); `set_shards` / `Bastion.with_pubsub_shards` only take
+-- effect before that, and a later `set_shards` returns false and logs.
+-- BastionServer applies `Opts.pubsub_shards` at startup, so a subscribe made
+-- before `start_plug` freezes S at the built-in default.
+--
+-- The default is S = 1: sharding is opt-in.  Measured on loopback (macOS
+-- arm64, 14 cores, island_bench, 4 Python client processes), S = 14 against
+-- S = 1: at 25k sockets connect, server fan-out (235 vs 257 ms median),
+-- teardown (idle in 0.6 s both) and SIGTERM exit were the same within noise
+-- and all_received_ms 1596 vs 1357 ms (within S = 1's spread); at 50k
+-- connect took about 2x longer with S = 14 (27.6 / 39.0 s against
+-- 14.7 / 18.0 s), cause not established.  PubSub alone does gain: a 25k
+-- concurrent unsubscribe storm on one topic took ~190 ms with 14 shards
+-- against ~420 ms with 1.  Off-box runs will decide whether the default
+-- changes.
+--
+-- With S = 1 a topic writes exactly the keys it wrote before shards
+-- existed (its snapshot and lock under "topic|0" instead of "topic", and
+-- qhead / tail under that key); the only new key is the process-wide
+-- "frozen_shards".  Opting into S > 1 costs, per topic, keys that are never
+-- deleted: the spread flag once the topic spreads, and qhead / tail per
+-- shard that saw a contended unsubscribe (up to 2 * S Int keys).  A channel
+-- app (named subscriptions, hashed over all S shards) also pays about
+-- 1.6 us per broadcast on small topics for reading the S shards.
 --
 -- Subscriber ids: shard k of an S-shard topic holds the ids c * S + k, where
 -- c comes from the global counter, read under shard k's lock.  So
@@ -43,22 +64,21 @@
 --
 -- ── Storage ───────────────────────────────────────────────────────────────────
 --
---   _bastion_pubsub_shards  topic → S, the topic's shard count.  Set once, by
---                           the topic's first subscribe, and never dropped: a
---                           subscriber may read it at any moment without a
---                           lock and Vault has no conditional delete (see the
---                           qhead note below).  One Int key per topic name
---                           ever subscribed.
+--   _bastion_pubsub_config  "frozen_shards" → S (see `frozen_shards`),
+--                           "shards" → the requested S, "max_workers".
 --   _bastion_pubsub_spread  topic → 1 once a subscriber was placed outside
---                           shard 0 (Vault.put_new; never dropped, for the
---                           same reason).
+--                           shard 0, which only happens with S > 1
+--                           (Vault.put_new; never dropped: a broadcast reads
+--                           it without a lock and Vault has no conditional
+--                           delete, see the qhead note below).
 --   _bastion_pubsub_topics  "topic|k" → Bastion.TopicSubs.Subs(send_fn), a
 --                           persistent copy-on-write snapshot of shard k's
 --                           subscribers.  A shard with no live subscriber has
 --                           no key.
---   _bastion_pubsub_locks   "topic|k" → 1 while a writer holds shard k.
+--   _bastion_pubsub_locks   "topic|k" → 1 while a writer holds shard k;
+--                           "|config" → 1 while S is being set or frozen.
 --   _bastion_pubsub_ids     "next" → the subscriber id counter (Vault.incr);
---                           "rr" → the shard-spreading counter.
+--                           "rr" → the shard-spreading counter (S > 1 only).
 --   _bastion_pubsub_names   "topic:sub_id" → Subscription, the side table
 --                           behind the string sub_id API.
 --
@@ -189,54 +209,98 @@ mod Bastion.PubSub do
   end
 
   doc """
-  The shard count used when nothing sets one: min(sys_cpu_count(), 16).
+  The shard count used when nothing sets one: 1, unsharded.  Sharding is
+  opt-in (`set_shards`, `Bastion.with_pubsub_shards`): on loopback it showed
+  no end-to-end win and connect was 2x slower at 50k sockets with 14 shards
+  (see the module header), so off-box runs will decide a default later.
   """
   fn builtin_default_shards() : {Int | _ > 0} do
-    let c = sys_cpu_count()
-    if c < 1 do 1 else (if c > 16 do 16 else c end) end
+    1
   end
 
-  doc """
-  The shard count new topics are created with: the value last recorded by
-  `set_shards` (`BastionServer` records `Opts.pubsub_shards` at startup), or
-  `builtin_default_shards()`.  A topic keeps the count it was created with.
-  """
-  fn shards() : {Int | _ > 0} do
+  -- Config keys for S (all in config_table):
+  --   "shards"         the count `set_shards` last applied, before the freeze
+  --   "frozen_shards"  S itself, written once, by the first subscribe, under
+  --                    the config lock; never changed after (except by
+  --                    `reset_shards_for_test`)
+  -- The config lock is the key "|config" in locks_table.  Shard keys always
+  -- end in "|<integer>", so it can never be a shard's lock.
+  let config_lock_key = "|config"
+
+  pfn requested_shards() : {Int | _ > 0} do
     let n = Vault.get_or(config_table(), "shards", 0)
     if n > 0 do n else builtin_default_shards() end
   end
 
-  doc "Record the shard count for topics created from now on (n > 0; 1 means unsharded).  Existing topics keep theirs."
-  fn set_shards(n : {Int | _ > 0}) : Unit do
-    Vault.set(config_table(), "shards", n)
+  doc """
+  S, the shard count of every topic: the frozen value once anything has
+  subscribed, before that the count the first subscribe will freeze
+  (`builtin_default_shards()` unless `set_shards` changed it).
+  Process-wide; it never changes once frozen.
+  """
+  fn shards() : {Int | _ > 0} do
+    let f = Vault.get_or(config_table(), "frozen_shards", 0)
+    if f > 0 do f else requested_shards() end
   end
 
-  pfn shards_table() : Vault(Int) do
-    Authority.must(Vault.open("_bastion_pubsub_shards"))
-  end
-
-  doc "The shard count `topic` was created with, or 0 if it was never subscribed to."
-  fn topic_shards(topic : String) : {Int | _ >= 0} do
-    let n = Vault.get_or(shards_table(), topic, 0)
-    if n < 0 do 0 else n end
-  end
-
-  -- The topic's shard count, recording `shards()` if the topic is new.  The
-  -- entry is never dropped (see the module header), so once read it holds.
-  pfn ensure_shards(topic : String) : {Int | _ > 0} do
-    let t = shards_table()
-    let n0 = Vault.get_or(t, topic, 0)
-    if n0 > 0 do
-      n0
-    else
-      let g = shards()
-      if Vault.put_new(t, topic, g) do
-        g
-      else
-        let n1 = Vault.get_or(t, topic, g)
-        if n1 > 0 do n1 else g end
-      end
+  doc """
+  Set S, the shard count of every topic (n > 0; 1 means unsharded).  Only
+  takes effect before the first subscribe in the process: that freezes S.
+  Returns true when applied; after the freeze it changes nothing, logs a
+  warning and returns false.  `BastionServer.start_plug` / `spawn_n` call it
+  with `Opts.pubsub_shards`, so a subscribe made before the server starts
+  freezes S at `builtin_default_shards()`.
+  """
+  fn set_shards(n : {Int | _ > 0}) : Bool do
+    let cfg = config_table()
+    let locks = locks_table()
+    lock(locks, config_lock_key)
+    let ok = !(Vault.has(cfg, "frozen_shards"))
+    if ok do Vault.set(cfg, "shards", n) else () end
+    Vault.drop(locks, config_lock_key)
+    if ok do () else
+      Logger.warn("Bastion.PubSub.set_shards(" ++ int_to_string(n) ++ ") ignored: S is frozen at " ++ int_to_string(shards()) ++ " by the first subscribe")
     end
+    ok
+  end
+
+  -- S for a subscribe, freezing it on the first call.
+  --
+  -- Ordering: "frozen_shards" is written only here, with the config lock
+  -- held, from "shards"; `set_shards` writes "shards" only with the same lock
+  -- held and only while "frozen_shards" is absent.  So a `set_shards` that
+  -- returned true released the lock before the freezing write took it (had
+  -- the freeze come first, set_shards would have seen the key and returned
+  -- false), and the frozen value is that call's n or a later one.  Every
+  -- subscribe gets S from "frozen_shards" -- read directly, or here after
+  -- the freeze -- so every subscribe's read of S comes after every
+  -- set_shards that returned true, and all subscribes see the same S.
+  pfn frozen_shards() : {Int | _ > 0} do
+    let cfg = config_table()
+    let f = Vault.get_or(cfg, "frozen_shards", 0)
+    if f > 0 do
+      f
+    else
+      let locks = locks_table()
+      lock(locks, config_lock_key)
+      let _ = Vault.put_new(cfg, "frozen_shards", requested_shards())
+      Vault.drop(locks, config_lock_key)
+      let g = Vault.get_or(cfg, "frozen_shards", 1)
+      if g > 0 do g else 1 end
+    end
+  end
+
+  doc """
+  Test-only: unfreeze S and set it to `n`, so one test process can run
+  sharded and unsharded tests.  UNSAFE while any subscription is live in a
+  topic that is used again: its shard (and a name's shard) was computed with
+  the old S, so a broadcast or a named unsubscribe under the new S can miss
+  it.  Not for application code.
+  """
+  fn reset_shards_for_test(n : {Int | _ > 0}) : Unit do
+    let cfg = config_table()
+    Vault.drop(cfg, "frozen_shards")
+    Vault.set(cfg, "shards", n)
   end
 
   pfn spread_table() : Vault(Int) do
@@ -274,7 +338,7 @@ mod Bastion.PubSub do
     end
   end
 
-  doc "The subscriber id behind a handle (`id mod topic_shards(topic)` is its shard)."
+  doc "The subscriber id behind a handle (`id mod shards()` is its shard)."
   fn subscription_id(sub : Subscription) : Int do
     match sub do
     Subscription(_, id, _, _, _) -> id
@@ -654,7 +718,7 @@ mod Bastion.PubSub do
   send_fn — fn(event)(payload_json) called on each broadcast to this topic
   """
   fn subscribe_handle(topic : String, send_fn : String -> String -> () needs c) : Subscription needs c do
-    let n = ensure_shards(topic)
+    let n = frozen_shards()
     add_sub(topic, n, handle_shard(topic, n), "", false, send_fn)
   end
 
@@ -731,7 +795,7 @@ mod Bastion.PubSub do
   """
   fn subscribe_handle_named(topic : String, sub_id : String, send_fn : String -> String -> () needs c) : Subscription needs c do
     let key = topic ++ ":" ++ sub_id
-    let n = ensure_shards(topic)
+    let n = frozen_shards()
     add_sub(topic, n, name_shard(key, n), key, true, send_fn)
   end
 
@@ -745,7 +809,7 @@ mod Bastion.PubSub do
   """
   fn subscribe(topic : String, sub_id : String, send_fn : String -> String -> () needs c) : Unit needs c do
     let key = topic ++ ":" ++ sub_id
-    let n = ensure_shards(topic)
+    let n = frozen_shards()
     let _ = add_sub(topic, n, name_shard(key, n), key, false, send_fn)
     ()
   end
@@ -755,7 +819,7 @@ mod Bastion.PubSub do
   -- every writer of that name takes the same lock.
   @[no_warn_race]
   pfn unsubscribe_key(topic : String, key : String) : Unit do
-    let n = topic_shards(topic)
+    let n = shards()
     if n > 0 do
       let topics = topics_table()
       let names = names_table()
@@ -924,7 +988,7 @@ mod Bastion.PubSub do
   -- broadcast reads.  Before the topic has spread, only shard 0 can hold a
   -- subscriber (see "Shards").
   pfn snapshots(topic : String) : List((Int, Bastion.TopicSubs.Subs(String -> String -> ()))) do
-    let n = topic_shards(topic)
+    let n = shards()
     let top = if n > 1 && spread(topic) do n - 1 else (if n > 0 do 0 else -1 end) end
     shard_snaps(topics_table(), topic, top, Nil)
   end

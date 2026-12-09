@@ -39,11 +39,12 @@ mod Bastion do
   --                     uses (default `PubSub.builtin_default_max_workers()`).
   --                     BastionServer records it at startup with
   --                     `PubSub.set_max_workers`.
-  --   pubsub_shards   — how many shards a PubSub topic is split into
-  --                     (default `PubSub.builtin_default_shards()`,
-  --                     min(CPUs, 16)). BastionServer records it at startup
-  --                     with `PubSub.set_shards`; a topic keeps the count it
-  --                     was created with.
+  --   pubsub_shards   — how many shards every PubSub topic is split into
+  --                     (default `PubSub.builtin_default_shards()`, 1:
+  --                     unsharded; sharding is opt-in). BastionServer records
+  --                     it at startup with `PubSub.set_shards`. S freezes at
+  --                     the process's first subscribe, so a subscribe made
+  --                     before the server starts freezes it at the default.
   type Opts = Opts(Int, Int, Int, Int, Int, Int)
 
   doc "Returns a default Opts with the given port, 1000 max connections, 60s idle timeout, 10000 max WebSocket connections, the default broadcast worker cap and the default PubSub shard count."

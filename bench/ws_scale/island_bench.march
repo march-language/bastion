@@ -78,12 +78,15 @@ mod IslandBench do
     end
   end
 
-  -- PUBSUB_SHARDS=<n>: override the PubSub shard count new topics get
-  -- (default min(cpu, 16)); 1 is the unsharded layout.
+  -- PUBSUB_SHARDS=<n>: set the PubSub shard count every topic gets
+  -- (default 1, unsharded).
   pfn apply_shards_env() : Unit do
     match Process.env("PUBSUB_SHARDS") do
     Ok(Some(s)) -> match string_to_int(String.trim(s)) do
-      Some(n) -> if n > 0 do Bastion.PubSub.set_shards(n) else () end
+      Some(n) -> if n > 0 do
+        let _ = Bastion.PubSub.set_shards(n)
+        ()
+      else () end
       None -> ()
       end
     _ -> ()
