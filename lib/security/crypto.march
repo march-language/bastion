@@ -158,22 +158,27 @@ mod Bastion.Crypto do
   -- UUID.v4, formatted as text, stripped and parsed back from hex: about 17x
   -- slower for 16 bytes.
 
-  -- Every byte value's two lowercase hex digits, at offset 2 * byte.
-  let hex_pairs =
-    "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
+  -- Lowercase hex of `b`, two digits per byte, written into one native byte
+  -- array and turned into the String once: three allocations whatever the
+  -- length.  set_u8 is in place while the array has one owner, as it does
+  -- here.  The previous version built a 2-byte slice and a list cell per
+  -- byte and joined them, about 35 allocations for a 16-byte request ID.
+  pfn hex_digit(n : Int) : Int do
+    if n < 10 do 48 + n else 87 + n end
+  end
 
-  -- Lowercase hex of `b`, two digits per byte. Each pair is a 2-byte slice,
-  -- which fits an inline string, so the only allocations are the list cells
-  -- and the joined result (Bytes.to_hex builds each digit as its own string).
   pfn hex_of_bytes(b : Bytes) : String do
-    fn go(i, acc) do
-      if i < 0 do
-        acc
+    let n = Bytes.length(b)
+    fn go(i, arr) do
+      if i >= n do
+        arr
       else
-        go(i - 1, Cons(string_slice(hex_pairs, Bytes.get(b, i) * 2, 2), acc))
+        let x = Bytes.get(b, i)
+        let arr1 = NativeArray.set_u8(arr, 2 * i, hex_digit(x / 16))
+        go(i + 1, NativeArray.set_u8(arr1, 2 * i + 1, hex_digit(x % 16)))
       end
     end
-    string_join(go(Bytes.length(b) - 1, []), "")
+    Bytes.to_string(Bytes.from_u8_arr(go(0, NativeArray.make_u8(2 * n, 0))))
   end
 
   doc """

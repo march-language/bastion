@@ -30,10 +30,10 @@ mod Response do
 
   Sets content-type to \"application/json\", writes body, halts conn.
   The caller is responsible for serialising the body to a JSON string
-  (e.g. with Json.encode).
+  (e.g. with Json.to_string).
 
   Example:
-    Response.json(conn, 200, Json.encode(my_map))
+    Response.json(conn, 200, Json.to_string(Json.Object([("ok", Json.Bool(true))])))
   """
   fn json(conn : Conn needs c, status : Int, body : String) : (Conn needs c) needs c do
     HttpServer.json(conn, status, body)
