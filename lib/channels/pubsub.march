@@ -222,6 +222,19 @@ mod Bastion.PubSub do
   -- ticket, so the removal is applied exactly once.  A producer that died
   -- between incr and set never set an entry, so nothing is left behind.
   --
+  -- Kill window: a skipped producer that dies AFTER its Vault.set but before
+  -- `apply_skipped` takes the lock leaves its subscriber in the snapshot and
+  -- its queue entry in the Vault for good -- no drain revisits a ticket at or
+  -- below qhead.  Under a mass close skipping is the normal path, so this
+  -- window is real, not only theoretical.  It is no worse than a kill without
+  -- the queue: the callers are handler Close arms (IslandSocket release /
+  -- unsubscribe_store, ChannelServer's leave / unsubscribe_active), and a
+  -- handler killed there before or during unsubscribe_handle leaks its
+  -- subscription either way.  (Compiled March has no task kill today: a
+  -- task panic exits the process, and cancellation happens only at the
+  -- sleeps in `await_applied` itself, after which the entry would still be
+  -- queued.)
+  --
   -- The drain used to stop at the first unset ticket, and a waiter skipped
   -- it only after sleeping a second with qhead stuck, one ticket per
   -- second.  Under a mass teardown (25k island sockets closing) producers
@@ -267,7 +280,9 @@ mod Bastion.PubSub do
   end
 
   -- Wait, sleeping, until ticket `t` of `topic` is applied or skipped (see
-  -- "Queued unsubscribes"); if it was skipped, apply it.  `n` is the backoff
+  -- "Queued unsubscribes"); if it was skipped, apply it.  A kill between
+  -- seeing qhead >= t and `apply_skipped` leaks the removal: see "Kill
+  -- window" above.  `n` is the backoff
   -- step.  The first drain to start after our entry was set covers `t`, so
   -- the wait is one critical section, not a queue position.  A single
   -- self-recursive loop in tail position.
@@ -287,6 +302,17 @@ mod Bastion.PubSub do
         sleep_ms(backoff_ms(n))
         await_applied(locks, topic, sub, t, n + 1)
       end
+    end
+  end
+
+  doc """
+  Test-only: the wait a queued `unsubscribe_handle` does after it has taken
+  ticket `t` and queued its entry.  Lets a test drive the skip-then-late-set
+  path (`apply_skipped`) deterministically.  Not for application code.
+  """
+  fn await_queued_for_test(sub : Subscription, t : Int) : Unit do
+    match sub do
+    Subscription(topic, _, _, _) -> await_applied(locks_table(), topic, sub, t, 0)
     end
   end
 

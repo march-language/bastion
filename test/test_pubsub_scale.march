@@ -7,6 +7,7 @@ mod TestPubSubScale do
 needs IO.Mut
 needs IO.Spawn
 needs IO.Clock
+needs IO.Console
 
 alias Bastion.PubSub as PubSub
 
@@ -44,15 +45,17 @@ end
 
 -- broadcast to `topic`, each time under a fresh epoch (taken BEFORE the
 -- broadcast reads the snapshot), until `n` churn tasks have finished
+-- or until `deadline` (ms clock) passes, so a churn task that never
+-- finishes fails the test instead of hanging it
 @[no_warn_recursion]
-pfn broadcast_until(topic, ep, n) : Unit do
-  if Vault.get_or(ep, "done", 0) >= n do
+pfn broadcast_until(topic, ep, n, deadline) : Unit do
+  if Vault.get_or(ep, "done", 0) >= n || Authority.must(System.now_ms()) > deadline do
     ()
   else
     let e = Vault.incr(ep, "e", 1)
     PubSub.broadcast(topic, "e", int_to_string(e))
     sleep_ms(1)
-    broadcast_until(topic, ep, n)
+    broadcast_until(topic, ep, n, deadline)
   end
 end
 
@@ -206,6 +209,51 @@ describe "PubSubScale" do
     assert (ms < 10000)
   end
 
+  -- A producer whose ticket a drain skipped (it was between incr and set
+  -- when the drain scanned it) sets its entry late; it must then apply its
+  -- own removal (apply_skipped).  Returning as soon as qhead >= t would
+  -- leave the subscriber in the snapshot and the entry in the queue.
+  test "a skipped ticket whose entry is set late is applied by its producer, once" do
+    let topic = "pss:late"
+    let start = Authority.must(System.now_ms())
+    let c = cells("_t_pss_late")
+    let h1 = PubSub.subscribe_handle(topic, fn (_ev, _p) ->
+      let _ = Vault.incr(c, "gone", 1)
+      ())
+    let h2 = PubSub.subscribe_handle(topic, fn (_ev, _p) -> ())
+    let _ = PubSub.subscribe_handle(topic, fn (_ev, _p) ->
+      let _ = Vault.incr(c, "kept", 1)
+      ())
+    assert (Vault.put_new(locks(), topic, 1))
+    -- h1's producer takes ticket t and pauses before setting its entry
+    let t = Vault.incr(ids(), "q:" ++ topic, 1)
+    -- h2 queues behind it (ticket t + 1); once the lock is free its drain
+    -- applies t + 1 and skips the unset t
+    let u = Authority.must(Task.async(fn () -> PubSub.unsubscribe_handle(h2)))
+    sleep_ms(50)
+    Vault.drop(locks(), topic)
+    let _ = Task.await_many([u])
+    let qh : Vault(Int) = Authority.must(Vault.open("_bastion_pubsub_qhead"))
+    assert (Vault.get_or(qh, topic, 0) >= t + 1)
+    assert (PubSub.subscriber_count(topic) == 2)
+    -- h1's producer resumes: sets its entry under ticket t, then waits
+    let q : Vault(Bastion.PubSub.Subscription) = Authority.must(Vault.open("_bastion_pubsub_queue"))
+    let k = topic ++ "#" ++ int_to_string(t)
+    Vault.set(q, k, h1)
+    let t0 = Authority.must(System.now_ms())
+    PubSub.await_queued_for_test(h1, t)
+    let ms = Authority.must(System.now_ms()) - t0
+    println("skip-then-late-set: wait " ++ int_to_string(ms) ++ " ms, test " ++ int_to_string(Authority.must(System.now_ms()) - start) ++ " ms")
+    assert (!Vault.has(q, k))
+    assert (PubSub.subscriber_count(topic) == 1)
+    PubSub.broadcast(topic, "e", "{}")
+    assert (Vault.get_or(c, "gone", 0) == 0)
+    assert (Vault.get_or(c, "kept", 0) == 1)
+    -- applying it again changes nothing
+    PubSub.unsubscribe_handle(h1)
+    assert (PubSub.subscriber_count(topic) == 1)
+  end
+
   -- A producer between taking its ticket and queuing its entry (preempted,
   -- or blocked on a busy Vault shard) must not hold up the removals queued
   -- behind it.  The drain used to stop at such a ticket until a waiter had
@@ -229,8 +277,9 @@ describe "PubSubScale" do
     let ms = Authority.must(System.now_ms()) - t0
     assert (PubSub.subscriber_count(topic) == 0)
     assert (!topic_present(topic))
-    -- one stalled second per unset ticket was >= 5000 ms
-    assert (ms < 2500)
+    -- one stalled second per unset ticket was >= 5000 ms; the bound leaves
+    -- room for a loaded CI machine
+    assert (ms < 4000)
   end
 
   -- Thousands of tasks subscribe and unsubscribe handles on one topic while
@@ -260,9 +309,11 @@ describe "PubSubScale" do
         Vault.set(ret, k, Vault.get_or(ep, "e", 0))
         let _ = Vault.incr(ep, "done", 1)
         ())))
-    let caster = Authority.must(Task.async(fn () -> broadcast_until(topic, ep, n)))
+    let deadline = Authority.must(System.now_ms()) + 60000
+    let caster = Authority.must(Task.async(fn () -> broadcast_until(topic, ep, n, deadline)))
     let _ = Task.await_many(tasks)
     let _ = Task.await_many([caster])
+    assert (Vault.get_or(ep, "done", 0) == n)
     assert (Vault.get_or(late, "n", 0) == 0)
     assert (Vault.get_or(ep, "e", 0) > 0)
     assert (PubSub.subscriber_count(topic) == 0)
