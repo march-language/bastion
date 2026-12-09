@@ -108,6 +108,13 @@ jobs:
       - name: WebSocket slow-peer test
         run: bash test/test_ws_slow_peer.sh
 
+      # A channel or island handler that panics must give back its WsLimit
+      # slot and drop its PubSub subscriptions (try_finally in the socket
+      # loops); LIMIT + 5 panics in a row must not fill the limit. A compiled
+      # server: under forge test the harness catches the panic first.
+      - name: WebSocket handler-panic test
+        run: bash test/test_ws_panic.sh
+
       - name: Generate a new app and build it
         run: ci/check_new_app.sh
 
