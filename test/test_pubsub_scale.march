@@ -903,6 +903,23 @@ describe "PubSubScale" do
     assert (d2 == 0)
   end
 
+  -- With S = 1 a topic writes no key the pre-shard code did not: no spread
+  -- flag and no shard other than "topic|0", even past 512 handles and with
+  -- named subscriptions.
+  test "S=1 writes no spread flag and no shard beyond 0" do
+    PubSub.reset_shards_for_test(1)
+    let topic = "pss:s1keys"
+    let hs = List.map(List.range(0, 600), fn _ -> PubSub.subscribe_handle(topic, fn (_ev, _p) -> ()))
+    List.each(List.range(0, 20), fn i -> PubSub.subscribe(topic, "conn:k" ++ int_to_string(i) ++ ":" ++ topic, fn (_ev, _p) -> ()))
+    let spread : Vault(Int) = Authority.must(Vault.open("_bastion_pubsub_spread"))
+    let t : Vault(Bastion.TopicSubs.Subs(String -> String -> ())) = Authority.must(Vault.open("_bastion_pubsub_topics"))
+    assert (!Vault.has(spread, topic))
+    assert (Vault.has(t, PubSub.shard_key(topic, 0)))
+    assert (!Vault.has(t, PubSub.shard_key(topic, 1)))
+    assert (List.length(List.filter(hs, fn h -> PubSub.subscription_shard(h) != 0)) == 0)
+    assert (PubSub.subscriber_count(topic) == 620)
+  end
+
   -- A small topic (10 subscribers, default shards) behaves as before: one
   -- delivery each, broadcast_from skips the sender, unsubscribe and
   -- resubscribe by name work, and the topic is gone at the end.
