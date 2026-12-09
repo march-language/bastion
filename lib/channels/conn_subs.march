@@ -35,7 +35,7 @@ mod Bastion.ConnSubs do
 
   let ids_name = "bastion:ws_conn_ids"
 
-  pfn table() : Vault(List(PubSub.Subscription)) do
+  pfn table() : Vault(List(Bastion.PubSub.Subscription)) do
     Authority.must(Vault.open(table_name))
   end
 
@@ -46,7 +46,7 @@ mod Bastion.ConnSubs do
 
   doc "Record that connection `key` now holds `sub`. An empty `key` records nothing."
   @[no_warn_race]
-  fn track(key : String, sub : PubSub.Subscription) : Unit do
+  fn track(key : String, sub : Bastion.PubSub.Subscription) : Unit do
     if String.is_empty(key) do
       ()
     else
@@ -57,7 +57,7 @@ mod Bastion.ConnSubs do
 
   doc "Record that connection `key` no longer holds `sub` (after unsubscribing it)."
   @[no_warn_race]
-  fn untrack(key : String, sub : PubSub.Subscription) : Unit do
+  fn untrack(key : String, sub : Bastion.PubSub.Subscription) : Unit do
     if String.is_empty(key) do
       ()
     else
@@ -96,7 +96,7 @@ mod Bastion.ConnSubs do
   end
 
   doc "The handles connection `key` records (for tests)."
-  fn tracked(key : String) : List(PubSub.Subscription) do
+  fn tracked(key : String) : List(Bastion.PubSub.Subscription) do
     Vault.get_or(table(), key, Nil)
   end
 
