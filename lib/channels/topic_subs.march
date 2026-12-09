@@ -9,13 +9,16 @@
 -- bumps the generation, which tells holders of old positions to search by id.
 --
 -- Ids come from a strictly increasing counter, so `add` always appends and the
--- live ids stay in strictly increasing order. The behaviour is checked against
+-- ids stay in strictly increasing order.  A dead slot keeps its id, so EVERY
+-- slot's id is ordered and the search by id is a binary search: a linear
+-- one made each removal through a pre-compaction handle O(n), and a mass
+-- teardown (every WebSocket closing) O(n^2). The behaviour is checked against
 -- the verified Bastion.PubSubModel in test/test_topic_subs.march.
 
 mod Bastion.TopicSubs do
   import Bastion.PubSubModel
 
-  type Slot(f) = Live(Int, f) | Dead
+  type Slot(f) = Live(Int, f) | Dead(Int)
 
   -- (slots, live count, dead count, generation)
   type Subs(f) = Subs(Array.PVec(Slot(f)), Int, Int, Int)
@@ -34,14 +37,33 @@ mod Bastion.TopicSubs do
     end
   end
 
-  -- first position at or after `i` holding a live slot for `id`, or -1
-  @[decreases(n - i)]
+  pfn slot_id(sl : Slot(f)) : Int do
+    match sl do
+    Live(x, _) -> x
+    Dead(x) -> x
+    end
+  end
+
+  -- position in [lo, hi) of the live slot for `id`, or -1: a binary search,
+  -- since every slot's id (dead ones keep theirs) is strictly increasing.
+  -- Terminates: lo <= mid < hi, so each call shrinks [lo, hi).
   @[no_warn_recursion]
-  pfn find_pos(slots : Array.PVec(Slot(f)), id : Int, i : {Int | _ >= 0}, n : Int) : Int do
-    if i < n do
-      match Array.get(slots, i) do
-      Live(x, _) -> if x == id do i else find_pos(slots, id, i + 1, n) end
-      Dead -> find_pos(slots, id, i + 1, n)
+  pfn find_pos(slots : Array.PVec(Slot(f)), id : Int, lo : {Int | _ >= 0}, hi : Int) : Int do
+    if lo < hi do
+      let mid = lo + (hi - lo) / 2
+      let sl = Array.get(slots, mid)
+      let x = slot_id(sl)
+      if x == id do
+        match sl do
+        Live(_, _) -> mid
+        Dead(_) -> -1
+        end
+      else
+        if x < id do
+          find_pos(slots, id, mid + 1, hi)
+        else
+          find_pos(slots, id, lo, mid)
+        end
       end
     else
       -1
@@ -56,11 +78,11 @@ mod Bastion.TopicSubs do
         match Array.get(slots, pos) do
         Live(x, _) ->
           if x == id do
-            Subs(Array.set(slots, pos, Dead), live - 1, dead + 1, gen)
+            Subs(Array.set(slots, pos, Dead(id)), live - 1, dead + 1, gen)
           else
             s
           end
-        Dead -> s
+        Dead(_) -> s
         end
       else
         s
@@ -89,7 +111,7 @@ a linear search by id. Removing an unknown or already-removed id changes nothing
       let kept = Array.fold_left(slots, Array.empty(), fn (acc, sl) ->
         match sl do
         Live(_, _) -> Array.push(acc, sl)
-        Dead -> acc
+        Dead(_) -> acc
         end)
       Subs(kept, live, 0, gen + 1)
     end
@@ -130,7 +152,7 @@ a linear search by id. Removing an unknown or already-removed id changes nothing
     if i < hi do
       match Array.get(slots, i) do
       Live(id, f) -> fold_go(slots, i + 1, hi, g(acc, id, f), g)
-      Dead -> fold_go(slots, i + 1, hi, acc, g)
+      Dead(_) -> fold_go(slots, i + 1, hi, acc, g)
       end
     else
       acc
@@ -149,7 +171,7 @@ a linear search by id. Removing an unknown or already-removed id changes nothing
   pfn to_slot(sl : Slot(f)) : MSlot do
     match sl do
     Live(id, _) -> MLive(id)
-    Dead -> MDead
+    Dead(_) -> MDead
     end
   end
 

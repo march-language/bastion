@@ -109,6 +109,25 @@ describe "PubSubScale" do
     assert (ms < 15000)
   end
 
+  -- Handles issued before a compaction carry a stale generation and are
+  -- found by id; that search is binary (ids are ordered, dead slots keep
+  -- theirs).  It was linear, so tearing down every socket of a big topic
+  -- after one compaction was O(n^2).
+  test "removing through pre-compaction handles stays fast" do
+    let topic = "pss:stale"
+    let n = 20000
+    let hs = List.map(List.range(0, n), fn _ -> PubSub.subscribe_handle(topic, fn (_ev, _p) -> ()))
+    -- removing the first half compacts (dead > live, > 64): the rest are stale
+    List.each(List.take(hs, n / 2), fn h -> PubSub.unsubscribe_handle(h))
+    assert (PubSub.subscriber_count(topic) == n / 2)
+    let t0 = Authority.must(System.now_ms())
+    List.each(List.drop(hs, n / 2), fn h -> PubSub.unsubscribe_handle(h))
+    let ms = Authority.must(System.now_ms()) - t0
+    assert (PubSub.subscriber_count(topic) == 0)
+    assert (!topic_present(topic))
+    assert (ms < 3000)
+  end
+
   test "concurrent subscribe and unsubscribe lose nothing and leave no topic" do
     let topic = "pss:conc"
     let f = fn (_ev, _p) -> ()
