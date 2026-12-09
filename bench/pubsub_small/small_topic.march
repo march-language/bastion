@@ -5,6 +5,7 @@
 --                      measurement (run under /usr/bin/time -l; compare with TOPICS=0)
 --   SUBS=<k>           subscribers per topic (default 10)
 --   CASTS=<b>          broadcasts timed on one SUBS-subscriber topic (default 200000)
+--   NAMED=1            subscribe by name (PubSub.subscribe) instead of handles
 --
 -- Prints one line: shards, per-broadcast us, per subscribe+unsubscribe us.
 mod SmallTopic do
@@ -41,13 +42,18 @@ mod SmallTopic do
     let f = fn (_ev, _p) ->
       let _ = Vault.incr(c, "n", 1)
       ()
+    let named = env_int("NAMED", 0) == 1
+    let sub = fn (topic, i) ->
+      if named do PubSub.subscribe(topic, "conn:" ++ int_to_string(i) ++ ":" ++ topic, f)
+      else
+        let _ = PubSub.subscribe_handle(topic, f)
+        ()
+      end
     -- memory: TOPICS topics of SUBS subscribers, held to the end
     List.each(List.range(0, topics), fn t ->
-      List.each(List.range(0, subs), fn _ ->
-        let _ = PubSub.subscribe_handle("mem:" ++ int_to_string(t), f)
-        ()))
+      List.each(List.range(0, subs), fn i -> sub("mem:" ++ int_to_string(t), i)))
     -- broadcast latency on one small topic
-    let hs = List.map(List.range(0, subs), fn _ -> PubSub.subscribe_handle("lat", f))
+    let hs = List.map(List.range(0, subs), fn i -> sub("lat", i))
     let t0 = Authority.must(System.now_ms())
     cast_loop("lat", casts)
     let t1 = Authority.must(System.now_ms())
@@ -61,6 +67,7 @@ mod SmallTopic do
     println("shards=" ++ int_to_string(PubSub.topic_shards("lat"))
       ++ " subs=" ++ int_to_string(List.length(hs))
       ++ " topics=" ++ int_to_string(topics)
+      ++ " named=" ++ (if named do "1" else "0" end)
       ++ " casts=" ++ int_to_string(casts)
       ++ " broadcast_ns=" ++ int_to_string((t1 - t0) * 1000000 / (if casts > 0 do casts else 1 end))
       ++ " sub_unsub_ns=" ++ int_to_string((t2 - t1) * 1000000 / (if churn > 0 do churn else 1 end))

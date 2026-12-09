@@ -765,6 +765,31 @@ describe "PubSubScale" do
     assert (!topic_present("pss:place_b"))
   end
 
+  -- A topic whose subscribers are all in shard 0 is read from shard 0 only;
+  -- the first subscriber placed elsewhere spreads it, and the next
+  -- broadcast must reach that subscriber too.
+  test "a subscriber placed outside shard 0 is in the next broadcast" do
+    let topic = "pss:spread"
+    let c = cells("_t_pss_spread")
+    let hs = with_shards(4, fn () -> List.map(List.range(0, 10), fn i -> PubSub.subscribe_handle(topic, fn (_ev, _p) ->
+      let _ = Vault.incr(c, "h" ++ int_to_string(i), 1)
+      ())))
+    assert (shards_present(topic) == 1)
+    PubSub.broadcast(topic, "e", "{}")
+    -- named subscriptions land by name hash; 20 names surely reach shards 1-3
+    let ns = List.map(List.range(0, 20), fn i -> PubSub.subscribe_handle_named(topic, "conn:sp" ++ int_to_string(i) ++ ":" ++ topic, fn (_ev, _p) ->
+      let _ = Vault.incr(c, "n" ++ int_to_string(i), 1)
+      ()))
+    assert (List.length(List.filter(ns, fn h -> PubSub.subscription_shard(h) != 0)) > 0)
+    PubSub.broadcast(topic, "e", "{}")
+    assert (List.filter(List.range(0, 10), fn i -> Vault.get_or(c, "h" ++ int_to_string(i), 0) != 2) == [])
+    assert (List.filter(List.range(0, 20), fn i -> Vault.get_or(c, "n" ++ int_to_string(i), 0) != 1) == [])
+    assert (PubSub.subscriber_count(topic) == 30)
+    List.each(hs, fn h -> PubSub.unsubscribe_handle(h))
+    List.each(ns, fn h -> PubSub.unsubscribe_handle(h))
+    assert (!topic_present(topic))
+  end
+
   -- A small topic (10 subscribers, default shards) behaves as before: one
   -- delivery each, broadcast_from skips the sender, unsubscribe and
   -- resubscribe by name work, and the topic is gone at the end.

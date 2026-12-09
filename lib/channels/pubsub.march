@@ -33,7 +33,13 @@
 -- then costs one snapshot, as before sharding, instead of up to S
 -- (measured: 10k topics of 10 subscribers took 2.7x the memory spread over
 -- 14 shards).  Correctness never depends on placement: a broadcast reads
--- every shard.
+-- every shard that can hold a subscriber.  Which shards those are is the
+-- topic's spread flag: until some subscriber is placed in a shard other
+-- than 0, only shard 0 can be non-empty and a broadcast reads only it
+-- (reading the other S - 1 empty shards cost a 10-subscriber broadcast
+-- about 1.8 us, +85%).  A subscriber is placed outside shard 0 only after
+-- the flag is set, and the flag is never cleared, so a broadcast that
+-- starts after that subscribe returned reads all S shards.
 --
 -- ── Storage ───────────────────────────────────────────────────────────────────
 --
@@ -43,6 +49,9 @@
 --                           lock and Vault has no conditional delete (see the
 --                           qhead note below).  One Int key per topic name
 --                           ever subscribed.
+--   _bastion_pubsub_spread  topic → 1 once a subscriber was placed outside
+--                           shard 0 (Vault.put_new; never dropped, for the
+--                           same reason).
 --   _bastion_pubsub_topics  "topic|k" → Bastion.TopicSubs.Subs(send_fn), a
 --                           persistent copy-on-write snapshot of shard k's
 --                           subscribers.  A shard with no live subscriber has
@@ -227,6 +236,25 @@ mod Bastion.PubSub do
         let n1 = Vault.get_or(t, topic, g)
         if n1 > 0 do n1 else g end
       end
+    end
+  end
+
+  pfn spread_table() : Vault(Int) do
+    Authority.must(Vault.open("_bastion_pubsub_spread"))
+  end
+
+  -- Some shard other than 0 of `topic` may hold a subscriber.
+  pfn spread(topic : String) : Bool do
+    Vault.has(spread_table(), topic)
+  end
+
+  -- Record that `topic` now places subscribers outside shard 0.  Called
+  -- BEFORE such a subscriber is added, so any broadcast that can see the
+  -- subscriber also sees the flag.
+  pfn mark_spread(topic : String) : Unit do
+    if spread(topic) do () else
+      let _ = Vault.put_new(spread_table(), topic, 1)
+      ()
     end
   end
 
@@ -596,6 +624,7 @@ mod Bastion.PubSub do
     let names = names_table()
     let locks = locks_table()
     let sk = shard_key(topic, k)
+    if k > 0 do mark_spread(topic) else () end
     lock(locks, sk)
     let s0 = current(topics, sk)
     let named = !(String.is_empty(key))
@@ -892,9 +921,12 @@ mod Bastion.PubSub do
   end
 
   -- Every non-empty shard's snapshot of `topic`, in shard order: what one
-  -- broadcast reads.
+  -- broadcast reads.  Before the topic has spread, only shard 0 can hold a
+  -- subscriber (see "Shards").
   pfn snapshots(topic : String) : List((Int, Bastion.TopicSubs.Subs(String -> String -> ()))) do
-    shard_snaps(topics_table(), topic, topic_shards(topic) - 1, Nil)
+    let n = topic_shards(topic)
+    let top = if n > 1 && spread(topic) do n - 1 else (if n > 0 do 0 else -1 end) end
+    shard_snaps(topics_table(), topic, top, Nil)
   end
 
   pfn live_total(snaps : List((Int, Bastion.TopicSubs.Subs(String -> String -> ())))) : {Int | _ >= 0} do
