@@ -63,7 +63,7 @@ variable "image" {
 variable "march_ref" {
   description = "Git ref (tag, branch or SHA) of the March toolchain to build on the droplets. It must contain the green-thread WebSocket runtime (march-language/march#1460) and WebSocket.send_queued (#1458). The default is the March main commit Bastion's .march-version pins. Written to the Ansible inventory; override later with `make provision MARCH_REF=...`."
   type        = string
-  default     = "f69c463709b6bd9d0b8ac25aba7e40d12ffc947d"
+  default     = "23b096cd333ce375a3eea477cc67eab59dc72db0"
 }
 
 variable "name_prefix" {

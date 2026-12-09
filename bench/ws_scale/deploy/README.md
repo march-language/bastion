@@ -121,8 +121,8 @@ Bastion's own `.march-version` pin is overwritten on the droplet's copy
 with the toolchain name so `forge deps` resolves it. `forge deps` needs
 network access to the forge registry.
 
-`march_ref` defaults to `f69c463709b6bd9d0b8ac25aba7e40d12ffc947d`, the March main commit that Bastion's
-`.march-version` pins (`main-f69c4637`). It has the green-thread WebSocket
+`march_ref` defaults to `23b096cd333ce375a3eea477cc67eab59dc72db0`, the March main commit that Bastion's
+`.march-version` pins (`main-23b096cd`). It has the green-thread WebSocket
 runtime, `send_queued` and `WebSocket.abort`. To test something else, pass
 `make up MARCH_REF=<tag, branch or SHA>` and the same ref to `make provision`,
 or set it in `terraform.tfvars`. Branches and tags are checked with
