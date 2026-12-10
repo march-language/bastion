@@ -120,10 +120,11 @@ mod Bastion.ChannelServer do
     let _ = WsLimit.current(limit_name)
     fn conn -> do
       if HttpServer.path(conn) == path do
-        -- No Sec-WebSocket-Key: the runtime drops the upgrade without running
-        -- the closure, so it must not take a slot.
-        if Option.is_none(HttpServer.get_req_header(conn, "sec-websocket-key")) do
-          HttpServer.send_resp(conn, 400, "missing Sec-WebSocket-Key")
+        -- A missing, empty or over-256-byte Sec-WebSocket-Key: the runtime
+        -- drops the upgrade without running the closure, so it must not take
+        -- a slot (WsLimit.valid_ws_key).
+        if !(WsLimit.valid_ws_key(HttpServer.get_req_header(conn, "sec-websocket-key"))) do
+          HttpServer.send_resp(conn, 400, "missing or invalid Sec-WebSocket-Key")
         else if WsLimit.acquire(limit_name, WsLimit.default_max()) do
           WebSocket.upgrade(conn, fn ws_sock -> run_socket(ws_sock, routes, limit_name))
         else

@@ -551,11 +551,11 @@ mod IslandSocket do
       if req_path == socket_path do
         match origin_allowed(conn, allowed) do
         true ->
-          -- The runtime drops an upgrade that carries no Sec-WebSocket-Key
-          -- without ever running the socket closure, so such a request must
-          -- not take a slot: a slot is only taken for an upgrade that will run.
-          if Option.is_none(HttpServer.get_req_header(conn, "sec-websocket-key")) do
-            HttpServer.send_resp(conn, 400, "missing Sec-WebSocket-Key")
+          -- The runtime drops an upgrade whose Sec-WebSocket-Key is missing,
+          -- empty or over 256 bytes without ever running the socket closure,
+          -- so such a request must not take a slot (WsLimit.valid_ws_key).
+          if !(WsLimit.valid_ws_key(HttpServer.get_req_header(conn, "sec-websocket-key"))) do
+            HttpServer.send_resp(conn, 400, "missing or invalid Sec-WebSocket-Key")
           else if WsLimit.acquire(limit_name, max_conns) do
             WebSocket.upgrade(conn, fn ws_sock -> run_socket(ws_sock, registry, limit_name))
           else

@@ -52,6 +52,29 @@
 -- inside the body, so subscriptions are dropped before the slot is released,
 -- on a panic as on a Close.
 --
+-- ## Upgrades the runtime drops (known limit)
+--
+-- A slot is taken in the plug, but given back only from inside the socket
+-- closure. When the runtime discards that closure without ever running it,
+-- the slot is never released. Bastion closes the case a client can trigger
+-- at will: an upgrade whose `Sec-WebSocket-Key` is missing, empty or longer
+-- than 256 bytes (the runtime's own rule, `valid_ws_key`) is answered 400
+-- before `acquire`, on both the island and the channel endpoint.
+--
+-- These drops remain, and each leaks one slot until the process restarts:
+--   * a wss:// connection that closes while its upgrade is still queued
+--     behind earlier pipelined responses;
+--   * the runtime failing to spawn the socket's handler (out of memory or
+--     threads);
+--   * a later plug in the pipeline rewriting the halted upgrade response, so
+--     the runtime never sees an upgrade.
+-- None of them is reachable by a well-behaved deployment at a rate that
+-- matters, but a long-lived process can drift towards its limit. Closing
+-- them needs the March runtime: either run a cancel callback when it drops
+-- an upgrade closure, or expose a live count of upgraded sockets that
+-- `WsLimit` can reconcile against. That follow-up is tracked on the March
+-- side; until then, keep the WebSocket plug last in the pipeline.
+--
 -- ## Vanished peers
 --
 -- A client that disappears without a FIN or RST (machine gone, network
@@ -157,6 +180,26 @@ mod Bastion.WsLimit do
   """
   fn hold(name : String, body : () -> Unit needs c) : Unit needs c do
     try_finally(fn _ -> body(), fn _ -> release(name))
+  end
+
+  doc """
+  True when `key` (the request's `Sec-WebSocket-Key` header, as
+  `HttpServer.get_req_header` returns it) is one the March runtime will
+  accept: present and 1 to 256 bytes long. This is the runtime's own rule
+  (`find_ws_key_header` takes the first header of that name, case ignored,
+  and the event loop and the pool worker both drop an upgrade whose value is
+  empty or longer than 256 bytes). The runtime drops such an upgrade without
+  running the socket closure, so the slot `acquire` took would never be given
+  back: endpoints answer 400 BEFORE acquiring.
+  """
+  fn valid_ws_key(key : Option(String)) : Bool do
+    match key do
+    None -> false
+    Some(k) -> do
+      let n = String.byte_size(k)
+      n > 0 && n <= 256
+    end
+    end
   end
 
   doc "How many slots the counter `name` currently holds."

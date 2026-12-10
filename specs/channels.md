@@ -163,6 +163,23 @@ WebSocket connections are supervised. When a connection actor crashes:
 
 During graceful shutdown (SIGTERM), Bastion sends a close frame to all WebSocket connections, giving clients time to reconnect to another node.
 
+### Upgrades the runtime drops (known limit)
+
+Each WebSocket endpoint takes a `WsLimit` slot in its plug and gives it back
+from inside the socket closure. If the March runtime discards that closure
+without running it, the slot leaks. The case a client controls is closed:
+both the channel and the island endpoint answer `400` to an upgrade whose
+`Sec-WebSocket-Key` is missing, empty or longer than 256 bytes (the runtime's
+own rule) before taking a slot.
+
+Three drops remain and leak one slot each until the process restarts: a
+wss:// connection that closes while its upgrade waits behind earlier
+pipelined responses, the runtime failing to spawn the socket's handler, and
+a later plug rewriting the halted upgrade response. Keep the WebSocket plug
+last in the pipeline. The fix belongs in March: a cancel callback run when
+an upgrade closure is dropped, or a runtime live count of upgraded sockets
+for `WsLimit` to reconcile against.
+
 ### Dead peers
 
 A client that vanishes without closing (machine gone, network dropped) is
