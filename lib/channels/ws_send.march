@@ -40,8 +40,9 @@ mod Bastion.WsSend do
   Queue `frame` on `ws_sock` without waiting for the peer. When the socket's
   queue refuses it (the peer is more than the queue cap behind, or the socket
   is closed), abort the connection with 1013 "send queue full" (see the
-  module header). Never parks on plain ws:// and never panics, so it is safe
-  inside a PubSub send_fn.
+  module header). Never parks, on ws:// or wss:// (both have a send queue
+  since march-language/march#1473), and never panics, so it is safe inside
+  a PubSub send_fn.
   """
   fn send(ws_sock : WsSocket, frame : WsFrame) : () do
     if WebSocket.send_queued(ws_sock, frame) do () else evict(ws_sock) end
