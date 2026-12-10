@@ -54,8 +54,20 @@ esac
 python3 -I load.py --n "$N" --ports "$PORTS" --host "$HOST" --procs "${PROCS:-1}" \
   --pushes "${PUSHES:-3}" ${SERVER_PID:+--server-pid "$SERVER_PID"} ${extra[@]+"${extra[@]}"} "$@" \
   2>&1 | tail -1 | tee "$OUT"
+status=${PIPESTATUS[0]}   # load.py's own exit status, not tee's
 
+# Stop the server: SIGTERM, then SIGKILL if it has not exited within 10 s
+# (as teardown.sh does), so a wedged server never hangs the run.
 if [ -n "$P" ]; then
   kill "$P" 2>/dev/null
+  for _ in $(seq 1 100); do
+    kill -0 "$P" 2>/dev/null || break
+    sleep 0.1
+  done
+  if kill -0 "$P" 2>/dev/null; then
+    echo "server $P still running 10 s after SIGTERM; sending SIGKILL" >&2
+    kill -9 "$P" 2>/dev/null
+  fi
   wait "$P" 2>/dev/null
 fi
+exit "$status"
