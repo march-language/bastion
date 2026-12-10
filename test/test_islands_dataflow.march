@@ -414,6 +414,32 @@ describe "IslandSocket shared push frames" do
   end
 end
 
+describe "IslandServer push exclusion" do
+  test "push_from_handle skips the excluded island subscription only" do
+    let reg = board_reg()
+    let (c1, _) = IslandSocket.process_msg_live_for_test(init_frame("b-1", "Board", "i3:h"), IslandSocket.empty_store(), reg, capture("i3h1"))
+    let got2 = Authority.must(Vault.open("_t_i3_h2"))
+    let other = Bastion.PubSub.subscribe_prepared("i3:h", "Board", fn (_e, p) -> p, fn f -> Vault.set(got2, "f", f))
+    Bastion.IslandServer.push_from_handle(other, "{\"n\":2}")
+    assert (Vault.get_or(got2, "f", "") == "")
+    assert (String.contains(Vault.get_or(frames(), "i3h1", ""), "\"state\":{\"n\":2}"))
+    Bastion.PubSub.unsubscribe_handle(other)
+    IslandSocket.unsubscribe_store(c1)
+  end
+
+  test "push_from skips a named subscription and still reaches islands" do
+    let reg = board_reg()
+    let (c1, _) = IslandSocket.process_msg_live_for_test(init_frame("b-1", "Board", "i3:n"), IslandSocket.empty_store(), reg, capture("i3n1"))
+    let got = Authority.must(Vault.open("_t_i3_n"))
+    Bastion.PubSub.subscribe("i3:n", "conn:abc:i3:n", fn (_e, p) -> Vault.set(got, "f", p))
+    Bastion.IslandServer.push_from("conn:abc:i3:n", "i3:n", "{\"n\":3}")
+    assert (Vault.get_or(got, "f", "") == "")
+    assert (String.contains(Vault.get_or(frames(), "i3n1", ""), "\"state\":{\"n\":3}"))
+    Bastion.PubSub.unsubscribe("i3:n", "conn:abc:i3:n")
+    IslandSocket.unsubscribe_store(c1)
+  end
+end
+
 -- ════════════════════════════════════════════════════════════════════════════
 -- 8. IslandSocket DataFlow-Aware Registry
 -- ════════════════════════════════════════════════════════════════════════════

@@ -3,10 +3,11 @@
 -- Provides the application-code API for pushing state updates to connected
 -- Server-mode islands and triggering re-renders across all subscribers.
 --
--- Under the hood this calls Bastion.PubSub.broadcast/4.  Every island instance
--- that was rendered with Islands.wrap_with_channel(..., ServerOwned, ...) and
--- whose JS runtime has called `init` registers a PubSub subscription on that
--- topic.  A push here fans out to every connected instance simultaneously.
+-- Under the hood this calls Bastion.PubSub.broadcast/3.  A connection whose
+-- JS runtime has called `init` for an island rendered with
+-- Islands.wrap_with_channel(..., ServerOwned, ...) holds a PubSub
+-- subscription on that topic (one per island module).  A push here reaches
+-- every connected instance.
 --
 -- ── Typical usage ──────────────────────────────────────────────────────────────
 --
@@ -28,11 +29,20 @@
 -- ── How it works ──────────────────────────────────────────────────────────────
 --
 --   1. The JS runtime sends an `init` message that includes a `channel` field.
---   2. IslandSocket subscribes the island instance to the PubSub topic, storing
---      a send_fn that captures the WS socket, island ID, and render function.
---   3. Calling IslandServer.push/2 broadcasts to that topic.
---   4. Each subscriber's send_fn fires, sending `render` + `state` WS frames to
---      the relevant browser connection.  No iteration over connections required.
+--   2. IslandSocket subscribes the connection to the PubSub topic, once per
+--      (topic, island module) however many instances of the module the
+--      connection holds (PubSub.subscribe_prepared, keyed by module). The
+--      subscription holds the module's render function and the connection's
+--      send function; it names no island and no connection.
+--   3. Calling IslandServer.push/2 broadcasts to that topic. The broadcast
+--      renders ONE push frame per module, on the calling task, before the
+--      fan-out: {"type":"push","topic":T,"module":M,"html":…,"state":…}.
+--   4. Every subscribed connection is sent that same frame (one frame for
+--      HTML and state together); the browser applies it to every instance of
+--      the module on the topic. No iteration over connections is needed.
+--
+-- A render that panics on the pushed state unwinds the caller of push, not a
+-- delivery worker (see PubSub, "Prepared subscriptions").
 
 mod Bastion.IslandServer do
 
@@ -47,8 +57,9 @@ mod Bastion.IslandServer do
 
   doc """
   Push a state update to every Server-mode island connected on the given
-  channel topic.  Each instance will re-render using its registered render
-  function and send `render` + `state` WebSocket frames to the browser.
+  channel topic.  Each subscribed island module is rendered once, on the
+  calling task, and every connection is sent one push frame carrying the
+  HTML and the state.
 
   topic      — the channel topic matching the `data-march-channel` attribute
   state_json — new state as a JSON string
@@ -61,22 +72,35 @@ mod Bastion.IslandServer do
   end
 
   doc """
-  Push a state update to all subscribers *except* one.
+  Push a state update to every subscriber of the topic *except* the NAMED
+  subscription `exclude_sub` (a sub_id registered with
+  `Bastion.PubSub.subscribe/3` or `subscribe_handle_named`), for example a
+  channel connection's `Bastion.Channel.sub_id(cc, topic)`.
 
-  Use this when the initiating client already has the new state (e.g. it just
-  sent it via channel_push) and does not need to receive it back.
-
-  exclude_sub — the PubSub sub_id to skip.  For islands the format is
-                "conn:<conn_id>:<island_id>", but callers can pass any
-                sub_id that was registered via Bastion.PubSub.subscribe/3.
+  Island sockets subscribe with unnamed handles, one per (topic, module) per
+  connection, so no sub_id names an island connection: for islands this is
+  `push`.  To skip one island subscription use `push_from_handle`.  (An
+  island's own `channel_push` already skips the sending connection.)
   """
   fn push_from(exclude_sub : String, topic : String, state_json : String) do
     PubSub.broadcast_from(exclude_sub, topic, push_event, state_json)
   end
 
   doc """
-  Return the number of island instances currently subscribed to a topic.
-  Useful in tests or admin dashboards to verify islands are connected.
+  Push a state update to every subscriber of the handle's topic except the
+  handle's own subscription.  Works with the handles island sockets and
+  `PubSub.subscribe_handle` / `subscribe_prepared` return.
+  """
+  fn push_from_handle(exclude : PubSub.Subscription, state_json : String) do
+    PubSub.broadcast_from_handle(exclude, push_event, state_json)
+  end
+
+  doc """
+  Return the number of PubSub subscriptions on a topic.  An island
+  connection holds one per island module on the topic, however many
+  instances of the module it shows, so with one module this counts
+  connections, not island instances; channel connections joined to the same
+  topic count too.
 
       let count = Bastion.IslandServer.subscriber_count("scoreboard:main")
   """
