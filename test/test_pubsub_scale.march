@@ -1164,4 +1164,31 @@ describe "PubSub reserved prepared-topic prefix" do
   end
 end
 
+describe "PubSub inert and reserved handles" do
+  test "broadcast_from_handle with an inert handle delivers nothing to the base topic" do
+    let got = Authority.must(Vault.open("_t_r3_inert"))
+    let real = PubSub.subscribe_handle("r3:alerts", fn (_e, p) -> Vault.set(got, "real", p))
+    -- "\x01prep:1:Xr3:alerts": a reserved name whose base is r3:alerts
+    let inert = PubSub.subscribe_handle_named(PubSub.prep_topic("r3:alerts", "X"), "conn:c:x", fn (_e, _p) -> ())
+    let inert2 = PubSub.subscribe_handle(PubSub.prep_topic("r3:alerts", "X"), fn (_e, _p) -> ())
+    PubSub.broadcast_from_handle(inert, "e", "injected")
+    PubSub.broadcast_from_handle(inert2, "e", "injected2")
+    assert (Vault.get_or(got, "real", "") == "")
+    PubSub.unsubscribe_handle(real)
+  end
+
+  test "unsubscribe and delivery_plan on a reserved topic are no-ops" do
+    let got = Authority.must(Vault.open("_t_r3_noop"))
+    let sub = PubSub.subscribe_prepared("r3:np", "K", fn (_e, p) -> p, fn f -> Vault.set(got, "f", f))
+    let dt = PubSub.prep_topic("r3:np", "K")
+    assert (PubSub.delivery_plan(dt) == Nil)
+    PubSub.unsubscribe(dt, "anything")
+    assert (PubSub.subscriber_count("r3:np") == 1)
+    PubSub.broadcast("r3:np", "e", "still")
+    assert (Vault.get_or(got, "f", "") == "still")
+    PubSub.unsubscribe_handle(sub)
+    assert (PubSub.subscriber_count("r3:np") == 0)
+  end
+end
+
 end

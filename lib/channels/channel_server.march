@@ -239,28 +239,37 @@ mod Bastion.ChannelServer do
       let topic_push_fn = fn (ev, payload_json) ->
         WsSend.send(ws_sock, TextFrame(make_push_frame(topic, ev, payload_json)))
       let cc = Channel.new_conn(topic, conn_id, topic_push_fn)
-      match find_route(routes, topic) do
-      None ->
-        send_reply(ws_sock, topic, "error", "{\"reason\":\"no_route\"}", ref)
+      match check_join(routes, cc, topic, params_json) do
+      Ok(joined_cc) ->
+        -- Register with PubSub so broadcasts reach this socket
+        let sub_fn = fn (ev, payload_json) ->
+          WsSend.send(ws_sock, TextFrame(make_push_frame(topic, ev, payload_json)))
+        let sub = PubSub.subscribe_handle_named(topic, Channel.sub_id(joined_cc, topic), sub_fn)
+        ConnSubs.track(conn_id, sub)
+        send_reply(ws_sock, topic, "ok", "{}", ref)
+        Cons((topic, Channel.with_sub(joined_cc, sub), sub), active_conns)
+      Err(reason) ->
+        send_reply(ws_sock, topic, "error",
+          reason_response(reason), ref)
         active_conns
-      Some(route) ->
-        match route do
-        ChannelRoute(_, join_fn, _) ->
-          match join_fn(cc, topic, params_json) do
-          Ok(joined_cc) ->
-            -- Register with PubSub so broadcasts reach this socket
-            let sub_fn = fn (ev, payload_json) ->
-              WsSend.send(ws_sock, TextFrame(make_push_frame(topic, ev, payload_json)))
-            let sub = PubSub.subscribe_handle_named(topic, Channel.sub_id(joined_cc, topic), sub_fn)
-            ConnSubs.track(conn_id, sub)
-            send_reply(ws_sock, topic, "ok", "{}", ref)
-            Cons((topic, Channel.with_sub(joined_cc, sub), sub), active_conns)
-          Err(reason) ->
-            send_reply(ws_sock, topic, "error",
-              reason_response(reason), ref)
-            active_conns
-          end
-        end
+      end
+    end
+  end
+
+  doc """
+  Decide a join of `topic`: `Err("reserved_topic")` for a topic reserved by
+  PubSub for prepared subscriptions (refused before any route's join_fn
+  runs, so no catch-all route can admit one), `Err("no_route")` when no
+  route matches, else what the route's join_fn returns. The socket replies
+  to an Err with `{"status":"error","response":{"reason":<reason>}}`.
+  """
+  fn check_join(routes : ChannelRoutes(Channel.ChannelConn) needs c, cc : Channel.ChannelConn needs c, topic : String, params_json : String) : Result(Channel.ChannelConn needs c, String) needs c do
+    if PubSub.reserved_topic(topic) do
+      Err("reserved_topic")
+    else
+      match find_route(routes, topic) do
+      None -> Err("no_route")
+      Some(ChannelRoute(_, join_fn, _)) -> join_fn(cc, topic, params_json)
       end
     end
   end

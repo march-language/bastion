@@ -754,10 +754,11 @@ mod Bastion.PubSub do
     add_sub(topic, n, handle_shard(topic, n), "", false, send_fn)
   end
 
-  -- The handle a refused subscribe returns: subscribed to nothing.
-  -- unsubscribe_handle and broadcast_from_handle ignore it (id < 0).
-  pfn inert_sub(topic : String) : Subscription do
-    Subscription(topic, -1, -1, -1, 0)
+  -- The handle a refused subscribe returns: subscribed to nothing, on no
+  -- topic. unsubscribe_handle and broadcast_from_handle ignore it (id < 0);
+  -- its topic is "" so nothing can derive a real topic from it.
+  pfn inert_sub(_topic : String) : Subscription do
+    Subscription("", -1, -1, -1, 0)
   end
 
   -- The shard for a new handle of an n-shard topic: 0 while shard 0 has
@@ -1118,7 +1119,16 @@ mod Bastion.PubSub do
   """
   fn broadcast_from_handle(sub : Subscription, event : String, payload_json : String) : Unit do
     match sub do
-    Subscription(t, id, _, _, _) -> deliver_all(base_topic(t), id, event, payload_json)
+    Subscription(t, id, _, _, _) ->
+      -- An inert handle (a refused subscribe) broadcasts nothing: stripping
+      -- the prefix of a reserved name it was asked for would hand a caller
+      -- the base topic of its choice.  A real handle on a reserved topic
+      -- comes only from subscribe_prepared, so its base is its own topic.
+      if id < 0 do () else
+        if reserved_topic(t) && Option.is_none(split_prep_topic(t)) do () else
+          deliver_all(base_topic(t), id, event, payload_json)
+        end
+      end
     end
   end
 
