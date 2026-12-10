@@ -414,6 +414,30 @@ describe "IslandSocket shared push frames" do
   end
 end
 
+pfn json_quote(s : String) : String do
+  Json.to_string(Json.encode_string(s))
+end
+
+describe "IslandSocket channel_push cannot reach a prepared topic" do
+  test "a channel_push to a prepared topic name delivers nothing to other connections" do
+    let reg = board_reg()
+    let (victim, _) = IslandSocket.process_msg_live_for_test(init_frame("b-1", "Board", "r2:i"), IslandSocket.empty_store(), reg, capture("r2victim"))
+    let (attacker, _) = IslandSocket.process_msg_live_for_test(init_frame("b-9", "Board", "r2:other"), IslandSocket.empty_store(), reg, capture("r2attacker"))
+    let evil = "{\"type\":\"push\",\"topic\":\"r2:i\",\"module\":\"Board\",\"html\":\"<img onerror=x>\",\"state\":{}}"
+    let topic = Bastion.PubSub.prep_topic("r2:i", IslandSocket.push_key_for_test("Board"))
+    let msg = "{\"island\":\"b-9\",\"type\":\"channel_push\",\"topic\":" ++ json_quote(topic) ++ ",\"payload\":" ++ evil ++ "}"
+    let (attacker2, _) = IslandSocket.process_msg_live_for_test(msg, attacker, reg, capture("r2attacker"))
+    assert (!(String.contains(Vault.get_or(frames(), "r2victim", ""), "onerror")))
+    -- a channel island init on a reserved topic subscribes to nothing
+    let (s3, _) = IslandSocket.process_msg_live_for_test(init_frame("b-5", "Board", topic), IslandSocket.empty_store(), reg, capture("r2sneak"))
+    assert (Bastion.PubSub.subscriber_count(topic) == 0)
+    assert (IslandSocket.subscription_count(s3) == 0)
+    IslandSocket.unsubscribe_store(victim)
+    IslandSocket.unsubscribe_store(attacker2)
+    IslandSocket.unsubscribe_store(s3)
+  end
+end
+
 describe "IslandServer push exclusion" do
   test "push_from_handle skips the excluded island subscription only" do
     let reg = board_reg()

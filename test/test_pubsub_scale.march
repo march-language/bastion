@@ -1126,4 +1126,42 @@ describe "PubSub sub_id names" do
   end
 end
 
+describe "PubSub reserved prepared-topic prefix" do
+  test "broadcast to a prepared topic's name reaches no prepared subscriber" do
+    let got = Authority.must(Vault.open("_t_r2_bcast"))
+    let sub = PubSub.subscribe_prepared("r2:b", "K", fn (_e, p) -> "framed:" ++ p, fn f -> Vault.set(got, "f", f))
+    let dt = PubSub.prep_topic("r2:b", "K")
+    PubSub.broadcast(dt, "e", "<evil>")
+    PubSub.broadcast_from("x", dt, "e", "<evil2>")
+    assert (Vault.get_or(got, "f", "") == "")
+    PubSub.broadcast("r2:b", "e", "ok")
+    assert (Vault.get_or(got, "f", "") == "framed:ok")
+    PubSub.unsubscribe_handle(sub)
+  end
+
+  test "subscribing to a prepared topic's name is refused" do
+    let got = Authority.must(Vault.open("_t_r2_sub"))
+    let dt = PubSub.prep_topic("r2:s", "K")
+    PubSub.subscribe(dt, "spy", fn (_e, p) -> Vault.set(got, "named", p))
+    let h = PubSub.subscribe_handle(dt, fn (_e, p) -> Vault.set(got, "handle", p))
+    let hn = PubSub.subscribe_handle_named(dt, "spy2", fn (_e, p) -> Vault.set(got, "hnamed", p))
+    let sp = PubSub.subscribe_prepared(dt, "K", fn (_e, p) -> p, fn f -> Vault.set(got, "prep", f))
+    let real = PubSub.subscribe_prepared("r2:s", "K", fn (_e, p) -> "framed:" ++ p, fn f -> Vault.set(got, "real", f))
+    PubSub.broadcast("r2:s", "e", "z")
+    assert (Vault.get_or(got, "real", "") == "framed:z")
+    assert (Vault.get_or(got, "named", "") == "")
+    assert (Vault.get_or(got, "handle", "") == "")
+    assert (Vault.get_or(got, "hnamed", "") == "")
+    assert (Vault.get_or(got, "prep", "") == "")
+    assert (PubSub.subscriber_count(dt) == 0)
+    assert (PubSub.reserved_topic(dt))
+    assert (!(PubSub.reserved_topic("r2:s")))
+    PubSub.unsubscribe_handle(h)
+    PubSub.unsubscribe_handle(hn)
+    PubSub.unsubscribe_handle(sp)
+    PubSub.unsubscribe_handle(real)
+    assert (PubSub.subscriber_count("r2:s") == 0)
+  end
+end
+
 end

@@ -744,8 +744,20 @@ mod Bastion.PubSub do
   send_fn — fn(event)(payload_json) called on each broadcast to this topic
   """
   fn subscribe_handle(topic : String, send_fn : String -> String -> () needs c) : Subscription needs c do
+    if reserved_topic(topic) do inert_sub(topic) else add_handle(topic, send_fn) end
+  end
+
+  -- subscribe_handle without the reserved-topic check: the only way onto a
+  -- prepared topic, used by subscribe_prepared.
+  pfn add_handle(topic : String, send_fn : String -> String -> ()) : Subscription do
     let n = frozen_shards()
     add_sub(topic, n, handle_shard(topic, n), "", false, send_fn)
+  end
+
+  -- The handle a refused subscribe returns: subscribed to nothing.
+  -- unsubscribe_handle and broadcast_from_handle ignore it (id < 0).
+  pfn inert_sub(topic : String) : Subscription do
+    Subscription(topic, -1, -1, -1, 0)
   end
 
   -- The shard for a new handle of an n-shard topic: 0 while shard 0 has
@@ -776,12 +788,14 @@ mod Bastion.PubSub do
   still reach it.
   """
   fn unsubscribe_handle(sub : Subscription) : Unit do
-    remove_handle(sub)
     match sub do
-    Subscription(t, _, _, _, _) ->
-      match split_prep_topic(t) do
-      Some((topic, key)) -> drop_prep_if_empty(topic, key, t)
-      None -> ()
+    Subscription(t, id, _, _, _) ->
+      if id < 0 do () else
+        remove_handle(sub)
+        match split_prep_topic(t) do
+        Some((topic, key)) -> drop_prep_if_empty(topic, key, t)
+        None -> ()
+        end
       end
     end
   end
@@ -831,9 +845,11 @@ mod Bastion.PubSub do
   An existing subscription under the same name is replaced.
   """
   fn subscribe_handle_named(topic : String, sub_id : String, send_fn : String -> String -> () needs c) : Subscription needs c do
-    let key = name_key(topic, sub_id)
-    let n = frozen_shards()
-    add_sub(topic, n, name_shard(key, n), key, true, send_fn)
+    if reserved_topic(topic) do inert_sub(topic) else
+      let key = name_key(topic, sub_id)
+      let n = frozen_shards()
+      add_sub(topic, n, name_shard(key, n), key, true, send_fn)
+    end
   end
 
   doc """
@@ -845,10 +861,12 @@ mod Bastion.PubSub do
   If sub_id is already subscribed, the old send_fn is replaced.
   """
   fn subscribe(topic : String, sub_id : String, send_fn : String -> String -> () needs c) : Unit needs c do
-    let key = name_key(topic, sub_id)
-    let n = frozen_shards()
-    let _ = add_sub(topic, n, name_shard(key, n), key, false, send_fn)
-    ()
+    if reserved_topic(topic) do () else
+      let key = name_key(topic, sub_id)
+      let n = frozen_shards()
+      let _ = add_sub(topic, n, name_shard(key, n), key, false, send_fn)
+      ()
+    end
   end
 
   -- Drop the side-table entry `key` of `topic` and its subscriber.  The read
@@ -885,7 +903,7 @@ mod Bastion.PubSub do
   Unsubscribe from a topic.  No-op if sub_id is not registered.
   """
   fn unsubscribe(topic : String, sub_id : String) : Unit do
-    unsubscribe_key(topic, name_key(topic, sub_id))
+    if reserved_topic(topic) do () else unsubscribe_key(topic, name_key(topic, sub_id)) end
   end
 
   doc """
@@ -962,6 +980,20 @@ mod Bastion.PubSub do
     prep_prefix ++ int_to_string(String.byte_size(key)) ++ ":" ++ key ++ topic
   end
 
+  doc """
+  True for a topic name reserved for prepared subscriptions (it starts with
+  the internal prefix). Every public entry point that takes a topic refuses
+  one (a subscribe returns a handle subscribed to nothing, a broadcast sends
+  nothing, a count is 0): such a topic is reached only through
+  `subscribe_prepared` and the broadcast to its base topic, never by name.
+  Without this, a client that names a topic (an island's `channel_push`)
+  could send its own payload to the subscribers of a prepared topic, which
+  forward it to the browser as a finished push frame.
+  """
+  fn reserved_topic(topic : String) : Bool do
+    String.starts_with(topic, prep_prefix)
+  end
+
   -- (topic, key) behind a prepared topic; None for any other topic.
   pfn split_prep_topic(t : String) : Option((String, String)) do
     if String.starts_with(t, prep_prefix) do
@@ -1015,9 +1047,11 @@ mod Bastion.PubSub do
   `subscriber_count(topic)` counts prepared subscribers too.
   """
   fn subscribe_prepared(topic : String, key : String, prepare : String -> String -> String needs c, send_fn : String -> () needs c) : Subscription needs c do
-    let sub = subscribe_handle(prep_topic(topic, key), fn (_event, frame) -> send_fn(frame))
-    ensure_prep(topic, key, prepare)
-    sub
+    if reserved_topic(topic) do inert_sub(topic) else
+      let sub = add_handle(prep_topic(topic, key), fn (_event, frame) -> send_fn(frame))
+      ensure_prep(topic, key, prepare)
+      sub
+    end
   end
 
   @[no_warn_race]
@@ -1221,7 +1255,8 @@ mod Bastion.PubSub do
   task instead.)  Introspection for tests.
   """
   fn delivery_plan(topic : String) : List(List((Int, Int, Int))) do
-    List.map(groups(snapshots(topic)), fn g ->
+    let snaps = if reserved_topic(topic) do Nil else snapshots(topic) end
+    List.map(groups(snaps), fn g ->
       List.map(g, fn p ->
         let (k, _, lo, hi) = p
         (k, lo, hi)))
@@ -1260,6 +1295,10 @@ mod Bastion.PubSub do
   -- out.  Subscriber ids are unique across topics (one global counter), so
   -- `exclude` applies to all of them.
   pfn deliver_all(topic : String, exclude : Int, event : String, payload_json : String) : Unit do
+    if reserved_topic(topic) do () else deliver_unreserved(topic, exclude, event, payload_json) end
+  end
+
+  pfn deliver_unreserved(topic : String, exclude : Int, event : String, payload_json : String) : Unit do
     let prepared = prepare_frames(preps(topic), topic, event, payload_json, Nil)
     deliver_snaps(snapshots(topic), exclude, event, payload_json)
     List.each(prepared, fn sf ->
@@ -1307,6 +1346,10 @@ mod Bastion.PubSub do
 
   doc "Return the number of active subscribers for a topic, prepared ones included, in O(shards x (1 + prepared keys))."
   fn subscriber_count(topic : String) : {Int | _ >= 0} do
+    if reserved_topic(topic) do 0 else count_unreserved(topic) end
+  end
+
+  pfn count_unreserved(topic : String) : {Int | _ >= 0} do
     let n = List.fold_left(preps(topic), live_total(snapshots(topic)), fn (acc, e) ->
       let (key, _) = e
       acc + live_total(snapshots(prep_topic(topic, key))))

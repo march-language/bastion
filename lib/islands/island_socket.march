@@ -486,7 +486,7 @@ mod IslandSocket do
   pfn acquire(out : String -> Unit, ck : String, store : IslandState, id : String) : IslandState do
     match get_island(store, id) do
     Some(IslandEntry(module_name, Some(handler), _, topic)) ->
-      if String.is_empty(topic) do
+      if String.is_empty(topic) || PubSub.reserved_topic(topic) do
         store
       else
         let key = (topic, module_name)
@@ -712,7 +712,9 @@ mod IslandSocket do
     -- server-side island state.
     "channel_push" -> do
       let topic = json_string_field(msg, "topic")
-      if !(String.is_empty(topic)) do
+      -- A topic reserved for prepared subscriptions is refused here too
+      -- (PubSub refuses it as well): a client must never reach one by name.
+      if !(String.is_empty(topic)) && !(PubSub.reserved_topic(topic)) do
         match store_sub(store, (topic, island_module(store, island_id))) do
         Some(sub) -> PubSub.broadcast_from_handle(sub, "island_state", extract_payload(msg))
         None -> PubSub.broadcast(topic, "island_state", extract_payload(msg))
@@ -936,6 +938,11 @@ mod IslandSocket do
   """
   fn process_msg_live_for_test(text : String, store : IslandState needs c, registry : Registry needs c, out : String -> Unit needs c) : ((IslandState needs c), List(String)) needs c do
     handle_frame(out, "", text, store, registry)
+  end
+
+  doc "The PubSub prepared-subscription key the live socket uses for `module_name` (test introspection)."
+  fn push_key_for_test(module_name : String) : String do
+    module_name
   end
 
   -- Extract the render function from an IslandHandler.
