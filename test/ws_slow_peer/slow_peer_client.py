@@ -97,6 +97,8 @@ async def main(port):
             readers.append(await connect(port, i, False))
     subs0 = int(await loop.run_in_executor(None, http_get, port, "/subs"))
     check(subs0 == R + 1, f"{R + 1} sockets subscribed (server says {subs0})")
+    slots0 = int(await loop.run_in_executor(None, http_get, port, "/slots"))
+    check(slots0 == R + 1, f"{R + 1} sockets hold {R + 1} WsLimit slots (server says {slots0})")
 
     last = [0] * R
     order_errors = []
@@ -163,6 +165,14 @@ async def main(port):
         await asyncio.sleep(0.1)
         subs1 = int(await loop.run_in_executor(None, http_get, port, "/subs"))
     check(subs1 == R, f"only the {R} readers stay subscribed (server says {subs1})")
+    # Eviction ends the slow peer's socket loop, so its WsLimit slot is given
+    # back too, not only its subscription.
+    slots1 = int(await loop.run_in_executor(None, http_get, port, "/slots"))
+    deadline = time.time() + 5
+    while slots1 != R and time.time() < deadline:
+        await asyncio.sleep(0.1)
+        slots1 = int(await loop.run_in_executor(None, http_get, port, "/slots"))
+    check(slots1 == R, f"the evicted slow peer's WsLimit slot is released: {R} slots held (server says {slots1})")
     for t in tasks:
         t.cancel()
     for _, w2 in readers:
