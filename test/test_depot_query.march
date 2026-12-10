@@ -1,0 +1,119 @@
+-- Depot.Middleware.query_with_telemetry / batch_with_telemetry run SQL on the
+-- request's checked-out connection.  The connection here is a stand-in SQLite
+-- dispatch record, so the tests need no database: it answers each query with
+-- one row holding the SQL it was given, and fails any query whose SQL is "BAD".
+mod TestDepotQuery do
+
+  needs IO.NetListen, IO.NetConnect, IO.Clock, IO.Mut, IO.Random, IO.Spawn, IO.Console, IO.FileRead, IO.FileWrite, IO.Process
+
+  import HttpServer
+  import Depot.Middleware
+  import Bastion.Telemetry
+  import Bastion.Test.Conn
+
+  pfn echo(sql : String) do
+    if sql == "BAD" do Err("syntax error at BAD")
+    else Ok({ columns: ["sql"], rows: [[Some(sql)]], tag: "SELECT 1" })
+    end
+  end
+
+  pfn fake_db(key : String) do
+    SqliteConn({
+      key: key,
+      exec: fn (sql, _params) -> echo(sql),
+      query: fn sql -> echo(sql),
+      dialect: "sqlite"
+    })
+  end
+
+  -- A request whose assigns point at `fake_db`, as with_pool/2 would leave it.
+  pfn conn_with_db(key : String) do
+    let table : Vault(DbConn) = Authority.must(Vault.open("_bastion_db_conn"))
+    let _ = Vault.set(table, key, fake_db(key))
+    HttpServer.assign(Bastion.Test.Conn.build_conn("GET", "/"), "_db_request_key", key)
+  end
+
+  pfn cell(r) do
+    match r do
+    Ok(res) ->
+      match res.rows do
+      [[Some(v)]] -> v
+      _ -> "?"
+      end
+    Err(e) -> "err:" ++ e
+    end
+  end
+
+  pfn events_table() : Vault(List(String)) do
+    Authority.must(Vault.open("test_depot_query_events"))
+  end
+
+  @[no_warn_race]
+  pfn record_events(id : String) do
+    let _ = Vault.set(events_table(), "events", [])
+    Bastion.Telemetry.attach(id, [["bastion", "depot"]], fn (name, _ms, _md) ->
+      let seen = Vault.get_or(events_table(), "events", [])
+      let _ = Vault.set(events_table(), "events", List.append(seen, [String.join(name, ".")]))
+      ()
+    )
+  end
+
+  pfn recorded(id : String) do
+    let _ = Bastion.Telemetry.detach(id)
+    Vault.get_or(events_table(), "events", [])
+  end
+
+  describe "Depot.Middleware.query_with_telemetry" do
+    test "runs the query on the request's connection" do
+      let conn = conn_with_db("q1")
+      assert cell(Depot.Middleware.query_with_telemetry(conn, "SELECT 1", Nil)) == "SELECT 1"
+    end
+    test "returns the query's error" do
+      let conn = conn_with_db("q2")
+      assert cell(Depot.Middleware.query_with_telemetry(conn, "BAD", Nil)) == "err:syntax error at BAD"
+    end
+    test "without a checked-out connection it errors" do
+      let conn = Bastion.Test.Conn.build_conn("GET", "/")
+      assert cell(Depot.Middleware.query_with_telemetry(conn, "SELECT 1", Nil)) == "err:no db connection"
+    end
+    test "emits start, stop and, on error, exception" do
+      let conn = conn_with_db("q3")
+      let _ = record_events("q3")
+      let _ = Depot.Middleware.query_with_telemetry(conn, "BAD", Nil)
+      assert recorded("q3") == ["bastion.depot.query.start", "bastion.depot.query.stop", "bastion.depot.query.exception"]
+    end
+  end
+
+  describe "Depot.Middleware.batch_with_telemetry" do
+    test "returns one result per query, in order" do
+      let conn = conn_with_db("b1")
+      let queries = [("SELECT 1", Nil), ("BAD", Nil), ("SELECT 3", Nil)]
+      match Depot.Middleware.batch_with_telemetry(conn, queries) do
+      Err(e) -> assert e == "a batch result"
+      Ok(results) ->
+        assert List.map(results, cell) == ["SELECT 1", "err:syntax error at BAD", "SELECT 3"]
+      end
+    end
+    test "an empty batch returns no results" do
+      let conn = conn_with_db("b2")
+      match Depot.Middleware.batch_with_telemetry(conn, Nil) do
+      Err(e) -> assert e == "an empty result"
+      Ok(results) -> assert List.length(results) == 0
+      end
+    end
+    test "without a checked-out connection it errors" do
+      let conn = Bastion.Test.Conn.build_conn("GET", "/")
+      match Depot.Middleware.batch_with_telemetry(conn, [("SELECT 1", Nil)]) do
+      Err(e) -> assert e == "no db connection"
+      Ok(_) -> assert false
+      end
+    end
+    test "emits one start and one stop for the whole batch" do
+      let conn = conn_with_db("b3")
+      let _ = record_events("b3")
+      let _ = Depot.Middleware.batch_with_telemetry(conn, [("SELECT 1", Nil), ("SELECT 2", Nil)])
+      assert recorded("b3") == ["bastion.depot.batch.start", "bastion.depot.batch.stop"]
+    end
+  end
+
+end
