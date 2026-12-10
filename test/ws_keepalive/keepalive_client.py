@@ -20,6 +20,8 @@ shell's trap can delete it however this script ends.
 """
 import os, re, subprocess, sys, time
 
+sys.dont_write_bytecode = True   # importing panic_client must not leave __pycache__ in test/
+
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ws_panic"))
 import panic_client as pc  # noqa: E402  (protocol helpers: upgrade, stats, Channel, Island)
 

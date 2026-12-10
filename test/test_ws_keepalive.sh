@@ -86,7 +86,7 @@ env -u MARCH_WS_OS_THREADS \
   PORT="$port" "$bin" > "$tmp/server.log" 2>&1 &
 pid=$!
 for _ in $(seq 1 100); do nc -z 127.0.0.1 "$port" 2>/dev/null && break; sleep 0.1; done
-if ! python3 -I "$here/ws_keepalive/keepalive_client.py" "$port" "$rules"; then
+if ! python3 -I -B "$here/ws_keepalive/keepalive_client.py" "$port" "$rules"; then
   status=1
   echo "--- server log ---"; tail -20 "$tmp/server.log"
 fi
