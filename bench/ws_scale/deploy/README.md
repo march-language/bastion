@@ -121,10 +121,11 @@ Bastion's own `.march-version` pin is overwritten on the droplet's copy
 with the toolchain name so `forge deps` resolves it. `forge deps` needs
 network access to the forge registry.
 
-`march_ref` defaults to `865a7a9ac3a335e8760215301a93f65be89e9855`, the March main commit that Bastion's
-`.march-version` pins (`main-865a7a9a`). It has the green-thread WebSocket
-runtime, `send_queued`, `WebSocket.abort` and TCP keepalive on upgraded
-WebSockets (march-language/march#1470). To test something else, pass
+`march_ref` defaults to `80d6af8d8e5ab938cde4cb83038f800b3fae9261`, the March main commit that Bastion's
+`.march-version` pins (`main-80d6af8d`). It has the green-thread WebSocket
+runtime, `send_queued`, `WebSocket.abort`, TCP keepalive on upgraded
+WebSockets (march-language/march#1470) and the per-socket send queue on
+wss:// (march-language/march#1473). To test something else, pass
 `make up MARCH_REF=<tag, branch or SHA>` and the same ref to `make provision`,
 or set it in `terraform.tfvars`. Branches and tags are checked with
 `git ls-remote` before any droplet is created; a full or short commit SHA skips

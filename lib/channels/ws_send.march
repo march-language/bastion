@@ -27,10 +27,11 @@
 --
 -- ## wss://
 --
--- Over TLS `send_queued` behaves like `send_frame` (stdlib/websocket.march):
--- it may park the caller and the byte cap does not apply, so a slow wss://
--- peer can still stall a broadcaster.  Plain ws:// (TLS terminated by a
--- proxy in front of Bastion) never parks.
+-- Same as ws://.  Since march-language/march#1473 a wss:// socket has the
+-- same per-socket send queue: each frame is encrypted as it is queued, so
+-- `send_queued` never parks and refuses at the byte cap, and eviction works
+-- the same way.  (Before that, over TLS it could park the caller and had no
+-- cap.)
 
 mod Bastion.WsSend do
   needs IO.WebSocket
