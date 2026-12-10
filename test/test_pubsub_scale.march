@@ -1028,4 +1028,71 @@ describe "PubSubScale" do
   end
 end
 
+describe "PubSub prepared subscriptions" do
+  test "prepare runs once per broadcast, and every subscriber gets its String" do
+    let c = cells("_t_prep_once")
+    let got = Authority.must(Vault.open("_t_prep_once_got"))
+    let prepare = fn (ev, p) ->
+      let _ = Vault.incr(c, "prepared", 1)
+      ev ++ "|" ++ p
+    let subs = List.map(List.range(0, 600), fn i ->
+      PubSub.subscribe_prepared("prep:once", "K", prepare, fn frame ->
+        Vault.set(got, int_to_string(i), frame)))
+    assert (PubSub.subscriber_count("prep:once") == 600)
+    PubSub.broadcast("prep:once", "e", "p1")
+    assert (Vault.get_or(c, "prepared", 0) == 1)
+    assert (List.all(List.range(0, 600), fn i -> Vault.get_or(got, int_to_string(i), "") == "e|p1"))
+    List.each(subs, fn sub -> PubSub.unsubscribe_handle(sub))
+    assert (PubSub.subscriber_count("prep:once") == 0)
+    -- with no subscriber left, nothing is prepared
+    PubSub.broadcast("prep:once", "e", "p2")
+    assert (Vault.get_or(c, "prepared", 0) == 1)
+  end
+
+  test "one prepare per key; plain subscribers get the raw payload" do
+    let got = Authority.must(Vault.open("_t_prep_keys"))
+    let a = PubSub.subscribe_prepared("prep:keys", "A", fn (_e, p) -> "A:" ++ p, fn f -> Vault.set(got, "a", f))
+    let b = PubSub.subscribe_prepared("prep:keys", "B", fn (_e, p) -> "B:" ++ p, fn f -> Vault.set(got, "b", f))
+    let plain = PubSub.subscribe_handle("prep:keys", fn (_e, p) -> Vault.set(got, "plain", p))
+    assert (PubSub.subscriber_count("prep:keys") == 3)
+    PubSub.broadcast("prep:keys", "e", "x")
+    assert (Vault.get_or(got, "a", "") == "A:x")
+    assert (Vault.get_or(got, "b", "") == "B:x")
+    assert (Vault.get_or(got, "plain", "") == "x")
+    PubSub.unsubscribe_handle(a)
+    PubSub.unsubscribe_handle(b)
+    PubSub.unsubscribe_handle(plain)
+    assert (PubSub.subscriber_count("prep:keys") == 0)
+  end
+
+  test "broadcast_from_handle on a prepared handle skips only that subscriber" do
+    let got = Authority.must(Vault.open("_t_prep_from"))
+    let s1 = PubSub.subscribe_prepared("prep:from", "K", fn (_e, p) -> p, fn f -> Vault.set(got, "1", f))
+    let s2 = PubSub.subscribe_prepared("prep:from", "K", fn (_e, p) -> p, fn f -> Vault.set(got, "2", f))
+    let s3 = PubSub.subscribe_handle("prep:from", fn (_e, p) -> Vault.set(got, "3", p))
+    PubSub.broadcast_from_handle(s1, "e", "y")
+    assert (Vault.get_or(got, "1", "") == "")
+    assert (Vault.get_or(got, "2", "") == "y")
+    assert (Vault.get_or(got, "3", "") == "y")
+    PubSub.unsubscribe_handle(s1)
+    PubSub.unsubscribe_handle(s2)
+    PubSub.unsubscribe_handle(s3)
+  end
+
+  test "the key's entry goes with its last subscriber; a new one brings its own prepare" do
+    let got = Authority.must(Vault.open("_t_prep_life"))
+    let s1 = PubSub.subscribe_prepared("prep:life", "K", fn (_e, p) -> "old:" ++ p, fn f -> Vault.set(got, "f", f))
+    PubSub.unsubscribe_handle(s1)
+    let s2 = PubSub.subscribe_prepared("prep:life", "K", fn (_e, p) -> "new:" ++ p, fn f -> Vault.set(got, "f", f))
+    PubSub.broadcast("prep:life", "e", "z")
+    assert (Vault.get_or(got, "f", "") == "new:z")
+    PubSub.unsubscribe_handle(s2)
+  end
+
+  test "prepared topics of distinct (topic, key) pairs never collide" do
+    assert (PubSub.prep_topic("a", "b:c") != PubSub.prep_topic("a:b", "c"))
+    assert (PubSub.prep_topic("ab", "c") != PubSub.prep_topic("a", "bc"))
+  end
+end
+
 end

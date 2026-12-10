@@ -11,7 +11,9 @@
 # lower the endpoint's slot count and the topic's subscriber count by exactly
 # the panicked connections, keep broadcasts reaching the survivors, and leave
 # no per-connection record behind; LIMIT + 5 panics in a row must not fill
-# the limit. This has to be a compiled server: under the forge --test harness
+# the limit; and a render that panics on a channel_push payload broadcast to
+# more than 512 island subscribers (delivery workers) closes only the
+# sender's connection. This has to be a compiled server: under the forge --test harness
 # a panic jumps to the harness, not to the handler's try_finally.
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -35,6 +37,8 @@ if ! MARCH_LIB_PATH="$dirs" "$MARCH_BIN" --compile -o "$bin" "$here/ws_panic/pan
   echo "FAIL: compile"; exit 1
 fi
 
+# The render-panic check holds 600 sockets open (client and server).
+ulimit -n 4096 2>/dev/null || ulimit -n 2048 2>/dev/null || true
 status=0
 port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
 echo "=== server on :$port (limit $LIMIT) ==="

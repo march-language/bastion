@@ -749,43 +749,18 @@ mod IslandSocket do
 
   -- Subscribe this connection to (topic, module). Every broadcast to the
   -- topic is a state update for every island of the module: send one push
-  -- frame. Each subscriber's send_fn gets the same frame String from the
-  -- push cache, so a broadcast to N connections renders and escapes once.
+  -- frame. The frame is a prepared PubSub frame keyed by module: the
+  -- broadcast renders it ONCE, on the broadcasting task before the fan-out,
+  -- and every subscriber's send_fn (delivery workers included, above 512
+  -- subscribers) is handed the same finished String. The user's render
+  -- never runs on a delivery worker, so a render that panics on a payload
+  -- (a client's channel_push carries the client's payload) unwinds the
+  -- broadcaster -- for channel_push, the sending connection only -- and
+  -- cannot exit the process.
   pfn subscribe_push(out : String -> Unit, topic : String, module_name : String, render_fn : String -> String) : Bastion.PubSub.Subscription do
-    PubSub.subscribe_handle(topic, fn (_event, payload_json) ->
-      out(push_frame_cached(topic, module_name, render_fn, payload_json)))
-  end
-
-  -- Vault table: "module|topic" (module names cannot contain |) → (payload_json, frame) of the last push.
-  let push_cache_table = "_bastion_island_push_cache"
-
-  -- Long enough to cover one fan-out; short so idle topics don't pin frames.
-  let push_cache_ttl_secs = 2
-
-  pfn push_cache() : Vault((String, String)) do
-    Authority.must(Vault.open(push_cache_table))
-  end
-
-  -- The push frame for `payload_json` on (topic, module): the cached String
-  -- when the last push there carried the same payload, else a fresh one.
-  pfn push_frame_cached(topic : String, module_name : String, render_fn : String -> String, payload_json : String) : String do
-    let table = push_cache()
-    let key = module_name ++ "|" ++ topic
-    match Vault.get(table, key) do
-    Some((cached_payload, cached_frame)) ->
-      if cached_payload == payload_json do
-        cached_frame
-      else
-        push_and_cache(table, key, topic, module_name, render_fn, payload_json)
-      end
-    None -> push_and_cache(table, key, topic, module_name, render_fn, payload_json)
-    end
-  end
-
-  pfn push_and_cache(table : Vault((String, String)), key : String, topic : String, module_name : String, render_fn : String -> String, payload_json : String) : String do
-    let frame = make_push_json(topic, module_name, render_fn(payload_json), payload_json)
-    let _ = Vault.set_ttl(table, key, (payload_json, frame), push_cache_ttl_secs)
-    frame
+    PubSub.subscribe_prepared(topic, module_name,
+      fn (_event, payload_json) -> make_push_json(topic, module_name, render_fn(payload_json), payload_json),
+      fn frame -> out(frame))
   end
 
   -- Send all responses as ONE frame: a single object as-is, several as a

@@ -13,6 +13,12 @@ For the channel socket (/chan) and the island socket (/ws) in turn:
   4. LIMIT + 5 connections open, subscribe and panic one after another; the
      next upgrade must still be admitted (a leaked slot per panic would make
      it 503).
+  6. BIG (600) island sockets on /wsbig subscribe to topic "big"; one sends
+     a channel_push whose payload makes the module's render panic. More than
+     512 subscribers means the broadcast fans out on delivery workers; the
+     render must run once on the sender's task, so only the sender's
+     connection closes, the server stays up, and a later push reaches the
+     other BIG - 1.
   5. LIMIT connections held open at once: the next upgrade gets 503. The
      server records LIMIT with WsLimit.set_default_max AFTER building both
      plugs, as BastionServer.start_plug does with Opts.max_ws_connections, so
@@ -271,6 +277,69 @@ def check_limit_enforced(port, limit, ep):
     check(st[ep.slots] == 0, f"{ep.name}: closing the {limit} sockets returns every slot ({st})")
 
 
+BIG = 600
+
+
+def big_stats(port):
+    slots, subs = map(int, http_get(port, "/bigstats").split())
+    return slots, subs
+
+
+def wait_big(port, want, timeout=10.0):
+    deadline = time.time() + timeout
+    st = big_stats(port)
+    while time.time() < deadline and st != want:
+        time.sleep(0.05)
+        st = big_stats(port)
+    return st
+
+
+def check_render_panic_on_fanout(port):
+    socks = []
+    for i in range(BIG):
+        s, status = upgrade(port, "/wsbig")
+        if " 101 " not in status + " ":
+            check(False, f"big: upgrade {i} admitted (got {status!r})")
+            s.close()
+            break
+        send_text(s, {"island": "B-%d" % i, "type": "init", "module": "Big",
+                      "payload": {"v": "0"}, "channel": "big"})
+        if not read_text_until(s, lambda b: True):
+            check(False, f"big: connection {i} initialised")
+            s.close()
+            break
+        socks.append(s)
+    st = wait_big(port, (BIG, BIG))
+    check(st == (BIG, BIG), f"big: {BIG} sockets subscribed to one topic ({st})")
+    if st != (BIG, BIG):
+        for s in socks:
+            s.close()
+        return
+    sender, others = socks[0], socks[1:]
+    send_text(sender, {"island": "B-0", "type": "channel_push", "topic": "big",
+                       "payload": {"x": "rboom"}})
+    check(wait_eof(sender), "big: the connection whose channel_push made render panic is closed")
+    sender.close()
+    time.sleep(1.0)   # a worker's panic would exit the process within this
+    alive = True
+    try:
+        http_get(port, "/stats")
+    except OSError:
+        alive = False
+    check(alive, f"big: the server survives a render panic on a {BIG}-subscriber broadcast")
+    if not alive:
+        return
+    st = wait_big(port, (BIG - 1, BIG - 1))
+    check(st == (BIG - 1, BIG - 1), f"big: only the sender's slot and subscription are gone ({st})")
+    http_get(port, "/bigpush?77")
+    got = sum(1 for s in others if read_text_until(s, lambda b: b'"state":{"v":"77"}' in b))
+    check(got == len(others), f"big: a later push reaches all {len(others)} other sockets (got {got})")
+    for s in others:
+        s.close()
+    st = wait_big(port, (0, 0))
+    check(st == (0, 0), f"big: closing every socket returns slots and subscribers to zero ({st})")
+
+
 def main():
     port = int(sys.argv[1])
     limit = int(sys.argv[2])
@@ -278,6 +347,7 @@ def main():
     run_endpoint(port, limit, Island, 2)
     check_limit_enforced(port, limit, Channel)
     check_limit_enforced(port, limit, Island)
+    check_render_panic_on_fanout(port)
     if failures:
         print(f"{len(failures)} check(s) failed", flush=True)
         sys.exit(1)
