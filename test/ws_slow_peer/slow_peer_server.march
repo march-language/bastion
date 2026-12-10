@@ -61,7 +61,7 @@ mod SlowPeerServer do
     let port = env_int("PORT", 9931)
     let reg = IslandSocket.new_registry()
               |> IslandSocket.register_with_dataflow("Board", upd, rnd, "server")
-    let cfg = IslandSocket.make_config("/ws")
+    let cfg = IslandSocket.allow_all_topics(IslandSocket.make_config("/ws"))
     let _ = println("listening " ++ int_to_string(port))
     Authority.must(HttpServer.new(port)
       |> HttpServer.plug(IslandSocket.plug(cfg, reg))

@@ -28,6 +28,8 @@
 --
 -- ── How it works ──────────────────────────────────────────────────────────────
 --
+--   0. The endpoint's topic policy must allow clients to subscribe to the
+--      topic (IslandSocket.with_topic_policy); by default it refuses all.
 --   1. The JS runtime sends an `init` message that includes a `channel` field.
 --   2. IslandSocket subscribes the connection to the PubSub topic, once per
 --      (topic, island module) however many instances of the module the

@@ -277,6 +277,31 @@ def check_limit_enforced(port, limit, ep):
     check(st[ep.slots] == 0, f"{ep.name}: closing the {limit} sockets returns every slot ({st})")
 
 
+def check_topic_policy(port):
+    """An island socket cannot reach "room:1", which the channel route guards
+    and the island endpoint's topic policy does not allow."""
+    chan, _ = upgrade(port, Channel.path)
+    Channel.subscribe(chan, 0)
+    isl, _ = upgrade(port, Island.path)
+    denied = lambda b: b"topic_denied" in b
+    send_text(isl, {"island": "T-1", "type": "init", "module": "Board",
+                    "payload": {"v": "0"}, "channel": "room:1"})
+    check(bool(read_text_until(isl, denied)), "policy: an island init on a guarded topic is refused")
+    st = stats(port)
+    check(st["chan_subs"] == 1, f"policy: ... and subscribes to nothing ({st})")
+    for topic in ("room:1", "isl"):
+        send_text(isl, {"island": "T-1", "type": "channel_push", "topic": topic, "payload": {"v": "forged"}})
+        check(bool(read_text_until(isl, denied)), f"policy: a channel_push to {topic!r} is refused")
+    http_get(port, "/push?41")
+    seen = []
+    ok = read_text_until(chan, lambda b: seen.append(b) or Channel.got_push(41)(b))
+    check(bool(ok) and not any(b"forged" in b for b in seen),
+          "policy: the channel client gets the app's broadcast and never the forged push")
+    close_ws(isl)
+    close_ws(chan)
+    wait_stats(port, {"chan_slots": 0, "isl_slots": 0})
+
+
 BIG = 600
 
 
@@ -345,6 +370,7 @@ def main():
     limit = int(sys.argv[2])
     run_endpoint(port, limit, Channel, 1)
     run_endpoint(port, limit, Island, 2)
+    check_topic_policy(port)
     check_limit_enforced(port, limit, Channel)
     check_limit_enforced(port, limit, Island)
     check_render_panic_on_fanout(port)

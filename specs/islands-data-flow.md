@@ -340,6 +340,9 @@ Islands.wrap_with_channel(
 )
 ```
 
+The island endpoint must allow the topic (`IslandSocket.with_topic_policy`,
+both `Subscribe` and `Push` here); by default it refuses every topic.
+
 When a channel is wired:
 - After each local `update`, the runtime pushes the new state JSON to the channel topic.
 - The channel can push new state down at any time (e.g., another session updated the counter).

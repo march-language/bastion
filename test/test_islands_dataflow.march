@@ -19,6 +19,7 @@ needs IO.Mut
 import Islands
 import IslandView
 import Bastion.Test
+import Bastion.Test.Conn
 
 -- ── Helpers ───────────────────────────────────────────────────────────────
 
@@ -435,6 +436,141 @@ describe "IslandSocket channel_push cannot reach a prepared topic" do
     IslandSocket.unsubscribe_store(victim)
     IslandSocket.unsubscribe_store(attacker2)
     IslandSocket.unsubscribe_store(s3)
+  end
+end
+
+pfn push_msg(island : String, topic : String, payload : String) : String do
+  "{\"island\":\"" ++ island ++ "\",\"type\":\"channel_push\",\"topic\":\"" ++ topic ++ "\",\"payload\":" ++ payload ++ "}"
+end
+
+pfn conn_as(user : String) do
+  build_conn("GET", "/_bastion/ws") |> put_req_header("x-user", user)
+end
+
+-- A user may watch "tp:score" and their own topic, and write only their own.
+pfn user_policy(user : String, action : IslandSocket.TopicAction, topic : String) : Bool do
+  let own = user != "" && topic == "tp:user:" ++ user
+  match action do
+  IslandSocket.Subscribe -> own || topic == "tp:score"
+  IslandSocket.Push -> own
+  end
+end
+
+pfn policy_cfg() do
+  IslandSocket.default_config()
+  |> IslandSocket.with_topic_policy(fn conn -> Option.unwrap_or(HttpServer.get_req_header(conn, "x-user"), ""), user_policy)
+end
+
+pfn as_user(cfg, user, text, store, sink) do
+  IslandSocket.process_msg_live_with_policy_for_test(cfg, conn_as(user), text, store, board_reg(), sink)
+end
+
+pfn has_denied(responses : List(String)) : Bool do
+  List.any(responses, fn r -> String.contains(r, "topic_denied"))
+end
+
+describe "IslandSocket topic policy" do
+  test "with no policy an init's channel is refused, and the island still mounts" do
+    let sink = fn f -> ignore_frame(f)
+    let (s, rs) = as_user(IslandSocket.default_config(), "ann", init_frame("b-1", "Board", "tp:none"), IslandSocket.empty_store(), sink)
+    assert (has_denied(rs))
+    assert (List.any(rs, fn r -> String.contains(r, "\"update\"")))
+    assert (IslandSocket.has_island(s, "b-1"))
+    assert (IslandSocket.subscription_count(s) == 0)
+    assert (Bastion.PubSub.subscriber_count("tp:none") == 0)
+  end
+
+  test "with no policy a channel_push reaches nobody" do
+    let sub = Bastion.PubSub.subscribe_handle("tp:guarded", fn (_e, p) -> Vault.set(frames(), "tpguard", p))
+    let (_, rs) = as_user(IslandSocket.default_config(), "ann", push_msg("nope", "tp:guarded", "{\"v\":1}"), IslandSocket.empty_store(), fn f -> ignore_frame(f))
+    assert (has_denied(rs))
+    assert (Vault.get_or(frames(), "tpguard", "") == "")
+    Bastion.PubSub.unsubscribe_handle(sub)
+  end
+
+  test "an island without a channel needs no policy" do
+    let (s, rs) = as_user(IslandSocket.default_config(), "", init_frame("b-1", "Board", ""), IslandSocket.empty_store(), fn f -> ignore_frame(f))
+    assert (!(has_denied(rs)))
+    assert (IslandSocket.has_island(s, "b-1"))
+  end
+
+  test "the policy decides by client, action and topic" do
+    let sink = fn f -> ignore_frame(f)
+    let (a, ra) = as_user(policy_cfg(), "ann", init_frame("b-1", "Board", "tp:user:ann"), IslandSocket.empty_store(), sink)
+    let (b, rb) = as_user(policy_cfg(), "bob", init_frame("b-1", "Board", "tp:user:ann"), IslandSocket.empty_store(), sink)
+    let (n, rn) = as_user(policy_cfg(), "", init_frame("b-1", "Board", "tp:user:"), IslandSocket.empty_store(), sink)
+    assert (!(has_denied(ra)))
+    assert (has_denied(rb))
+    assert (has_denied(rn))
+    assert (Bastion.PubSub.subscriber_count("tp:user:ann") == 1)
+    IslandSocket.unsubscribe_store(a)
+    IslandSocket.unsubscribe_store(b)
+    IslandSocket.unsubscribe_store(n)
+  end
+
+  test "a subscribed island still cannot push where only Subscribe is allowed" do
+    let (w, _) = as_user(policy_cfg(), "ann", init_frame("b-1", "Board", "tp:score"), IslandSocket.empty_store(), capture("tpscore"))
+    let (w2, _) = as_user(policy_cfg(), "bob", init_frame("b-1", "Board", "tp:score"), IslandSocket.empty_store(), capture("tpbob"))
+    let (w3, rs) = as_user(policy_cfg(), "bob", push_msg("b-1", "tp:score", "{\"v\":\"forged\"}"), w2, capture("tpbob"))
+    assert (has_denied(rs))
+    assert (Vault.get_or(frames(), "tpscore", "") == "")
+    -- app code is not subject to the policy
+    Bastion.IslandServer.push("tp:score", "{\"v\":\"real\"}")
+    assert (String.contains(Vault.get_or(frames(), "tpscore", ""), "real"))
+    IslandSocket.unsubscribe_store(w)
+    IslandSocket.unsubscribe_store(w3)
+  end
+
+  test "an allowed push reaches the topic's other subscribers" do
+    let (a, _) = as_user(policy_cfg(), "ann", init_frame("b-1", "Board", "tp:user:ann"), IslandSocket.empty_store(), capture("tpa1"))
+    let (b, _) = as_user(policy_cfg(), "ann", init_frame("b-1", "Board", "tp:user:ann"), IslandSocket.empty_store(), capture("tpa2"))
+    let (b2, rs) = as_user(policy_cfg(), "ann", push_msg("b-1", "tp:user:ann", "{\"v\":\"mine\"}"), b, capture("tpa2"))
+    assert (List.is_empty(rs))
+    assert (String.contains(Vault.get_or(frames(), "tpa1", ""), "mine"))
+    assert (Vault.get_or(frames(), "tpa2", "") == "")
+    IslandSocket.unsubscribe_store(a)
+    IslandSocket.unsubscribe_store(b2)
+  end
+
+  test "a re-init onto a refused topic drops the subscription it had" do
+    let sink = fn f -> ignore_frame(f)
+    let (s1, _) = as_user(policy_cfg(), "cat", init_frame("b-1", "Board", "tp:user:cat"), IslandSocket.empty_store(), sink)
+    assert (Bastion.PubSub.subscriber_count("tp:user:cat") == 1)
+    let (s2, rs) = as_user(policy_cfg(), "cat", init_frame("b-1", "Board", "tp:user:ann"), s1, sink)
+    assert (has_denied(rs))
+    assert (Bastion.PubSub.subscriber_count("tp:user:cat") == 0)
+    assert (IslandSocket.subscription_count(s2) == 0)
+    -- and the later destroy has nothing left to release
+    let (s3, _) = as_user(policy_cfg(), "cat", destroy_frame("b-1"), s2, sink)
+    assert (IslandSocket.subscription_count(s3) == 0)
+  end
+
+  test "a batched frame is checked message by message" do
+    let sink = fn f -> ignore_frame(f)
+    let text = "[" ++ init_frame("b-1", "Board", "tp:user:dan") ++ "," ++ init_frame("b-2", "Card", "tp:user:ann") ++ "]"
+    let (s, rs) = as_user(policy_cfg(), "dan", text, IslandSocket.empty_store(), sink)
+    assert (has_denied(rs))
+    assert (IslandSocket.subscription_count(s) == 1)
+    assert (Bastion.PubSub.subscriber_count("tp:user:ann") == 0)
+    IslandSocket.unsubscribe_store(s)
+  end
+
+  test "allow_all_topics allows every topic but a reserved one" do
+    let cfg = IslandSocket.allow_all_topics(IslandSocket.default_config())
+    let sink = fn f -> ignore_frame(f)
+    let (s, rs) = as_user(cfg, "", init_frame("b-1", "Board", "tp:any"), IslandSocket.empty_store(), sink)
+    assert (!(has_denied(rs)))
+    assert (Bastion.PubSub.subscriber_count("tp:any") == 1)
+    let (_, rs2) = as_user(cfg, "", push_msg("b-1", "\\u0001prep:1:xtp:any", "{}"), s, sink)
+    assert (has_denied(rs2))
+    IslandSocket.unsubscribe_store(s)
+  end
+
+  test "with_max_connections keeps the policy" do
+    let cfg = IslandSocket.with_max_connections(policy_cfg(), 5)
+    let (s, rs) = as_user(cfg, "ann", init_frame("b-1", "Board", "tp:user:ann"), IslandSocket.empty_store(), fn f -> ignore_frame(f))
+    assert (!(has_denied(rs)))
+    IslandSocket.unsubscribe_store(s)
   end
 end
 
