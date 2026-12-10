@@ -27,7 +27,8 @@ jobs:
       # `main-<sha>`); setup-march builds that commit from source. A release
       # tag (vX.Y.Z) or nightly-YYYYMMDD is passed through as is.
       # Needs WebSockets on green threads (march-language/march#1460),
-      # WebSocket.send_queued (#1458) and WebSocket.abort (#1466).
+      # WebSocket.send_queued (#1458), WebSocket.abort (#1466) and TCP keepalive
+      # on upgraded WebSockets (#1470).
       - name: Read the March pin
         id: pin
         run: |
