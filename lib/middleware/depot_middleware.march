@@ -156,26 +156,82 @@ mod Depot.Middleware do
   end
 
   doc """
-  Execute a raw SQL query wrapped in a telemetry span.
+  Execute a parameterized SQL query (`$1`, `$2`, ... placeholders) on the
+  request's checked-out connection, wrapped in a telemetry span.
 
   Emits `["bastion", "depot", "query", "start"]` and
   `["bastion", "depot", "query", "stop"]` around the query, including
   the SQL string in metadata.  On error, also emits
   `["bastion", "depot", "query", "exception"]`.
 
+  Returns `Err("no db connection")` when `with_pool/2` did not check out
+  a connection, otherwise the result of `Db.exec`.
+
       match Depot.Middleware.query_with_telemetry(conn, "SELECT 1", []) do
       Ok(rows) -> ...
       Err(msg) -> ...
       end
   """
-  fn query_with_telemetry(conn, sql : String, _params) do
+  fn query_with_telemetry(conn, sql : String, params) do
     match get_conn(conn) do
-    None ->
-      Err("no db connection")
-    Some(_db_conn) ->
-      -- SQL execution not yet implemented; Connection.exec_prepared pending.
-      let _ = sql
-      Err("raw SQL execution not yet implemented")
+    None -> Err("no db connection")
+    Some(db) ->
+      let result = Bastion.Telemetry.span(
+        ["bastion", "depot", "query"],
+        { sql: sql },
+        fn () -> Db.exec(db, sql, params)
+      )
+      let _ = match result do
+        Err(msg) ->
+          Bastion.Telemetry.execute(["bastion", "depot", "query", "exception"],
+            { duration_ms: 0 }, { sql: sql, error: msg })
+        Ok(_) -> ()
+      end
+      result
+    end
+  end
+
+  doc """
+  Execute several parameterized queries on the request's checked-out
+  connection in one round trip, wrapped in a telemetry span.
+
+  `queries` is a list of `(sql, params)`.  On success the result holds
+  one `Ok(result)` or `Err(String)` per query, in order, as if each had
+  been run with `query_with_telemetry/3`.  On Postgres the queries are
+  pipelined (`Db.exec_batch`), so N independent queries cost one network
+  round trip instead of N; SQLite runs them one by one.  A top-level
+  `Err` means there was no connection or the connection failed.
+
+  Emits `["bastion", "depot", "batch", "start"]` and
+  `["bastion", "depot", "batch", "stop"]` around the batch, with the
+  number of queries in metadata.  When the whole batch fails, also emits
+  `["bastion", "depot", "batch", "exception"]`.
+
+      let ids = [1, 2, 3]
+      let queries = List.map(ids, fn id ->
+        ("SELECT id, title FROM posts WHERE id = $1", [int_to_string(id)]))
+      match Depot.Middleware.batch_with_telemetry(conn, queries) do
+      Ok(results) -> ...   -- one Result per query
+      Err(msg)    -> ...
+      end
+  """
+  fn batch_with_telemetry(conn, queries) do
+    match get_conn(conn) do
+    None -> Err("no db connection")
+    Some(db) ->
+      let count = int_to_string(List.length(queries))
+      let result = Bastion.Telemetry.span(
+        ["bastion", "depot", "batch"],
+        { queries: count },
+        fn () -> Db.exec_batch(db, queries)
+      )
+      let _ = match result do
+        Err(msg) ->
+          Bastion.Telemetry.execute(["bastion", "depot", "batch", "exception"],
+            { duration_ms: 0 }, { queries: count, error: msg })
+        Ok(_) -> ()
+      end
+      result
     end
   end
 
