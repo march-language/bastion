@@ -136,8 +136,8 @@ class SrcPorts:
     A TCP connection is the 4-tuple, so one source (ip, port) can serve one
     connection to each destination port: keying per destination port lets
     loopback runs with several server ports go past ~63.5k connections per
-    source IP. The sockets set SO_REUSEADDR so the kernel lets them share a
-    bound source port. In-use ports are skipped by the caller's retry."""
+    source IP. The sockets set SO_REUSEADDR (and SO_REUSEPORT off Linux) so
+    the kernel lets them share a bound source port. In-use ports are skipped by the caller's retry."""
     def __init__(self, lo, hi):
         self.lo = lo
         self.next = {}
@@ -187,6 +187,12 @@ async def open_conn(c, sem, a, srcs, idx):
                     if src > srcs.hi:
                         raise RuntimeError("out of explicit source ports in this slice")
                     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    # macOS/BSD refuse a second bind of a source (ip, port)
+                    # held by a connected socket unless SO_REUSEPORT is set
+                    # too, whatever the Python version; Linux needs only
+                    # SO_REUSEADDR (its SO_REUSEPORT means load balancing).
+                    if sys.platform != "linux" and hasattr(socket, "SO_REUSEPORT"):
+                        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
                     s.bind((ip, src))
                 elif ip:
                     s.bind((ip, 0))
