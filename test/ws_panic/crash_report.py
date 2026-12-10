@@ -39,12 +39,15 @@ print("exception:", report.get("exception"))
 print("termination:", report.get("termination"))
 print(report.get("vmRegionInfo", ""))
 images = report.get("usedImages", [])
+# Every thread, not only the "triggered" one: when the kernel raises the
+# fallback SIGILL it can name an idle thread. The one that faulted has a
+# non-zero far, or an sp inside the ---/rwx region above.
 for i, th in enumerate(report.get("threads", [])):
-    if not th.get("triggered"):
-        continue
     regs = th.get("threadState", {})
-    print(f"thread {i}:", {r: hex(regs[r]["value"]) for r in ("pc", "lr", "sp", "fp", "far") if r in regs})
-    for fr in th.get("frames", []):
+    print(f"thread {i}{' (triggered)' if th.get('triggered') else ''}:",
+          {r: hex(regs[r]["value"]) for r in ("pc", "lr", "sp", "fp", "far") if r in regs},
+          regs.get("esr", {}).get("description", ""))
+    for fr in th.get("frames", [])[:24]:
         n = fr.get("imageIndex", -1)
         img = images[n].get("name") if 0 <= n < len(images) else "?"
         print("   ", img, fr.get("symbol"), hex(fr.get("imageOffset", 0)))
