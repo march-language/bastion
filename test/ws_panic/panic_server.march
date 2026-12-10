@@ -3,7 +3,9 @@
 -- "room:1") whose handle_in panics on the event "boom", and an island socket
 -- on /ws (server-mode "Board" islands on topic "isl") whose update panics on
 -- a payload containing "boom". Both endpoints have a WebSocket limit of
--- LIMIT (default 5).
+-- LIMIT (default 5): neither sets one explicitly, and LIMIT is recorded with
+-- WsLimit.set_default_max after both plugs are built, the order
+-- BastionServer.start_plug uses for Opts.max_ws_connections.
 --
 --   GET /stats   -> "<island slots> <channel slots> <isl subs> <room:1 subs> <conn-sub keys>"
 --   GET /push?N  -> broadcasts N on "room:1" (event "ev") and on "isl"
@@ -72,17 +74,21 @@ mod WsPanicServer do
     let port = env_int("PORT", 9932)
     let limit = env_int("LIMIT", 5)
     let lim = if limit > 0 do limit else 5 end
-    -- The channel endpoint reads the process-wide default when its plug is built.
-    WsLimit.set_default_max(lim)
     let reg = IslandSocket.new_registry()
               |> IslandSocket.register_with_dataflow("Board", upd, rnd, "server")
-    let cfg = IslandSocket.with_max_connections(IslandSocket.make_config("/ws"), lim)
     let routes = Bastion.ChannelServer.new_routes()
                  |> Bastion.ChannelServer.add_route("room:", join, handle_in)
+    -- Both plugs are built before the limit is recorded, as an app builds
+    -- its pipeline before BastionServer.start_plug applies its Opts. Neither
+    -- endpoint has an explicit limit: both read the process-wide default on
+    -- every upgrade.
+    let island_plug = IslandSocket.plug(IslandSocket.make_config("/ws"), reg)
+    let chan_plug = Bastion.ChannelServer.plug_at("/chan", routes)
+    WsLimit.set_default_max(lim)
     let _ = println("listening " ++ int_to_string(port))
     Authority.must(HttpServer.new(port)
-      |> HttpServer.plug(IslandSocket.plug(cfg, reg))
-      |> HttpServer.plug(Bastion.ChannelServer.plug_at("/chan", routes))
+      |> HttpServer.plug(island_plug)
+      |> HttpServer.plug(chan_plug)
       |> HttpServer.plug(router)
       |> HttpServer.listen())
   end

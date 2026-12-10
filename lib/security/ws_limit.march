@@ -124,7 +124,8 @@ mod Bastion.WsLimit do
   The process-wide default ceiling for one WebSocket endpoint: the value last
   recorded by `set_default_max` (`BastionServer` records `Opts.max_ws_connections`
   at startup), or 10_000 when none was recorded. Endpoints without an explicit
-  limit read it when their plug is built.
+  limit read it on every upgrade, so a plug built before the server starts
+  still follows `Opts.max_ws_connections`.
   """
   fn default_max() : {Int | _ > 0} do
     let n = Vault.get_or(table(), default_key, 0)

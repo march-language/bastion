@@ -17,6 +17,7 @@ alias Bastion.WsLimit as WsLimit
 import Bastion.Test.Conn
 import IslandSocket
 alias Bastion.ChannelServer as ChannelServer
+import Bastion
 
 pfn upgrade_req(path) do
   build_conn("GET", path)
@@ -194,6 +195,34 @@ describe "WsLimit IslandSocket connection limit" do
     WsLimit.release("island:" ++ path)
     WsLimit.set_default_max(10000)
     assert (WsLimit.default_max() == 10000)
+  end
+end
+
+describe "WsLimit Opts.max_ws_connections reaches plugs built before startup" do
+  test "an island plug built before BastionServer.apply_opts enforces the Opts max" do
+    let path = "/t_opts_island"
+    let name = "island:" ++ path
+    -- Built first, as an app builds its pipeline before start_plug runs.
+    let plug = IslandSocket.plug(IslandSocket.make_config(path), IslandSocket.new_registry())
+    BastionServer.apply_opts(Bastion.with_max_ws_connections(Bastion.default_opts(0), 2))
+    assert (resp_status(plug(upgrade_req(path))) == 101)
+    assert (resp_status(plug(upgrade_req(path))) == 101)
+    assert (resp_status(plug(upgrade_req(path))) == 503)
+    assert (WsLimit.current(name) == 2)
+    WsLimit.release(name)
+    WsLimit.release(name)
+    WsLimit.set_default_max(10000)
+  end
+
+  test "a channel plug built before BastionServer.apply_opts enforces the Opts max" do
+    let path = "/t_opts_chan"
+    let name = "channel:" ++ path
+    let plug = ChannelServer.plug_at(path, ChannelServer.new_routes())
+    BastionServer.apply_opts(Bastion.with_max_ws_connections(Bastion.default_opts(0), 1))
+    assert (resp_status(plug(upgrade_req(path))) == 101)
+    assert (resp_status(plug(upgrade_req(path))) == 503)
+    WsLimit.release(name)
+    WsLimit.set_default_max(10000)
   end
 end
 

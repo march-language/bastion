@@ -13,6 +13,10 @@ For the channel socket (/chan) and the island socket (/ws) in turn:
   4. LIMIT + 5 connections open, subscribe and panic one after another; the
      next upgrade must still be admitted (a leaked slot per panic would make
      it 503).
+  5. LIMIT connections held open at once: the next upgrade gets 503. The
+     server records LIMIT with WsLimit.set_default_max AFTER building both
+     plugs, as BastionServer.start_plug does with Opts.max_ws_connections, so
+     this checks that a plug built earlier still enforces it.
 """
 import base64, json, os, socket, struct, sys, time
 
@@ -248,11 +252,32 @@ def run_endpoint(port, limit, ep, seq):
           f"{ep.name}: nothing is left behind after the panics ({st})")
 
 
+def check_limit_enforced(port, limit, ep):
+    held = []
+    for i in range(limit):
+        s, status = upgrade(port, ep.path)
+        if " 101 " not in status + " ":
+            check(False, f"{ep.name}: upgrade {i} of {limit} admitted (got {status!r})")
+            s.close()
+            break
+        held.append(s)
+    s, status = upgrade(port, ep.path)
+    s.close()
+    check(" 503 " in status + " ",
+          f"{ep.name}: with {limit} sockets open the next upgrade gets 503 (got {status!r})")
+    for h in held:
+        close_ws(h)
+    st = wait_stats(port, {ep.slots: 0})
+    check(st[ep.slots] == 0, f"{ep.name}: closing the {limit} sockets returns every slot ({st})")
+
+
 def main():
     port = int(sys.argv[1])
     limit = int(sys.argv[2])
     run_endpoint(port, limit, Channel, 1)
     run_endpoint(port, limit, Island, 2)
+    check_limit_enforced(port, limit, Channel)
+    check_limit_enforced(port, limit, Island)
     if failures:
         print(f"{len(failures)} check(s) failed", flush=True)
         sys.exit(1)

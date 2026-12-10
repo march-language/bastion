@@ -96,7 +96,9 @@ mod IslandSocket do
   --   max_connections — how many sockets this endpoint holds open at once.
   --                     0 means "unset": the process-wide `WsLimit.default_max()`
   --                     applies (10_000, or `Opts.max_ws_connections` once
-  --                     BastionServer has started). `with_max_connections`
+  --                     BastionServer has started), read on every upgrade,
+  --                     so a plug built before the server starts still
+  --                     follows the Opts value. `with_max_connections`
   --                     sets an explicit limit, which always wins. An upgrade
   --                     over the limit is answered with 503 and
   --                     `Retry-After: 1`. Counted apart from
@@ -541,7 +543,6 @@ mod IslandSocket do
   fn plug(cfg : SocketConfig, registry : Registry needs c) : ((Conn needs c) -> (Conn needs (c, IO)) needs (c, IO)) do
     let socket_path = config_path(cfg)
     let allowed     = config_allowed_origins(cfg)
-    let max_conns   = config_max_connections(cfg)
     let limit_name  = "island:" ++ socket_path
     -- Open the counter now, on the thread that builds the plug, so the first
     -- burst of upgrades never races to create it.
@@ -556,7 +557,11 @@ mod IslandSocket do
           -- so such a request must not take a slot (WsLimit.valid_ws_key).
           if !(WsLimit.valid_ws_key(HttpServer.get_req_header(conn, "sec-websocket-key"))) do
             HttpServer.send_resp(conn, 400, "missing or invalid Sec-WebSocket-Key")
-          else if WsLimit.acquire(limit_name, max_conns) do
+          -- The limit is resolved per upgrade, not when the plug is built:
+          -- an unset limit (0) means WsLimit.default_max(), which
+          -- BastionServer records from Opts.max_ws_connections at startup,
+          -- usually after the plug was built.
+          else if WsLimit.acquire(limit_name, config_max_connections(cfg)) do
             WebSocket.upgrade(conn, fn ws_sock -> run_socket(ws_sock, registry, limit_name))
           else
             conn
