@@ -323,7 +323,8 @@ mod IslandSocket do
   -- many of its islands use it, refcounted by those islands: the first island
   -- for a key subscribes, the last one destroyed (or moved to another topic)
   -- unsubscribes, and close unsubscribes every handle still held. A broadcast
-  -- therefore reaches each connection once per module, as one push frame.
+  -- therefore reaches each connection once per module, as one push frame,
+  -- rendered once per (endpoint, module) for all connections.
 
   -- IslandEntry(module_name, handler_opt, state_json, channel_topic)
   --   channel_topic is "" when the island has no channel.
@@ -751,7 +752,8 @@ mod IslandSocket do
 
   -- Subscribe this connection to (topic, module). Every broadcast to the
   -- topic is a state update for every island of the module: send one push
-  -- frame. The frame is a prepared PubSub frame keyed by module: the
+  -- frame. The frame is a prepared PubSub frame keyed by (endpoint, module)
+  -- (`push_key`): the
   -- broadcast renders it ONCE, on the broadcasting task before the fan-out,
   -- and every subscriber's send_fn (delivery workers included, above 512
   -- subscribers) is handed the same finished String. The user's render

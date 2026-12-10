@@ -44,9 +44,16 @@ up after every way a connection can end. Measured with `bench/ws_scale`.
   skips the sender's (topic, module) subscription). Likewise `PubSub.unsubscribe_all(conn_id)`
   no longer reaches island subscriptions; island sockets drop their own on
   close and on panic.
-- Topics starting with `\x01prep:` are reserved for
-  `PubSub.subscribe_prepared`: every public PubSub function refuses one
-  (subscribe returns an inert handle, broadcast sends nothing, counts are 0).
+- Topics starting with `\x01prep:` (byte 0x01, then `prep:`) are reserved
+  for `PubSub.subscribe_prepared`. Every public PubSub function that takes a
+  topic refuses one: `subscribe` / `unsubscribe` do nothing,
+  `subscribe_handle`, `subscribe_handle_named` and `subscribe_prepared`
+  return an inert handle (topic `""`, id -1) that `unsubscribe_handle` and
+  `broadcast_from_handle` ignore, broadcasts send nothing,
+  `subscriber_count` is 0 and `delivery_plan` is empty. A channel join on
+  such a topic is refused with `{"reason":"reserved_topic"}` before any
+  route's join function runs, and the island socket ignores a
+  `channel_push` or channel `init` naming one.
 
 ### Added
 
@@ -83,8 +90,8 @@ up after every way a connection can end. Measured with `bench/ws_scale`.
 ### Changed
 
 - Island sockets hold one refcounted subscription per (topic, module) per
-  connection; a broadcast renders once per module and every connection is
-  sent the same frame String.
+  connection; a broadcast renders once per (endpoint, module) and every
+  connection on that endpoint is sent the same frame String.
 - Island render runs on the broadcasting task, never on a delivery worker:
   a render that panics on a payload (an island's `channel_push` carries the
   client's payload) closes only the broadcasting connection instead of

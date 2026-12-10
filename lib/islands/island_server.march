@@ -31,11 +31,13 @@
 --   1. The JS runtime sends an `init` message that includes a `channel` field.
 --   2. IslandSocket subscribes the connection to the PubSub topic, once per
 --      (topic, island module) however many instances of the module the
---      connection holds (PubSub.subscribe_prepared, keyed by module). The
+--      connection holds (PubSub.subscribe_prepared, keyed by (endpoint,
+--      module)). The
 --      subscription holds the module's render function and the connection's
 --      send function; it names no island and no connection.
 --   3. Calling IslandServer.push/2 broadcasts to that topic. The broadcast
---      renders ONE push frame per module, on the calling task, before the
+--      renders ONE push frame per (endpoint, module), on the calling task,
+--      before the
 --      fan-out: {"type":"push","topic":T,"module":M,"html":…,"state":…}.
 --   4. Every subscribed connection is sent that same frame (one frame for
 --      HTML and state together); the browser applies it to every instance of
