@@ -14,9 +14,10 @@
 -- and 3000 sockets that mode stalled past 1000). Bastion therefore does not
 -- add the WebSocket budget to `HttpServer.max_connections`; a deployment that
 -- opts into `MARCH_HTTP_EVLOOP=0` must size max_connections for its sockets.
--- Each WebSocket costs an OS thread and ~215 KB, so they need a limit of their
--- own: without one, a flood of upgrades exhausts memory/threads long before
--- the HTTP limit would notice.
+-- Each WebSocket costs a green thread (about 20 KB on Linux, more with 16 KB
+-- pages; an OS thread and ~215 KB under `MARCH_WS_OS_THREADS=1`) plus its
+-- send queue, so they need a limit of their own: without one, a flood of
+-- upgrades exhausts memory long before the HTTP limit would notice.
 --
 -- ## Usage
 --
