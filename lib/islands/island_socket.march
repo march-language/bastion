@@ -188,17 +188,25 @@ mod IslandSocket do
       IslandSocket.with_topic_policy(cfg,
         fn conn -> MyApp.current_user_id(conn),
         fn (user, action, topic) -> match action do
-          IslandSocket.Subscribe -> topic == "scores" || topic == "user:" ++ user
+          IslandSocket.Subscribe -> topic == "scores" || (user != "" && topic == "user:" ++ user)
           IslandSocket.Push      -> user != "" && topic == "user:" ++ user
         end)
 
   A refused topic gets an error frame with code "topic_denied"; a refused
   `init` still mounts the island, without a channel. The topic string is
-  untrusted input. A check is not repeated once an island has subscribed, so
-  revoking access takes effect on reconnect. `identify` sees the request as
-  it is when the island plug runs: put session or auth plugs before it. It
-  must not panic: it runs in the HTTP handler, where a panic exits the
-  process. (A panic in `allow` closes that connection only.)
+  untrusted input.
+
+  A connection's identity is fixed when it opens, and a subscription is not
+  checked again: logging a user out does not cut off a socket they already
+  hold.
+
+  `identify` sees the request as it is when the island plug runs, so put
+  session and auth plugs before it. The app `forge bastion.new` generates
+  runs the island plug first: move it, or `identify` finds no session.
+
+  Neither function may panic. `identify` runs in the HTTP handler, where a
+  panic exits the process; a panic in `allow` closes the connection, which
+  the browser reopens and repeats.
 
   Allow `Push` only where clients are trusted to write: the payload reaches
   every subscriber as that island's state, and channel clients as an
@@ -664,16 +672,21 @@ mod IslandSocket do
           -- BastionServer records from Opts.max_ws_connections at startup,
           -- usually after the plug was built.
           else do
-            -- Before the slot is taken: the app's policy must not be able to
-            -- leak one.
+            -- A full endpoint answers before running the app's `identify`,
+            -- which may look up a session. `identify` runs before the slot
+            -- is taken, so a panic in it cannot leak one; `acquire` is what
+            -- enforces the limit.
+            let max = config_max_connections(cfg)
+            if WsLimit.current(limit_name) >= max do
+              refuse_full(conn)
+            else do
             let allow = topic_check(cfg, conn)
-            if WsLimit.acquire(limit_name, config_max_connections(cfg)) do
+            if WsLimit.acquire(limit_name, max) do
               WebSocket.upgrade(conn, fn ws_sock -> run_socket(ws_sock, registry, limit_name, allow))
             else
-              conn
-              |> HttpServer.put_resp_header("retry-after", "1")
-              |> HttpServer.send_resp(503, "too many websocket connections")
+              refuse_full(conn)
             end
+            end end
           end end
         false -> HttpServer.send_resp(conn, 403, "origin not allowed")
         end
@@ -681,6 +694,12 @@ mod IslandSocket do
         conn
       end
     end
+  end
+
+  pfn refuse_full(conn : Conn) : Conn do
+    conn
+    |> HttpServer.put_resp_header("retry-after", "1")
+    |> HttpServer.send_resp(503, "too many websocket connections")
   end
 
   -- Decide whether a request's Origin header permits a WebSocket upgrade.
@@ -822,7 +841,7 @@ mod IslandSocket do
       if String.is_empty(topic) do
         (store, acc)
       else if !(topic_allowed(allow, Push, topic)) do
-        (store, Cons(make_error_json(island_id, "topic_denied"), acc))
+        (store, Cons(make_denied_json(island_id, topic), acc))
       else do
         match store_sub(store, (topic, island_module(store, island_id))) do
         Some(sub) -> PubSub.broadcast_from_handle(sub, "island_state", extract_payload(msg))
@@ -848,7 +867,7 @@ mod IslandSocket do
       let new_key = island_key(s1, island_id)
       let s2 = if old_key == new_key do s1 else acquire(out, ck, ep, release(ck, s1, old_key), island_id) end
       let acc2 = push_all(responses, acc)
-      (s2, if denied do Cons(make_error_json(island_id, "topic_denied"), acc2) else acc2 end)
+      (s2, if denied do Cons(make_denied_json(island_id, topic), acc2) else acc2 end)
     end
     _ -> do
       let (new_store, responses) = dispatch_msg(msg, msg_type, island_id, store, registry)
@@ -1137,6 +1156,12 @@ mod IslandSocket do
   -- machine-readable identifier (e.g. "handler_not_registered").
   pfn make_error_json(island_id : String, code : String) : String do
     "{\"island\":" ++ json_string(island_id) ++ ",\"type\":\"error\",\"payload\":{\"code\":" ++ json_string(code) ++ "}}"
+  end
+
+  -- The topic policy refused `topic`. A channel_push from the bundled runtime
+  -- names no island, so the topic says what was refused.
+  pfn make_denied_json(island_id : String, topic : String) : String do
+    "{\"island\":" ++ json_string(island_id) ++ ",\"type\":\"error\",\"payload\":{\"code\":\"topic_denied\",\"topic\":" ++ json_string(topic) ++ "}}"
   end
 
   -- ── JSON helpers ────────────────────────────────────────────────────────

@@ -28,8 +28,8 @@ up after every way a connection can end. Measured with `bench/ws_scale`.
 
   or, if no topic in the app is private, `IslandSocket.allow_all_topics`.
   Islands without a channel are unaffected. A refused topic is answered with
-  an error frame, code `topic_denied` (a warning in the browser console for
-  a refused `init`).
+  an error frame, code `topic_denied`, which the bundled runtime logs to the
+  browser console.
 - `IslandSocket.SocketConfig` has four fields instead of two:
   `SocketConfig(path, allowed_origins, max_connections, topic_policy)` (0 =
   use the process default; `None` = refuse every topic). Use

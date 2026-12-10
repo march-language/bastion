@@ -640,6 +640,13 @@
         return;
       }
 
+      // Before the instance lookup: an error about a channel_push names no
+      // island, and an island may be gone by the time its error arrives.
+      if (msg.type === 'error') {
+        console.warn(`[bastion] server error for ${msg.island || 'island socket'}:`, msg.payload);
+        return;
+      }
+
       const instance = this.instances.get(msg.island);
       if (!instance) return;
 
@@ -663,9 +670,6 @@
           // Server-rendered HTML (older servers; current ones send 'update').
           instance.scheduleMorph(msg.payload);
           if (msg.handoff) this._startHandoff(instance);
-          break;
-        case 'error':
-          console.warn(`[bastion] server error for ${msg.island}:`, msg.payload);
           break;
         default:
           console.warn(`[bastion] Unknown message type: ${msg.type}`);

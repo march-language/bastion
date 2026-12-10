@@ -545,6 +545,20 @@ describe "IslandSocket topic policy" do
     assert (IslandSocket.subscription_count(s3) == 0)
   end
 
+  test "a refused re-init drops only its own reference to a shared subscription" do
+    let sink = fn f -> ignore_frame(f)
+    let start = fn (id, st) -> as_user(policy_cfg(), "eve", init_frame(id, "Board", "tp:user:eve"), st, sink)
+    let (s1, _) = start("b-1", IslandSocket.empty_store())
+    let (s2, _) = start("b-2", s1)
+    let (s3, _) = as_user(policy_cfg(), "eve", init_frame("b-1", "Board", "tp:user:ann"), s2, sink)
+    assert (Bastion.PubSub.subscriber_count("tp:user:eve") == 1)
+    let (s4, _) = as_user(policy_cfg(), "eve", destroy_frame("b-1"), s3, sink)
+    assert (Bastion.PubSub.subscriber_count("tp:user:eve") == 1)
+    let (s5, _) = as_user(policy_cfg(), "eve", destroy_frame("b-2"), s4, sink)
+    assert (Bastion.PubSub.subscriber_count("tp:user:eve") == 0)
+    assert (IslandSocket.subscription_count(s5) == 0)
+  end
+
   test "a batched frame is checked message by message" do
     let sink = fn f -> ignore_frame(f)
     let text = "[" ++ init_frame("b-1", "Board", "tp:user:dan") ++ "," ++ init_frame("b-2", "Card", "tp:user:ann") ++ "]"

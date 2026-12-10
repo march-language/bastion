@@ -213,22 +213,23 @@ let cfg = IslandSocket.default_config()
           |> IslandSocket.with_topic_policy(
                fn conn -> MyApp.current_user_id(conn),
                fn (user, action, topic) -> match action do
-                 IslandSocket.Subscribe -> topic == "scores" || topic == "user:" ++ user
+                 IslandSocket.Subscribe -> topic == "scores" || (user != "" && topic == "user:" ++ user)
                  IslandSocket.Push      -> user != "" && topic == "user:" ++ user
                end)
 ```
 
 - The first function runs once per connection, on the upgrade request, and
   returns the client's identity; `""` means nobody. It sees the request as it
-  is at the island plug, so session and auth plugs go before it.
+  is at the island plug, so session and auth plugs go before it. The app
+  `forge bastion.new` generates runs the island plug first: move it.
 - The second decides each `Subscribe` (an `init` naming a channel) and each
   `Push` (a `channel_push`). Keep them apart: a live scoreboard is something
   clients watch, not write.
 - A refused topic is answered with `{"type":"error","payload":{"code":
-  "topic_denied"}}`. A refused `init` still mounts the island, without a
+  "topic_denied","topic":…}}` (a warning in the browser console). A refused `init` still mounts the island, without a
   channel.
-- A check is not repeated after an island subscribes: revoked access ends on
-  reconnect.
+- A connection's identity is fixed when it opens, and a subscription is not
+  checked again: logging a user out does not cut off a socket they hold.
 - `IslandServer.push` and `PubSub.broadcast` from app code are not checked.
 - `IslandSocket.allow_all_topics(cfg)` turns the check off.
 

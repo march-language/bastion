@@ -94,12 +94,12 @@ mod WsPanicServer do
     end
   end
 
-  -- /ws clients may watch "isl" and nothing else: not "room:1", which the
-  -- channel route guards, and no pushing at all.
-  pfn isl_topics(_client : String, action : IslandSocket.TopicAction, topic : String) : Bool do
+  -- /ws clients (the query string says who) may watch "isl" and push only to
+  -- "own:<who>": never "room:1", which the channel route guards.
+  pfn isl_topics(who : String, action : IslandSocket.TopicAction, topic : String) : Bool do
     match action do
     IslandSocket.Subscribe -> topic == "isl"
-    IslandSocket.Push -> false
+    IslandSocket.Push -> who != "" && topic == "own:" ++ who
     end
   end
 
@@ -116,7 +116,7 @@ mod WsPanicServer do
     -- endpoint has an explicit limit: both read the process-wide default on
     -- every upgrade.
     let island_cfg = IslandSocket.make_config("/ws")
-                     |> IslandSocket.with_topic_policy(fn _conn -> "", isl_topics)
+                     |> IslandSocket.with_topic_policy(fn conn -> HttpServer.query_string(conn), isl_topics)
     let island_plug = IslandSocket.plug(island_cfg, reg)
     let chan_plug = Bastion.ChannelServer.plug_at("/chan", routes)
     let big_reg = IslandSocket.new_registry()

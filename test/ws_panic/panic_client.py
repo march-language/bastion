@@ -292,6 +292,17 @@ def check_topic_policy(port):
     for topic in ("room:1", "isl"):
         send_text(isl, {"island": "T-1", "type": "channel_push", "topic": topic, "payload": {"v": "forged"}})
         check(bool(read_text_until(isl, denied)), f"policy: a channel_push to {topic!r} is refused")
+    # Identity comes from the upgrade request and lasts the connection.
+    ann, _ = upgrade(port, Island.path + "?ann")
+    push = lambda t: send_text(ann, {"island": "T-1", "type": "channel_push", "topic": t, "payload": {}})
+    push("own:bob")
+    check(bool(read_text_until(ann, denied)), "policy: one client cannot push to another's topic")
+    push("own:ann")
+    push("own:eve")
+    first = []
+    read_text_until(ann, lambda b: first.append(b) or True)
+    check(bool(first) and b"own:eve" in first[0], f"policy: a client's own topic is allowed ({first!r})")
+    close_ws(ann)
     http_get(port, "/push?41")
     seen = []
     ok = read_text_until(chan, lambda b: seen.append(b) or Channel.got_push(41)(b))
