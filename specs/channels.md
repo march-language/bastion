@@ -216,8 +216,13 @@ without user code, and island push frames are rendered by
 `PubSub.subscribe_prepared` once per broadcast, on the broadcasting task,
 before any worker starts. So a render that panics on a payload unwinds the
 broadcaster only: for an island's `channel_push`, that client's connection;
-for `IslandServer.push`, the caller. If you subscribe your own send function
-with `PubSub.subscribe`, keep code that can panic out of it.
+for `IslandServer.push`, the caller. When that caller is an HTTP handler
+(not a WebSocket handler), the panic most likely still exits the process:
+only WebSocket handlers run under a panic catcher. A render panic for one
+module aborts the whole broadcast on that topic, before anything is sent:
+channel subscribers and the other modules' islands get nothing either. If
+you subscribe your own send function with `PubSub.subscribe`, keep code that
+can panic out of it.
 
 Sharding (optional): `Bastion.with_pubsub_shards(opts, n)` (or
 `PubSub.set_shards`) splits every topic's subscribers over `n` shards so
@@ -268,10 +273,19 @@ own rule) before taking a slot.
 Three drops remain and leak one slot each until the process restarts: a
 wss:// connection that closes while its upgrade waits behind earlier
 pipelined responses, the runtime failing to spawn the socket's handler, and
-a later plug rewriting the halted upgrade response. Keep the WebSocket plug
-last in the pipeline. The fix belongs in March: a cancel callback run when
-an upgrade closure is dropped, or a runtime live count of upgraded sockets
-for `WsLimit` to reconcile against.
+a later plug rewriting the halted upgrade response.
+
+**The first is an attacker-reachable denial of service on wss://** (TLS
+served by Bastion's event loop): a client pipelines a GET and an upgrade on
+one connection, then stalls or resets; the runtime drops the pending
+closure and the slot leaks. About 10,000 such attempts (the default limit)
+leave the endpoint answering 503 to everyone until a restart. Until the
+March runtime fix lands, terminate TLS at a reverse proxy in front of
+Bastion (plain ws:// to Bastion has no such window), or monitor
+`WsLimit.current` and restart. Keep the WebSocket plug last in the
+pipeline. The fix belongs in March: a cancel callback run when an upgrade
+closure is dropped, or a runtime live count of upgraded sockets for
+`WsLimit` to reconcile against.
 
 ### Dead peers
 

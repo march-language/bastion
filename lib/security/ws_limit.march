@@ -70,12 +70,19 @@
 --     threads);
 --   * a later plug in the pipeline rewriting the halted upgrade response, so
 --     the runtime never sees an upgrade.
--- None of them is reachable by a well-behaved deployment at a rate that
--- matters, but a long-lived process can drift towards its limit. Closing
--- them needs the March runtime: either run a cancel callback when it drops
--- an upgrade closure, or expose a live count of upgraded sockets that
--- `WsLimit` can reconcile against. That follow-up is tracked on the March
--- side; until then, keep the WebSocket plug last in the pipeline.
+-- The first one is an attacker-reachable denial of service on wss:// served
+-- by the event loop: a client pipelines a plain GET and an upgrade on one
+-- TLS connection, then stalls or resets, and `close_conn` drops the pending
+-- closure. Each attempt leaks one slot, so about 10,000 attempts (the
+-- default limit) leave the endpoint answering 503 to everyone until the
+-- process restarts. Until the March runtime fix lands, terminate TLS at a
+-- proxy in front of Bastion (the server then sees plain ws://, which has no
+-- such window) or watch `WsLimit.current` and restart. The other two need
+-- resource exhaustion or a pipeline mistake. Closing them needs the March
+-- runtime: either run a cancel callback when it drops an upgrade closure,
+-- or expose a live count of upgraded sockets that `WsLimit` can reconcile
+-- against. That follow-up is tracked on the March side; keep the WebSocket
+-- plug last in the pipeline.
 --
 -- ## Vanished peers
 --

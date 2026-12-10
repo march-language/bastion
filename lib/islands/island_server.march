@@ -42,7 +42,12 @@
 --      the module on the topic. No iteration over connections is needed.
 --
 -- A render that panics on the pushed state unwinds the caller of push, not a
--- delivery worker (see PubSub, "Prepared subscriptions").
+-- delivery worker (see PubSub, "Prepared subscriptions"). From a WebSocket
+-- handler (a channel's handle_in) that closes that one connection; from an
+-- HTTP handler it most likely still exits the process, because only
+-- WebSocket handlers run under a panic catcher. Validate state before
+-- pushing it. A render panic for one module aborts the whole broadcast on
+-- the topic: channel subscribers and other modules get nothing either.
 
 mod Bastion.IslandServer do
 
@@ -79,8 +84,9 @@ mod Bastion.IslandServer do
 
   Island sockets subscribe with unnamed handles, one per (topic, module) per
   connection, so no sub_id names an island connection: for islands this is
-  `push`.  To skip one island subscription use `push_from_handle`.  (An
-  island's own `channel_push` already skips the sending connection.)
+  `push`.  (An island's own `channel_push` already skips the sender, but
+  only the sender's (topic, module) subscription: the sending connection's
+  islands of other modules on the topic still get the push.)
   """
   fn push_from(exclude_sub : String, topic : String, state_json : String) do
     PubSub.broadcast_from(exclude_sub, topic, push_event, state_json)
@@ -88,8 +94,10 @@ mod Bastion.IslandServer do
 
   doc """
   Push a state update to every subscriber of the handle's topic except the
-  handle's own subscription.  Works with the handles island sockets and
-  `PubSub.subscribe_handle` / `subscribe_prepared` return.
+  handle's own subscription.  The handle is one your own code got from
+  `PubSub.subscribe_handle`, `subscribe_handle_named` or `subscribe_prepared`
+  (for example a custom socket that subscribes itself).  Island sockets keep
+  their handles private, so app code has none for an island connection.
   """
   fn push_from_handle(exclude : PubSub.Subscription, state_json : String) do
     PubSub.broadcast_from_handle(exclude, push_event, state_json)

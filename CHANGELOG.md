@@ -33,6 +33,20 @@ up after every way a connection can end. Measured with `bench/ws_scale`.
   bundled JS runtime handles it; custom clients must too.
 - `PubSub` sub_id names are stored under a length-prefixed key, so
   `("a", "b:c")` and `("a:b", "c")` are now different subscriptions.
+- Island sockets no longer subscribe under the name
+  `conn:<conn_id>:<island_id>`; they hold unnamed handles, one per (topic,
+  module) per connection. So `IslandServer.push_from` with a v0.9.0-style id
+  no longer excludes anyone (it still excludes a named subscription, such as
+  a channel connection's `Channel.sub_id`). Use
+  `IslandServer.push_from_handle` to exclude a subscription by handle; island
+  sockets keep their handles private, so excluding one island connection
+  from app code is no longer possible (a client's own `channel_push` still
+  skips the sender's (topic, module) subscription). Likewise `PubSub.unsubscribe_all(conn_id)`
+  no longer reaches island subscriptions; island sockets drop their own on
+  close and on panic.
+- Topics starting with `\x01prep:` are reserved for
+  `PubSub.subscribe_prepared`: every public PubSub function refuses one
+  (subscribe returns an inert handle, broadcast sends nothing, counts are 0).
 
 ### Added
 
@@ -57,7 +71,8 @@ up after every way a connection can end. Measured with `bench/ws_scale`.
   `unsubscribe_handle`, `broadcast_from_handle`; and
   `subscribe_prepared`, which builds one frame per key per broadcast on the
   broadcasting task.
-- `IslandServer.push_from_handle` (exclude one subscription by handle).
+- `IslandServer.push_from_handle` (exclude one subscription by a handle
+  your code holds).
 - `BastionServer.apply_opts` (the startup settings `start_plug` applies).
 - Dead peers: the March runtime's TCP keepalive closes vanished clients
   (about 90 s by default, `MARCH_WS_KEEPALIVE_*`), releasing their slot and
@@ -88,8 +103,6 @@ up after every way a connection can end. Measured with `bench/ws_scale`.
   leaks a connection slot: it is answered `400` before the slot is taken.
 - `Opts.max_ws_connections` now reaches island sockets whose plug was built
   before `BastionServer.start_plug` (the limit is read per upgrade).
-- `IslandServer.push_from` documents what it can exclude (a named
-  subscription); it never matched an island connection.
 
 ### Known limits
 
@@ -97,3 +110,9 @@ up after every way a connection can end. Measured with `bench/ws_scale`.
   its upgrade waits behind pipelined responses, a failed handler spawn, a
   later plug rewriting the upgrade response) still leak one slot each; see
   `lib/security/ws_limit.march`. Closing them needs a March runtime hook.
+  The first is an attacker-reachable DoS on wss:// served by Bastion: a
+  client that pipelines a GET and an upgrade and then stalls or resets leaks
+  a slot each time, and about 10,000 attempts lock the endpoint at 503.
+  Until the March fix lands, terminate TLS at a proxy in front of Bastion.
+- A render panic during `IslandServer.push` from an HTTP handler most likely
+  exits the process (only WebSocket handlers have a panic catcher).

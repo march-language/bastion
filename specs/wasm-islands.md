@@ -219,16 +219,28 @@ limits", "Delivery", "Error Handling and Reconnection"). In short:
   subscription per island module on a topic, however many instances it
   shows. A broadcast (`IslandServer.push`, an island's `channel_push`, or any
   `PubSub.broadcast` on the topic) renders
-  `{"type":"push","topic":T,"module":M,"html":…,"state":…}` once per module,
-  on the broadcasting task, before the fan-out (`PubSub.subscribe_prepared`),
-  and every connection is sent the same String. The browser applies it to
-  every instance of the module on that topic.
+  `{"type":"push","topic":T,"module":M,"html":…,"state":…}` once per
+  (endpoint, module), on the broadcasting task, before the fan-out
+  (`PubSub.subscribe_prepared`, keyed `"island:<path>|<module>"`), and every
+  connection on that endpoint is sent the same String. The browser applies
+  it to every instance of the module on that topic. Two endpoints that
+  register the same module name with different render functions each render
+  with their own; two `IslandSocket.plug`s on the same path count as one
+  endpoint and must share a registry.
 - **Render panics.** Because the render runs on the broadcasting task, never
   on a delivery worker, a render that panics on a payload unwinds the
   broadcaster only: for `channel_push`, the sending client's connection;
-  for `IslandServer.push`, its caller. A panic in an island's `update` or
-  `render` while handling that connection's own message closes that
-  connection only, after its subscriptions and slot are released.
+  for `IslandServer.push`, its caller. Called from an HTTP handler, that
+  most likely still exits the process: only WebSocket handlers run under a
+  panic catcher, so validate state before pushing it. A render panic for
+  one module aborts the whole broadcast on that topic, before anything is
+  sent: channel subscribers and other modules' islands get nothing either.
+  A panic in an island's `update` or `render` while handling that
+  connection's own message closes that connection only, after its
+  subscriptions and slot are released.
+- **Reserved topics.** Topics starting with `\x01prep:` belong to PubSub's
+  prepared subscriptions. PubSub refuses them on every public function, and
+  the island socket ignores a `channel_push` or channel `init` naming one.
 - **Slow clients.** Frames are queued, never waited for; a client more than
   `MARCH_WS_SENDQ_MAX` bytes (1 MiB) behind is closed with
   `Close(1013, "send queue full")`. wss:// behaves like ws://.
