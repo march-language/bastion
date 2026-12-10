@@ -152,16 +152,109 @@ end
 
 ---
 
+## Connection limits
+
+Every WebSocket endpoint has its own limit on open sockets: each channel path
+(`ChannelServer.plug_at`, counter `channel:<path>`) and each island socket
+path (`IslandSocket.plug`, counter `island:<path>`) counts separately, so a
+flood of channel sockets cannot use up the islands' budget or the other way
+round. The default is **10,000 per endpoint**. Upgraded WebSockets do not
+count toward `HttpServer.max_connections`; they are limited only here (see
+the header of `lib/security/ws_limit.march`).
+
+An upgrade over the limit is answered `503 Service Unavailable` with
+`Retry-After: 1`, and nothing is held for it. A slot is given back when the
+socket's loop ends: on a Close frame, on a reset or vanished peer (the
+runtime turns both into `Close(1001)`), on slow-client eviction, and on a
+handler panic.
+
+Configure it:
+
+- `Bastion.with_max_ws_connections(opts, n)` sets the process-wide default
+  for every endpoint without an explicit limit. `BastionServer.start_plug`
+  (and `start`, `spawn_n`) record it at startup with
+  `WsLimit.set_default_max`; endpoints read it on every upgrade, so plugs
+  built before the server starts follow it. A default Opts value (10,000)
+  does not overwrite a `WsLimit.set_default_max` call made by the app.
+- `IslandSocket.with_max_connections(cfg, n)` gives one island endpoint an
+  explicit limit, which wins over the default. Channel endpoints use the
+  default.
+
+An upgrade whose `Sec-WebSocket-Key` is missing, empty or longer than 256
+bytes is answered `400` before any slot is taken (the runtime would drop it).
+
+## Delivery: non-blocking broadcasts and slow clients
+
+`PubSub.broadcast` never waits on a client. Every frame to a channel or
+island socket (broadcasts, pushes, replies, Pong) goes through
+`Bastion.WsSend.send`, which appends it to the socket's send queue
+(`WebSocket.send_queued`) and returns; a background task per socket writes
+it. A slow reader delays nobody else.
+
+A client that falls too far behind is evicted. When its queue holds more
+than `MARCH_WS_SENDQ_MAX` bytes (runtime default 1 MiB, read once per
+process), the next frame is refused and the connection is aborted with
+`Close(1013, "send queue full")`; its loop ends through the normal Close
+path, dropping its subscriptions and giving back its slot. A single frame
+larger than the cap is accepted only when the queue is empty, so one big
+frame never evicts a client that has kept up. wss:// behaves exactly like
+ws:// here (march-language/march#1473): frames are encrypted as they are
+queued, and the same cap and eviction apply.
+
+Fan-out: a broadcast to at most 512 subscribers runs on the calling task.
+Above that the subscribers are cut into 512-slot chunks and dealt to at most
+`min(max_broadcast_workers, CPU count)` workers, the first group on the
+calling task. The cap defaults to 2; set it with
+`Bastion.with_max_broadcast_workers(opts, n)` (or
+`PubSub.set_max_workers`). With queued sends, workers speed up enqueueing,
+not delivery; measure with `bench/ws_scale` before raising it.
+
+Panic semantics: a panic inside a send function on a spawned delivery
+worker exits the process (March has no task-level catch yet). Bastion's own
+send functions cannot panic: channel frames are built from the payload
+without user code, and island push frames are rendered by
+`PubSub.subscribe_prepared` once per broadcast, on the broadcasting task,
+before any worker starts. So a render that panics on a payload unwinds the
+broadcaster only: for an island's `channel_push`, that client's connection;
+for `IslandServer.push`, the caller. If you subscribe your own send function
+with `PubSub.subscribe`, keep code that can panic out of it.
+
+Sharding (optional): `Bastion.with_pubsub_shards(opts, n)` (or
+`PubSub.set_shards`) splits every topic's subscribers over `n` shards so
+concurrent subscribes and unsubscribes on one hot topic take different
+locks. The default is 1 (unsharded). The count is process-wide and frozen by
+the first subscribe; a later change is refused with a warning. On loopback
+it showed no end-to-end win (see the `lib/channels/pubsub.march` header),
+so leave it at 1 unless subscribe/unsubscribe storms on one topic are your
+bottleneck.
+
+---
+
 ## Error Handling and Reconnection
 
-WebSocket connections are supervised. When a connection actor crashes:
+There is no supervisor and no restart. Each WebSocket connection runs on a
+green thread of its own (an OS thread under `MARCH_WS_OS_THREADS=1`), and
+its state lives in that thread's loop.
 
-1. The supervisor restarts the connection actor
-2. The client-side Bastion runtime detects the dropped WebSocket and auto-reconnects (with exponential backoff)
-3. On reconnect, the server creates a fresh connection actor
-4. The client-side WASM islands retain their local state and re-sync with the server
+When a channel's `join` or `handle_in` panics, the runtime ends that one
+connection; the server keeps running. Before the panic leaves the loop,
+Bastion drops every PubSub subscription the connection held and gives back
+its `WsLimit` slot (`try_finally` in `ChannelServer`, `ConnSubs`,
+`WsLimit.hold`). Other connections are not affected. Under
+`MARCH_WS_OS_THREADS=1` the runtime still exits the process after that
+cleanup. A panic in a send function running on a delivery worker exits the
+process (see "Delivery" above).
 
-During graceful shutdown (SIGTERM), Bastion sends a close frame to all WebSocket connections, giving clients time to reconnect to another node.
+The connection is not restarted: the client reconnects. The island JS
+runtime (`priv/js/march-islands.js`) reconnects after any unclean close
+with exponential backoff and jitter, re-sends `init` for its islands (so the
+server re-subscribes them), and the islands keep their local state. Bastion
+ships no channel JS client: a channel client must reconnect and re-join its
+topics itself.
+
+On SIGTERM the server stops accepting, then shuts down every open WebSocket
+(no Close frame is sent; clients see an unclean close and reconnect,
+possibly to another node).
 
 ### Upgrades the runtime drops (known limit)
 

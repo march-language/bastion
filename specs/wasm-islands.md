@@ -201,6 +201,44 @@ let preloads = Islands.registry_preload_hints(registry, "/_march")
 --   <link rel="modulepreload" href="/_march/Clock.wasm">
 ```
 
+## Island socket at scale
+
+The island socket (`IslandSocket.plug`, default path `/_bastion/ws`) shares
+the WebSocket machinery described in `specs/channels.md` ("Connection
+limits", "Delivery", "Error Handling and Reconnection"). In short:
+
+- **Limit.** Each island endpoint has its own limit, 10,000 by default,
+  counted apart from channel endpoints and from
+  `HttpServer.max_connections`. Over it, an upgrade gets `503` with
+  `Retry-After: 1`. Set the default with `Bastion.with_max_ws_connections`
+  (applied by `BastionServer` at startup and read on every upgrade, so a plug
+  built earlier follows it) or one endpoint's limit with
+  `IslandSocket.with_max_connections(cfg, n)`. A missing, empty or
+  over-256-byte `Sec-WebSocket-Key` gets `400` before a slot is taken.
+- **One push frame per (topic, module).** A connection holds one PubSub
+  subscription per island module on a topic, however many instances it
+  shows. A broadcast (`IslandServer.push`, an island's `channel_push`, or any
+  `PubSub.broadcast` on the topic) renders
+  `{"type":"push","topic":T,"module":M,"html":…,"state":…}` once per module,
+  on the broadcasting task, before the fan-out (`PubSub.subscribe_prepared`),
+  and every connection is sent the same String. The browser applies it to
+  every instance of the module on that topic.
+- **Render panics.** Because the render runs on the broadcasting task, never
+  on a delivery worker, a render that panics on a payload unwinds the
+  broadcaster only: for `channel_push`, the sending client's connection;
+  for `IslandServer.push`, its caller. A panic in an island's `update` or
+  `render` while handling that connection's own message closes that
+  connection only, after its subscriptions and slot are released.
+- **Slow clients.** Frames are queued, never waited for; a client more than
+  `MARCH_WS_SENDQ_MAX` bytes (1 MiB) behind is closed with
+  `Close(1013, "send queue full")`. wss:// behaves like ws://.
+- **Delivery workers.** Above 512 subscribers a broadcast fans out on up to
+  `max_broadcast_workers` (default 2) workers; sharding is optional
+  (`Bastion.with_pubsub_shards`, default 1).
+- **Reconnect.** The JS runtime reconnects after an unclean close with
+  exponential backoff and re-sends `init` for every live island, which
+  re-subscribes it; islands keep their local state.
+
 ## Dead peers
 
 A browser whose island socket vanishes without closing (machine gone, network
