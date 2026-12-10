@@ -226,4 +226,20 @@ describe "WsLimit Opts.max_ws_connections reaches plugs built before startup" do
   end
 end
 
+describe "WsLimit BastionServer.apply_opts keeps programmatic settings" do
+  test "default Opts do not overwrite set_default_max or set_max_workers" do
+    WsLimit.set_default_max(7)
+    Bastion.PubSub.set_max_workers(5)
+    BastionServer.apply_opts(Bastion.default_opts(0))
+    assert (WsLimit.default_max() == 7)
+    assert (Bastion.PubSub.max_workers() == 5)
+    -- a non-default Opts value still wins
+    BastionServer.apply_opts(Bastion.with_max_broadcast_workers(Bastion.with_max_ws_connections(Bastion.default_opts(0), 9), 3))
+    assert (WsLimit.default_max() == 9)
+    assert (Bastion.PubSub.max_workers() == 3)
+    WsLimit.set_default_max(10000)
+    Bastion.PubSub.set_max_workers(Bastion.PubSub.builtin_default_max_workers())
+  end
+end
+
 end
