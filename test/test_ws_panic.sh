@@ -49,7 +49,13 @@ if ! python3 -I "$here/ws_panic/panic_client.py" "$port" "$LIMIT"; then
   status=1
   echo "--- server log ---"; tail -20 "$tmp/server.log"
 fi
-kill -0 "$pid" 2>/dev/null || { echo "FAIL: server died"; status=1; }
+if ! kill -0 "$pid" 2>/dev/null; then
+  echo "FAIL: server died"; status=1
+  if [ "$(uname)" = Darwin ]; then
+    echo "--- crash report ---"
+    python3 -I "$here/ws_panic/crash_report.py" "$pid" "$(basename "$bin")" || true
+  fi
+fi
 kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; pid=""
 
 if [ "$status" = 0 ]; then echo "PASS: test_ws_panic"; else echo "FAIL: test_ws_panic"; fi
