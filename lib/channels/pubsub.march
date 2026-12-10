@@ -80,7 +80,7 @@
 --                           "|config" → 1 while S is being set or frozen.
 --   _bastion_pubsub_ids     "next" → the subscriber id counter (Vault.incr);
 --                           "rr" → the shard-spreading counter (S > 1 only).
---   _bastion_pubsub_names   "topic:sub_id" → Subscription, the side table
+--   _bastion_pubsub_names   name_key(topic, sub_id) → Subscription, the side table
 --                           behind the string sub_id API.
 --   _bastion_pubsub_preps   topic → [(key, prepare)] of its prepared
 --                           subscriptions (`subscribe_prepared`); dropped
@@ -371,7 +371,7 @@ mod Bastion.PubSub do
     end
   end
 
-  -- The shard of the name `key` ("topic:sub_id") in an n-shard topic.
+  -- The shard of the name `key` (`name_key`) in an n-shard topic.
   pfn name_shard(key : String, n : {Int | _ > 0}) : {Int | _ >= 0} do
     let m = int_and(hash(key), 1073741823) % n
     if m < 0 do 0 else m end
@@ -403,7 +403,14 @@ mod Bastion.PubSub do
     Authority.must(Vault.open("_bastion_pubsub_names"))
   end
 
-  -- "topic#id" -> the "topic:sub_id" key in names_table, for handles made by
+  -- The names_table key of (topic, sub_id): "<byte length of topic>:topic:sub_id".
+  -- The length prefix keeps it unambiguous: a plain "topic:sub_id" made
+  -- ("a", "b:c") and ("a:b", "c") the same key.
+  fn name_key(topic : String, sub_id : String) : String do
+    int_to_string(String.byte_size(topic)) ++ ":" ++ topic ++ ":" ++ sub_id
+  end
+
+  -- "topic#id" -> the name_key in names_table, for handles made by
   -- subscribe_handle_named, so unsubscribe_handle can drop the name entry.
   pfn handle_names_table() : Vault(String) do
     Authority.must(Vault.open("_bastion_pubsub_handle_names"))
@@ -696,7 +703,7 @@ mod Bastion.PubSub do
   -- ── Subscription management ───────────────────────────────────────────────
 
   -- Add `send_fn` to shard `k` of `topic` (an `n`-shard topic) under that
-  -- shard's lock.  When `key` ("topic:sub_id") is not "", the subscriber is
+  -- shard's lock.  When `key` (`name_key`) is not "", the subscriber is
   -- recorded under that name, replacing the name's old subscriber -- which
   -- lives in this same shard, since `k` is `name_shard(key, n)` for a named
   -- subscription and n is fixed for the topic -- and with `rev` the reverse
@@ -824,7 +831,7 @@ mod Bastion.PubSub do
   An existing subscription under the same name is replaced.
   """
   fn subscribe_handle_named(topic : String, sub_id : String, send_fn : String -> String -> () needs c) : Subscription needs c do
-    let key = topic ++ ":" ++ sub_id
+    let key = name_key(topic, sub_id)
     let n = frozen_shards()
     add_sub(topic, n, name_shard(key, n), key, true, send_fn)
   end
@@ -838,7 +845,7 @@ mod Bastion.PubSub do
   If sub_id is already subscribed, the old send_fn is replaced.
   """
   fn subscribe(topic : String, sub_id : String, send_fn : String -> String -> () needs c) : Unit needs c do
-    let key = topic ++ ":" ++ sub_id
+    let key = name_key(topic, sub_id)
     let n = frozen_shards()
     let _ = add_sub(topic, n, name_shard(key, n), key, false, send_fn)
     ()
@@ -878,24 +885,26 @@ mod Bastion.PubSub do
   Unsubscribe from a topic.  No-op if sub_id is not registered.
   """
   fn unsubscribe(topic : String, sub_id : String) : Unit do
-    unsubscribe_key(topic, topic ++ ":" ++ sub_id)
+    unsubscribe_key(topic, name_key(topic, sub_id))
   end
 
   doc """
   Remove all subscriptions held by a connection across every topic.
   Call this when a WebSocket connection closes to avoid stale send_fns.
-  Removes every string-named subscription whose "topic:sub_id" key contains
-  ":conn:<conn_id>:"; only the sub_id side table is scanned.
+  Removes every string-named subscription whose sub_id, with a ":" in
+  front, contains ":conn:<conn_id>:" (a sub_id like "conn:<conn_id>:room:1");
+  only the sub_id side table is scanned.
   """
   fn unsubscribe_all(conn_id : String) : Unit do
     let marker = ":conn:" ++ conn_id ++ ":"
     List.each(Vault.all(names_table()), fn pair ->
       let (key, sub) = pair
-      if String.contains(key, marker) do
-        match sub do
-        Subscription(topic, _, _, _, _) -> unsubscribe_key(topic, key)
-        end
-      else ()
+      match sub do
+      Subscription(topic, _, _, _, _) -> do
+        let skip = String.byte_size(name_key(topic, ""))
+        let sub_id = String.slice_bytes(key, skip, String.byte_size(key) - skip)
+        if String.contains(":" ++ sub_id, marker) do unsubscribe_key(topic, key) else () end
+      end
       end
     )
   end
@@ -1061,7 +1070,7 @@ mod Bastion.PubSub do
       Bastion.PubSub.broadcast_from(sub_id, "room:42", "typing:start", "{}")
   """
   fn broadcast_from(exclude_sub_id : String, topic : String, event : String, payload_json : String) : Unit do
-    let exclude = match Vault.get(names_table(), topic ++ ":" ++ exclude_sub_id) do
+    let exclude = match Vault.get(names_table(), name_key(topic, exclude_sub_id)) do
       Some(Subscription(_, id, _, _, _)) -> id
       None -> -1
     end

@@ -1095,4 +1095,35 @@ describe "PubSub prepared subscriptions" do
   end
 end
 
+describe "PubSub sub_id names" do
+  test "(\"a\", \"b:c\") and (\"a:b\", \"c\") are different names" do
+    assert (PubSub.name_key("a", "b:c") != PubSub.name_key("a:b", "c"))
+    let got = Authority.must(Vault.open("_t_m3_names"))
+    PubSub.subscribe("a", "b:c", fn (_e, p) -> Vault.set(got, "a", p))
+    PubSub.subscribe("a:b", "c", fn (_e, p) -> Vault.set(got, "ab", p))
+    assert (PubSub.subscriber_count("a") == 1)
+    assert (PubSub.subscriber_count("a:b") == 1)
+    -- excluding one name on its topic does not exclude the other
+    PubSub.broadcast_from("b:c", "a", "e", "1")
+    assert (Vault.get_or(got, "a", "") == "")
+    PubSub.broadcast_from("b:c", "a:b", "e", "2")
+    assert (Vault.get_or(got, "ab", "") == "2")
+    -- unsubscribing one leaves the other
+    PubSub.unsubscribe("a", "b:c")
+    assert (PubSub.subscriber_count("a") == 0)
+    assert (PubSub.subscriber_count("a:b") == 1)
+    PubSub.unsubscribe("a:b", "c")
+    assert (PubSub.subscriber_count("a:b") == 0)
+  end
+
+  test "unsubscribe_all matches the connection in the sub_id, not the topic" do
+    PubSub.subscribe("m3:conn:zz:x", "other", fn (_e, _p) -> ())
+    PubSub.subscribe("m3:t", "conn:zz:m3:t", fn (_e, _p) -> ())
+    PubSub.unsubscribe_all("zz")
+    assert (PubSub.subscriber_count("m3:t") == 0)
+    assert (PubSub.subscriber_count("m3:conn:zz:x") == 1)
+    PubSub.unsubscribe("m3:conn:zz:x", "other")
+  end
+end
+
 end
