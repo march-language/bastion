@@ -27,7 +27,8 @@ jobs:
       # `main-<sha>`); setup-march builds that commit from source. A release
       # tag (vX.Y.Z) or nightly-YYYYMMDD is passed through as is.
       # Needs WebSockets on green threads (march-language/march#1460),
-      # WebSocket.send_queued (#1458) and WebSocket.abort (#1466).
+      # WebSocket.send_queued (#1458), WebSocket.abort (#1466) and TCP keepalive
+      # on upgraded WebSockets (#1470).
       - name: Read the March pin
         id: pin
         run: |
@@ -114,6 +115,17 @@ jobs:
       # server: under forge test the harness catches the panic first.
       - name: WebSocket handler-panic test
         run: bash test/test_ws_panic.sh
+
+      # A channel or island client that vanishes (iptables drops its packets,
+      # no FIN or RST) must give back its WsLimit slot and drop its PubSub
+      # subscriptions once March's TCP keepalive (#1470) declares it dead.
+      # Needs sudo iptables, so Linux only; WSK_REQUIRE=1 makes a missing
+      # sudo or iptables a failure instead of a SKIP.
+      - name: WebSocket dead-peer (TCP keepalive) test
+        if: runner.os == 'Linux'
+        env:
+          WSK_REQUIRE: "1"
+        run: bash test/test_ws_keepalive.sh
 
       - name: Generate a new app and build it
         run: ci/check_new_app.sh

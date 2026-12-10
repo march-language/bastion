@@ -7,9 +7,10 @@
 march_repo: https://github.com/march-language/march.git
 # Must contain the green-thread WebSocket runtime (march-language/march#1460),
 # WebSocket.send_queued (#1458) and WebSocket.abort (#1466), all on March main
-# since f69c4637. Default: the March main commit Bastion's .march-version pins.
+# since f69c4637. TCP keepalive on WebSockets (#1470) is on main since
+# 865a7a9a. Default: the March main commit Bastion's .march-version pins.
 # Releases up to v0.9.0 lack WebSocket.abort and no longer build Bastion.
-march_ref: "{{ tf_march_ref | default('23b096cd333ce375a3eea477cc67eab59dc72db0') }}"
+march_ref: "{{ tf_march_ref | default('865a7a9ac3a335e8760215301a93f65be89e9855') }}"
 ocaml_version: "5.3.0" # same compiler as March CI (.github/workflows/build.yml)
 dune_version: "3.21.1"
 menhir_version: "20260209"
