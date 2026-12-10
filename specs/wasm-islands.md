@@ -201,6 +201,30 @@ let preloads = Islands.registry_preload_hints(registry, "/_march")
 --   <link rel="modulepreload" href="/_march/Clock.wasm">
 ```
 
+## Dead peers
+
+A browser whose island socket vanishes without closing (machine gone, network
+dropped) is noticed by the kernel: the March runtime turns on TCP keepalive for
+every upgraded WebSocket (march-language/march#1470). When the probes go
+unanswered, the socket's `recv` returns `Close(1001, "going away")`, and
+`IslandSocket`'s Close path drops the islands' channel subscriptions and gives
+back the connection's `WsLimit` slot. Bastion runs no timer of its own for
+this.
+
+Defaults: the first probe after 60 s of silence, then one every 10 s, and
+the peer is dead after 3 unanswered probes, so about 90 s. Tune with
+`MARCH_WS_KEEPALIVE_IDLE` (default 60; `0` turns keepalive off),
+`MARCH_WS_KEEPALIVE_INTERVAL` (default 10) and `MARCH_WS_KEEPALIVE_COUNT`
+(default 3). They are read once per process. Valid ranges are IDLE 0..32767,
+INTERVAL 1..32767 and COUNT 1..127; other values fall back to the defaults.
+
+On Linux the runtime also sets `TCP_USER_TIMEOUT` to idle + interval × count.
+That catches a peer that dies with data still unacknowledged, but it means a
+live client that stops reading for longer than that total (90 s by default)
+may be closed like a dead one. Keepalive does not catch a client whose machine
+is up but whose app has hung. See the header of `lib/security/ws_limit.march`
+and `test/test_ws_keepalive.sh`.
+
 ## Testing islands
 
 ```march

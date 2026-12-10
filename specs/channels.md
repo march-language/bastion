@@ -162,3 +162,26 @@ WebSocket connections are supervised. When a connection actor crashes:
 4. The client-side WASM islands retain their local state and re-sync with the server
 
 During graceful shutdown (SIGTERM), Bastion sends a close frame to all WebSocket connections, giving clients time to reconnect to another node.
+
+### Dead peers
+
+A client that vanishes without closing (machine gone, network dropped) is
+noticed by the kernel: the March runtime turns on TCP keepalive for every
+upgraded WebSocket (march-language/march#1470). When the probes go
+unanswered, the socket's `recv` returns `Close(1001, "going away")`, and the
+channel socket's Close path drops the connection's topic subscriptions and
+gives back its `WsLimit` slot. Bastion runs no timer of its own for this.
+
+Defaults: the first probe after 60 s of silence, then one every 10 s, and
+the peer is dead after 3 unanswered probes, so about 90 s. Tune with
+`MARCH_WS_KEEPALIVE_IDLE` (default 60; `0` turns keepalive off),
+`MARCH_WS_KEEPALIVE_INTERVAL` (default 10) and `MARCH_WS_KEEPALIVE_COUNT`
+(default 3). They are read once per process. Valid ranges are IDLE 0..32767,
+INTERVAL 1..32767 and COUNT 1..127; other values fall back to the defaults.
+
+On Linux the runtime also sets `TCP_USER_TIMEOUT` to idle + interval × count.
+That catches a peer that dies with data still unacknowledged, but it means a
+live client that stops reading for longer than that total (90 s by default)
+may be closed like a dead one. Keepalive does not catch a client whose machine
+is up but whose app has hung. See the header of `lib/security/ws_limit.march`
+and `test/test_ws_keepalive.sh`.
