@@ -438,6 +438,26 @@ describe "IslandSocket channel_push cannot reach a prepared topic" do
   end
 end
 
+pfn em_render(s : String) : String do
+  "<em>" ++ s ++ "</em>"
+end
+
+describe "IslandSocket push frames per endpoint" do
+  test "two endpoints with different renders for one module name do not share frames" do
+    let reg_a = board_reg()
+    let reg_b = IslandSocket.new_registry()
+                |> IslandSocket.register_with_dataflow("Board", noop_update, em_render, "server")
+    let (a, _) = IslandSocket.process_msg_live_at_for_test("island:/a", init_frame("b-1", "Board", "r2:ep"), IslandSocket.empty_store(), reg_a, capture("r2epa"))
+    let (b, _) = IslandSocket.process_msg_live_at_for_test("island:/b", init_frame("b-1", "Board", "r2:ep"), IslandSocket.empty_store(), reg_b, capture("r2epb"))
+    Bastion.PubSub.broadcast("r2:ep", "island_state", "{\"n\":7}")
+    assert (String.contains(Vault.get_or(frames(), "r2epa", ""), "<span>"))
+    assert (String.contains(Vault.get_or(frames(), "r2epb", ""), "<em>"))
+    IslandSocket.unsubscribe_store(a)
+    IslandSocket.unsubscribe_store(b)
+    assert (Bastion.PubSub.subscriber_count("r2:ep") == 0)
+  end
+end
+
 describe "IslandServer push exclusion" do
   test "push_from_handle skips the excluded island subscription only" do
     let reg = board_reg()

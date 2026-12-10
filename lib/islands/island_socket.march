@@ -483,7 +483,7 @@ mod IslandSocket do
   end
 
   -- Take a reference to island `id`'s key: subscribe on the first one.
-  pfn acquire(out : String -> Unit, ck : String, store : IslandState, id : String) : IslandState do
+  pfn acquire(out : String -> Unit, ck : String, ep : String, store : IslandState, id : String) : IslandState do
     match get_island(store, id) do
     Some(IslandEntry(module_name, Some(handler), _, topic)) ->
       if String.is_empty(topic) || PubSub.reserved_topic(topic) do
@@ -495,7 +495,7 @@ mod IslandSocket do
           match find_sub(subs, key) do
           Some((sub, n)) -> IslandState(entries, put_sub(subs, key, (sub, n + 1)))
           None -> do
-            let sub = subscribe_push(out, topic, module_name, extract_render_fn(handler))
+            let sub = subscribe_push(out, ep, topic, module_name, extract_render_fn(handler))
             ConnSubs.track(ck, sub)
             IslandState(entries, put_sub(subs, key, (sub, 1)))
           end
@@ -625,14 +625,14 @@ mod IslandSocket do
     let out = fn frame -> WsSend.send(ws_sock, TextFrame(frame))
     let ck = ConnSubs.new_key()
     WsLimit.hold(limit_name, fn ->
-      try_finally(fn _ -> ws_loop(ws_sock, out, ck, empty_state(), registry), fn _ -> ConnSubs.release(ck)))
+      try_finally(fn _ -> ws_loop(ws_sock, out, ck, limit_name, empty_state(), registry), fn _ -> ConnSubs.release(ck)))
   end
 
-  pfn ws_loop(ws_sock : WsSocket, out : String -> Unit, ck : String, store : IslandState, registry : Registry) : Unit do
+  pfn ws_loop(ws_sock : WsSocket, out : String -> Unit, ck : String, ep : String, store : IslandState, registry : Registry) : Unit do
     match WebSocket.recv(ws_sock) do
     TextFrame(text) -> do
-      let new_store = handle_text(out, ck, text, store, registry)
-      ws_loop(ws_sock, out, ck, new_store, registry)
+      let new_store = handle_text(out, ck, ep, text, store, registry)
+      ws_loop(ws_sock, out, ck, ep, new_store, registry)
     end
     WsFrame.Close(_, _) -> do
       unsubscribe_store(store)
@@ -640,9 +640,9 @@ mod IslandSocket do
     end
     Ping -> do
       WsSend.send(ws_sock, Pong)
-      ws_loop(ws_sock, out, ck, store, registry)
+      ws_loop(ws_sock, out, ck, ep, store, registry)
     end
-    _ -> ws_loop(ws_sock, out, ck, store, registry)
+    _ -> ws_loop(ws_sock, out, ck, ep, store, registry)
     end
   end
 
@@ -670,39 +670,39 @@ mod IslandSocket do
   -- frame is parsed once; every response the messages produce goes back in
   -- ONE frame (a bare object when there is one, an array otherwise).
 
-  pfn handle_text(out : String -> Unit, ck : String, text : String, store : IslandState, registry : Registry) : IslandState do
-    let (new_store, responses) = handle_frame(out, ck, text, store, registry)
+  pfn handle_text(out : String -> Unit, ck : String, ep : String, text : String, store : IslandState, registry : Registry) : IslandState do
+    let (new_store, responses) = handle_frame(out, ck, ep, text, store, registry)
     send_batch(out, responses)
     new_store
   end
 
   -- Handle one frame with its PubSub effects; the responses, in order.
-  pfn handle_frame(out : String -> Unit, ck : String, text : String, store : IslandState, registry : Registry) : (IslandState, List(String)) do
+  pfn handle_frame(out : String -> Unit, ck : String, ep : String, text : String, store : IslandState, registry : Registry) : (IslandState, List(String)) do
     match Json.parse(text) do
     Err(_) -> (store, Nil)
     Ok(parsed) -> do
       let (new_store, rev_responses) = match parsed do
-        JsonValue.Array(msgs) -> handle_many(out, ck, msgs, store, registry, Nil)
-        msg -> handle_one(out, ck, msg, store, registry, Nil)
+        JsonValue.Array(msgs) -> handle_many(out, ck, ep, msgs, store, registry, Nil)
+        msg -> handle_one(out, ck, ep, msg, store, registry, Nil)
         end
       (new_store, List.reverse(rev_responses))
     end
     end
   end
 
-  pfn handle_many(out : String -> Unit, ck : String, msgs : List(JsonValue), store : IslandState, registry : Registry, acc : List(String)) : (IslandState, List(String)) do
+  pfn handle_many(out : String -> Unit, ck : String, ep : String, msgs : List(JsonValue), store : IslandState, registry : Registry, acc : List(String)) : (IslandState, List(String)) do
     match msgs do
     Nil -> (store, acc)
     Cons(msg, rest) -> do
-      let (s2, acc2) = handle_one(out, ck, msg, store, registry, acc)
-      handle_many(out, ck, rest, s2, registry, acc2)
+      let (s2, acc2) = handle_one(out, ck, ep, msg, store, registry, acc)
+      handle_many(out, ck, ep, rest, s2, registry, acc2)
     end
     end
   end
 
   -- Handle one parsed message: the pure dispatch plus its PubSub effects.
   -- Responses are pushed onto `acc` (reversed).
-  pfn handle_one(out : String -> Unit, ck : String, msg : JsonValue, store : IslandState, registry : Registry, acc : List(String)) : (IslandState, List(String)) do
+  pfn handle_one(out : String -> Unit, ck : String, ep : String, msg : JsonValue, store : IslandState, registry : Registry, acc : List(String)) : (IslandState, List(String)) do
     let msg_type  = json_string_field(msg, "type")
     let island_id = json_string_field(msg, "island")
     match msg_type do
@@ -732,7 +732,7 @@ mod IslandSocket do
       let old_key = island_key(store, island_id)
       let (s1, responses) = dispatch_msg(msg, msg_type, island_id, store, registry)
       let new_key = island_key(s1, island_id)
-      let s2 = if old_key == new_key do s1 else acquire(out, ck, release(ck, s1, old_key), island_id) end
+      let s2 = if old_key == new_key do s1 else acquire(out, ck, ep, release(ck, s1, old_key), island_id) end
       (s2, push_all(responses, acc))
     end
     _ -> do
@@ -759,8 +759,13 @@ mod IslandSocket do
   -- (a client's channel_push carries the client's payload) unwinds the
   -- broadcaster -- for channel_push, the sending connection only -- and
   -- cannot exit the process.
-  pfn subscribe_push(out : String -> Unit, topic : String, module_name : String, render_fn : String -> String) : Bastion.PubSub.Subscription do
-    PubSub.subscribe_prepared(topic, module_name,
+  --
+  -- The prepared key is the endpoint (`ep`, its WsLimit counter name) and
+  -- the module, so two island endpoints that register the same module name
+  -- with different render functions never share a frame: each endpoint's
+  -- render runs for its own subscribers.
+  pfn subscribe_push(out : String -> Unit, ep : String, topic : String, module_name : String, render_fn : String -> String) : Bastion.PubSub.Subscription do
+    PubSub.subscribe_prepared(topic, push_key(ep, module_name),
       fn (_event, payload_json) -> make_push_json(topic, module_name, render_fn(payload_json), payload_json),
       fn frame -> out(frame))
   end
@@ -937,12 +942,26 @@ mod IslandSocket do
   when done, as the socket does on close.
   """
   fn process_msg_live_for_test(text : String, store : IslandState needs c, registry : Registry needs c, out : String -> Unit needs c) : ((IslandState needs c), List(String)) needs c do
-    handle_frame(out, "", text, store, registry)
+    handle_frame(out, "", "", text, store, registry)
   end
 
-  doc "The PubSub prepared-subscription key the live socket uses for `module_name` (test introspection)."
+  doc "The PubSub prepared-subscription key `process_msg_live_for_test` uses for `module_name` (test introspection; a live endpoint prefixes its own name)."
   fn push_key_for_test(module_name : String) : String do
-    module_name
+    push_key("", module_name)
+  end
+
+  -- "endpoint|module": module names cannot contain |, so the last | splits it.
+  pfn push_key(ep : String, module_name : String) : String do
+    ep ++ "|" ++ module_name
+  end
+
+  doc """
+  Like `process_msg_live_for_test`, as the endpoint named `ep` (a live
+  socket uses its WsLimit counter name, "island:<path>"). Subscriptions of
+  different endpoints never share a push frame.
+  """
+  fn process_msg_live_at_for_test(ep : String, text : String, store : IslandState needs c, registry : Registry needs c, out : String -> Unit needs c) : ((IslandState needs c), List(String)) needs c do
+    handle_frame(out, "", ep, text, store, registry)
   end
 
   -- Extract the render function from an IslandHandler.
