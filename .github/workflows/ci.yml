@@ -116,6 +116,17 @@ jobs:
       - name: WebSocket handler-panic test
         run: bash test/test_ws_panic.sh
 
+      # A channel or island client that vanishes (iptables drops its packets,
+      # no FIN or RST) must give back its WsLimit slot and drop its PubSub
+      # subscriptions once March's TCP keepalive (#1470) declares it dead.
+      # Needs sudo iptables, so Linux only; WSK_REQUIRE=1 makes a missing
+      # sudo or iptables a failure instead of a SKIP.
+      - name: WebSocket dead-peer (TCP keepalive) test
+        if: runner.os == 'Linux'
+        env:
+          WSK_REQUIRE: "1"
+        run: bash test/test_ws_keepalive.sh
+
       - name: Generate a new app and build it
         run: ci/check_new_app.sh
 

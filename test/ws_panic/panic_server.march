@@ -1,4 +1,5 @@
--- Fixture for test/test_ws_panic.sh: a channel socket on /chan (topic
+-- Fixture for test/test_ws_panic.sh (and test/test_ws_keepalive.sh, which
+-- uses /stats and never sends "boom"): a channel socket on /chan (topic
 -- "room:1") whose handle_in panics on the event "boom", and an island socket
 -- on /ws (server-mode "Board" islands on topic "isl") whose update panics on
 -- a payload containing "boom". Both endpoints have a WebSocket limit of
