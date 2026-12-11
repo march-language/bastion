@@ -29,6 +29,8 @@ jobs:
       # Needs WebSockets on green threads (march-language/march#1460),
       # WebSocket.send_queued (#1458), WebSocket.abort (#1466), TCP keepalive
       # on upgraded WebSockets (#1470) and the wss:// send queue (#1473).
+      # Pinned to march-language/march#1478 until it merges: without it a caught
+      # panic can kill a macOS server (SIGILL).
       - name: Read the March pin
         id: pin
         run: |
