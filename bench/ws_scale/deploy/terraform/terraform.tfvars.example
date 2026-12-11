@@ -13,4 +13,4 @@ allowed_ssh_cidr = "203.0.113.7/32"
 # server_size  = "m-4vcpu-32gb"
 # client_size  = "c-8"
 # client_count = 4
-# march_ref    = "80d6af8d8e5ab938cde4cb83038f800b3fae9261"
+# march_ref    = "304492b7347a6355bdee379717da43c2330e36e9"
