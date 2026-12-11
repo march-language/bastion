@@ -1,7 +1,8 @@
 -- Fixture for test/test_ws_slow_peer.sh: island sockets on /ws, every one a
 -- server-mode "Board" island on topic "slow". GET /push?<seq>-<pad> broadcasts
 -- a payload carrying <seq> and <pad> filler bytes and replies with the ms the
--- fan-out took in the server; GET /subs returns the subscriber count.
+-- fan-out took in the server; GET /subs returns the subscriber count and
+-- GET /slots the endpoint's WsLimit slot count.
 --
 -- Env: PORT (default 9931).
 mod SlowPeerServer do
@@ -44,6 +45,7 @@ mod SlowPeerServer do
       HttpServer.text(conn, 200, int_to_string(t1 - t0))
     end
     "/subs" -> HttpServer.text(conn, 200, int_to_string(Bastion.IslandServer.subscriber_count("slow")))
+    "/slots" -> HttpServer.text(conn, 200, int_to_string(Bastion.WsLimit.current("island:/ws")))
     _ -> HttpServer.text(conn, 404, "nf")
     end
   end

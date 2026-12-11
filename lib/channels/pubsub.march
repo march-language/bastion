@@ -80,8 +80,12 @@
 --                           "|config" → 1 while S is being set or frozen.
 --   _bastion_pubsub_ids     "next" → the subscriber id counter (Vault.incr);
 --                           "rr" → the shard-spreading counter (S > 1 only).
---   _bastion_pubsub_names   "topic:sub_id" → Subscription, the side table
+--   _bastion_pubsub_names   name_key(topic, sub_id) → Subscription, the side table
 --                           behind the string sub_id API.
+--   _bastion_pubsub_preps   topic → [(key, prepare)] of its prepared
+--                           subscriptions (`subscribe_prepared`); dropped
+--                           with the key's last subscriber.
+--   _bastion_pubsub_prep_locks  topic → 1 while its prep list changes.
 --
 -- ── Writers ───────────────────────────────────────────────────────────────────
 --
@@ -145,7 +149,11 @@
 -- A send_fn panic in the first range unwinds the caller, as on the serial
 -- path; in a spawned worker it exits the process (a compiled task panic is
 -- fatal and March has no catch primitive yet).  A worker that comes back as
--- Err (cancelled) is re-raised on the caller rather than ignored.
+-- Err (cancelled) is re-raised on the caller rather than ignored.  So a
+-- send_fn must not run code that can panic on a payload: Bastion's own
+-- send_fns only queue a frame (Bastion.WsSend), and island sockets render
+-- through `subscribe_prepared`, whose `prepare` runs once per broadcast on
+-- the calling task before any worker starts (see "Prepared subscriptions").
 --
 -- ── Usage ─────────────────────────────────────────────────────────────────────
 --
@@ -363,7 +371,7 @@ mod Bastion.PubSub do
     end
   end
 
-  -- The shard of the name `key` ("topic:sub_id") in an n-shard topic.
+  -- The shard of the name `key` (`name_key`) in an n-shard topic.
   pfn name_shard(key : String, n : {Int | _ > 0}) : {Int | _ >= 0} do
     let m = int_and(hash(key), 1073741823) % n
     if m < 0 do 0 else m end
@@ -395,7 +403,14 @@ mod Bastion.PubSub do
     Authority.must(Vault.open("_bastion_pubsub_names"))
   end
 
-  -- "topic#id" -> the "topic:sub_id" key in names_table, for handles made by
+  -- The names_table key of (topic, sub_id): "<byte length of topic>:topic:sub_id".
+  -- The length prefix keeps it unambiguous: a plain "topic:sub_id" made
+  -- ("a", "b:c") and ("a:b", "c") the same key.
+  fn name_key(topic : String, sub_id : String) : String do
+    int_to_string(String.byte_size(topic)) ++ ":" ++ topic ++ ":" ++ sub_id
+  end
+
+  -- "topic#id" -> the name_key in names_table, for handles made by
   -- subscribe_handle_named, so unsubscribe_handle can drop the name entry.
   pfn handle_names_table() : Vault(String) do
     Authority.must(Vault.open("_bastion_pubsub_handle_names"))
@@ -688,7 +703,7 @@ mod Bastion.PubSub do
   -- ── Subscription management ───────────────────────────────────────────────
 
   -- Add `send_fn` to shard `k` of `topic` (an `n`-shard topic) under that
-  -- shard's lock.  When `key` ("topic:sub_id") is not "", the subscriber is
+  -- shard's lock.  When `key` (`name_key`) is not "", the subscriber is
   -- recorded under that name, replacing the name's old subscriber -- which
   -- lives in this same shard, since `k` is `name_shard(key, n)` for a named
   -- subscription and n is fixed for the topic -- and with `rev` the reverse
@@ -729,8 +744,21 @@ mod Bastion.PubSub do
   send_fn — fn(event)(payload_json) called on each broadcast to this topic
   """
   fn subscribe_handle(topic : String, send_fn : String -> String -> () needs c) : Subscription needs c do
+    if reserved_topic(topic) do inert_sub(topic) else add_handle(topic, send_fn) end
+  end
+
+  -- subscribe_handle without the reserved-topic check: the only way onto a
+  -- prepared topic, used by subscribe_prepared.
+  pfn add_handle(topic : String, send_fn : String -> String -> ()) : Subscription do
     let n = frozen_shards()
     add_sub(topic, n, handle_shard(topic, n), "", false, send_fn)
+  end
+
+  -- The handle a refused subscribe returns: subscribed to nothing, on no
+  -- topic. unsubscribe_handle and broadcast_from_handle ignore it (id < 0);
+  -- its topic is "" so nothing can derive a real topic from it.
+  pfn inert_sub(_topic : String) : Subscription do
+    Subscription("", -1, -1, -1, 0)
   end
 
   -- The shard for a new handle of an n-shard topic: 0 while shard 0 has
@@ -761,6 +789,19 @@ mod Bastion.PubSub do
   still reach it.
   """
   fn unsubscribe_handle(sub : Subscription) : Unit do
+    match sub do
+    Subscription(t, id, _, _, _) ->
+      if id < 0 do () else
+        remove_handle(sub)
+        match split_prep_topic(t) do
+        Some((topic, key)) -> drop_prep_if_empty(topic, key, t)
+        None -> ()
+        end
+      end
+    end
+  end
+
+  pfn remove_handle(sub : Subscription) : Unit do
     let sk = subscription_key(sub)
     let locks = locks_table()
     if Vault.put_new(locks, sk, 1) do
@@ -805,9 +846,11 @@ mod Bastion.PubSub do
   An existing subscription under the same name is replaced.
   """
   fn subscribe_handle_named(topic : String, sub_id : String, send_fn : String -> String -> () needs c) : Subscription needs c do
-    let key = topic ++ ":" ++ sub_id
-    let n = frozen_shards()
-    add_sub(topic, n, name_shard(key, n), key, true, send_fn)
+    if reserved_topic(topic) do inert_sub(topic) else
+      let key = name_key(topic, sub_id)
+      let n = frozen_shards()
+      add_sub(topic, n, name_shard(key, n), key, true, send_fn)
+    end
   end
 
   doc """
@@ -819,10 +862,12 @@ mod Bastion.PubSub do
   If sub_id is already subscribed, the old send_fn is replaced.
   """
   fn subscribe(topic : String, sub_id : String, send_fn : String -> String -> () needs c) : Unit needs c do
-    let key = topic ++ ":" ++ sub_id
-    let n = frozen_shards()
-    let _ = add_sub(topic, n, name_shard(key, n), key, false, send_fn)
-    ()
+    if reserved_topic(topic) do () else
+      let key = name_key(topic, sub_id)
+      let n = frozen_shards()
+      let _ = add_sub(topic, n, name_shard(key, n), key, false, send_fn)
+      ()
+    end
   end
 
   -- Drop the side-table entry `key` of `topic` and its subscriber.  The read
@@ -859,26 +904,188 @@ mod Bastion.PubSub do
   Unsubscribe from a topic.  No-op if sub_id is not registered.
   """
   fn unsubscribe(topic : String, sub_id : String) : Unit do
-    unsubscribe_key(topic, topic ++ ":" ++ sub_id)
+    if reserved_topic(topic) do () else unsubscribe_key(topic, name_key(topic, sub_id)) end
   end
 
   doc """
   Remove all subscriptions held by a connection across every topic.
   Call this when a WebSocket connection closes to avoid stale send_fns.
-  Removes every string-named subscription whose "topic:sub_id" key contains
-  ":conn:<conn_id>:"; only the sub_id side table is scanned.
+  Removes every string-named subscription whose sub_id, with a ":" in
+  front, contains ":conn:<conn_id>:" (a sub_id like "conn:<conn_id>:room:1");
+  only the sub_id side table is scanned.
   """
   fn unsubscribe_all(conn_id : String) : Unit do
     let marker = ":conn:" ++ conn_id ++ ":"
     List.each(Vault.all(names_table()), fn pair ->
       let (key, sub) = pair
-      if String.contains(key, marker) do
-        match sub do
-        Subscription(topic, _, _, _, _) -> unsubscribe_key(topic, key)
-        end
-      else ()
+      match sub do
+      Subscription(topic, _, _, _, _) -> do
+        let skip = String.byte_size(name_key(topic, ""))
+        let sub_id = String.slice_bytes(key, skip, String.byte_size(key) - skip)
+        if String.contains(":" ++ sub_id, marker) do unsubscribe_key(topic, key) else () end
+      end
       end
     )
+  end
+
+  -- ── Prepared subscriptions ────────────────────────────────────────────────
+  --
+  -- A prepared subscription does not see the raw payload: it registers a
+  -- `prepare` function under a key, and every broadcast to the topic runs
+  -- `prepare(event, payload_json)` ONCE per key, on the broadcasting task,
+  -- before any fan-out; each subscriber under that key is then handed the
+  -- same finished String.  Island sockets use it (key = island module): the
+  -- user's render runs once per broadcast, never on a delivery worker, so a
+  -- render that panics on a payload unwinds the broadcaster (for a client's
+  -- channel_push, that client's own connection) instead of exiting the
+  -- process from a worker, and N subscribers share one frame without a
+  -- per-subscriber cache lookup.
+  --
+  -- The subscribers under (topic, key) live in an ordinary topic of their
+  -- own, `prep_topic(topic, key)`, so sharding, the unsubscribe queue and
+  -- parallel delivery apply unchanged.  `_bastion_pubsub_preps` maps topic
+  -- to its [(key, prepare)] list; a broadcast reads it with one Vault.get
+  -- and skips a key whose prepared topic is empty.  The first `prepare`
+  -- registered for a key is the one used until the key's last subscriber
+  -- leaves, which drops the entry.
+  --
+  -- Entry lifetime, without a lock on the common path: a subscriber first
+  -- subscribes to the prepared topic, then reads that the topic's prep lock
+  -- is free and that its key is listed; otherwise it takes the lock and adds
+  -- the key.  The last unsubscriber takes the lock, re-checks that the
+  -- prepared topic is empty, and only then drops the key.  A remover that
+  -- locked after the subscriber's lock read sees the subscriber; one that
+  -- held the lock during it sends the subscriber to the locked path; one that
+  -- finished before it is seen by the key read.  So once subscribe_prepared
+  -- returns, its key stays listed while it is subscribed.
+
+  -- Topics starting with this byte sequence are reserved for prepared topics.
+  let prep_prefix = "\x01prep:"
+
+  pfn preps_table() : Vault(List((String, String -> String -> String))) do
+    Authority.must(Vault.open("_bastion_pubsub_preps"))
+  end
+
+  -- topic -> 1 while a writer changes the topic's prep list.  Its own table:
+  -- shard lock keys are "topic|k", and a shared table would let two
+  -- different keys collide.
+  pfn prep_locks_table() : Vault(Int) do
+    Authority.must(Vault.open("_bastion_pubsub_prep_locks"))
+  end
+
+  doc """
+  The topic holding the subscribers prepared under `key` on `topic`.  Length
+  prefixed, so distinct (topic, key) pairs never share one.
+  """
+  fn prep_topic(topic : String, key : String) : String do
+    prep_prefix ++ int_to_string(String.byte_size(key)) ++ ":" ++ key ++ topic
+  end
+
+  doc """
+  True for a topic name reserved for prepared subscriptions (it starts with
+  the internal prefix). Every public entry point that takes a topic refuses
+  one (a subscribe returns a handle subscribed to nothing, a broadcast sends
+  nothing, a count is 0): such a topic is reached only through
+  `subscribe_prepared` and the broadcast to its base topic, never by name.
+  Without this, a client that names a topic (an island's `channel_push`)
+  could send its own payload to the subscribers of a prepared topic, which
+  forward it to the browser as a finished push frame.
+  """
+  fn reserved_topic(topic : String) : Bool do
+    String.starts_with(topic, prep_prefix)
+  end
+
+  -- (topic, key) behind a prepared topic; None for any other topic.
+  pfn split_prep_topic(t : String) : Option((String, String)) do
+    if String.starts_with(t, prep_prefix) do
+      let p = String.byte_size(prep_prefix)
+      let rest = String.slice_bytes(t, p, String.byte_size(t) - p)
+      match String.index_of(rest, ":") do
+      None -> None
+      Some(i) ->
+        match string_to_int(String.slice_bytes(rest, 0, i)) do
+        None -> None
+        Some(n) -> do
+          let body = String.slice_bytes(rest, i + 1, String.byte_size(rest) - i - 1)
+          Some((String.slice_bytes(body, n, String.byte_size(body) - n), String.slice_bytes(body, 0, n)))
+        end
+        end
+      end
+    else
+      None
+    end
+  end
+
+  -- The topic a broadcast through `t` goes to: the base topic of a prepared
+  -- topic, else `t` itself.
+  pfn base_topic(t : String) : String do
+    match split_prep_topic(t) do
+    Some((topic, _)) -> topic
+    None -> t
+    end
+  end
+
+  pfn preps(topic : String) : List((String, String -> String -> String)) do
+    match Vault.get(preps_table(), topic) do
+    Some(ps) -> ps
+    None -> Nil
+    end
+  end
+
+  pfn has_prep(topic : String, key : String) : Bool do
+    List.any(preps(topic), fn e ->
+      let (k, _) = e
+      k == key)
+  end
+
+  doc """
+  Subscribe under `key` on `topic`: every broadcast to `topic` calls
+  `prepare(event, payload_json)` once for the key, on the broadcasting task
+  before the fan-out, and passes the resulting String to `send_fn`.  All
+  subscribers under one key get the same String.  The first `prepare`
+  registered for a (topic, key) is used while the key has subscribers.
+  Returns a handle for `unsubscribe_handle` and `broadcast_from_handle`.
+  `subscriber_count(topic)` counts prepared subscribers too.
+  """
+  fn subscribe_prepared(topic : String, key : String, prepare : String -> String -> String needs c, send_fn : String -> () needs c) : Subscription needs c do
+    if reserved_topic(topic) do inert_sub(topic) else
+      let sub = add_handle(prep_topic(topic, key), fn (_event, frame) -> send_fn(frame))
+      ensure_prep(topic, key, prepare)
+      sub
+    end
+  end
+
+  @[no_warn_race]
+  pfn ensure_prep(topic : String, key : String, prepare : String -> String -> String) : Unit do
+    let pl = prep_locks_table()
+    -- the lock read must come before the key read (see above)
+    let busy = Vault.has(pl, topic)
+    if busy || !(has_prep(topic, key)) do
+      lock(pl, topic)
+      if has_prep(topic, key) do () else
+        Vault.set(preps_table(), topic, Cons((key, prepare), preps(topic)))
+      end
+      Vault.drop(pl, topic)
+    else ()
+    end
+  end
+
+  -- Drop (topic, key)'s prep entry once its prepared topic `dt` is empty.
+  @[no_warn_race]
+  pfn drop_prep_if_empty(topic : String, key : String, dt : String) : Unit do
+    if live_total(snapshots(dt)) == 0 do
+      let pl = prep_locks_table()
+      lock(pl, topic)
+      if live_total(snapshots(dt)) == 0 do
+        let rest = List.filter(preps(topic), fn e ->
+          let (k, _) = e
+          k != key)
+        if List.is_empty(rest) do Vault.drop(preps_table(), topic) else Vault.set(preps_table(), topic, rest) end
+      else ()
+      end
+      Vault.drop(pl, topic)
+    else ()
+    end
   end
 
   -- ── Broadcasting ──────────────────────────────────────────────────────────
@@ -889,7 +1096,7 @@ mod Bastion.PubSub do
       Bastion.PubSub.broadcast("room:42", "message:new", "{\"body\":\"hi\"}")
   """
   fn broadcast(topic : String, event : String, payload_json : String) : Unit do
-    deliver(topic, -1, event, payload_json)
+    deliver_all(topic, -1, event, payload_json)
   end
 
   doc """
@@ -898,20 +1105,30 @@ mod Bastion.PubSub do
       Bastion.PubSub.broadcast_from(sub_id, "room:42", "typing:start", "{}")
   """
   fn broadcast_from(exclude_sub_id : String, topic : String, event : String, payload_json : String) : Unit do
-    let exclude = match Vault.get(names_table(), topic ++ ":" ++ exclude_sub_id) do
+    let exclude = match Vault.get(names_table(), name_key(topic, exclude_sub_id)) do
       Some(Subscription(_, id, _, _, _)) -> id
       None -> -1
     end
-    deliver(topic, exclude, event, payload_json)
+    deliver_all(topic, exclude, event, payload_json)
   end
 
   doc """
   Broadcast an event to every subscriber of the handle's topic except the
-  handle's own subscriber.
+  handle's own subscriber.  For a `subscribe_prepared` handle that is the
+  topic it was subscribed on, prepared and plain subscribers alike.
   """
   fn broadcast_from_handle(sub : Subscription, event : String, payload_json : String) : Unit do
     match sub do
-    Subscription(topic, id, _, _, _) -> deliver(topic, id, event, payload_json)
+    Subscription(t, id, _, _, _) ->
+      -- An inert handle (a refused subscribe) broadcasts nothing: stripping
+      -- the prefix of a reserved name it was asked for would hand a caller
+      -- the base topic of its choice.  A real handle on a reserved topic
+      -- comes only from subscribe_prepared, so its base is its own topic.
+      if id < 0 do () else
+        if reserved_topic(t) && Option.is_none(split_prep_topic(t)) do () else
+          deliver_all(base_topic(t), id, event, payload_json)
+        end
+      end
     end
   end
 
@@ -1048,7 +1265,8 @@ mod Bastion.PubSub do
   task instead.)  Introspection for tests.
   """
   fn delivery_plan(topic : String) : List(List((Int, Int, Int))) do
-    List.map(groups(snapshots(topic)), fn g ->
+    let snaps = if reserved_topic(topic) do Nil else snapshots(topic) end
+    List.map(groups(snaps), fn g ->
       List.map(g, fn p ->
         let (k, _, lo, hi) = p
         (k, lo, hi)))
@@ -1081,8 +1299,40 @@ mod Bastion.PubSub do
     end
   end
 
-  pfn deliver(topic : String, exclude : Int, event : String, payload_json : String) : Unit do
-    let snaps = snapshots(topic)
+  -- One broadcast: first every prepared frame is built, on the calling task
+  -- (a panic in a `prepare` unwinds the caller before anything is sent),
+  -- then the plain subscribers and each non-empty prepared topic are fanned
+  -- out.  Subscriber ids are unique across topics (one global counter), so
+  -- `exclude` applies to all of them.
+  pfn deliver_all(topic : String, exclude : Int, event : String, payload_json : String) : Unit do
+    if reserved_topic(topic) do () else deliver_unreserved(topic, exclude, event, payload_json) end
+  end
+
+  pfn deliver_unreserved(topic : String, exclude : Int, event : String, payload_json : String) : Unit do
+    let prepared = prepare_frames(preps(topic), topic, event, payload_json, Nil)
+    deliver_snaps(snapshots(topic), exclude, event, payload_json)
+    List.each(prepared, fn sf ->
+      let (snaps, frame) = sf
+      deliver_snaps(snaps, exclude, "", frame))
+  end
+
+  @[no_warn_recursion]
+  pfn prepare_frames(ps : List((String, String -> String -> String)), topic : String, event : String, payload_json : String, acc : List((List((Int, Bastion.TopicSubs.Subs(String -> String -> ()))), String))) : List((List((Int, Bastion.TopicSubs.Subs(String -> String -> ()))), String)) do
+    match ps do
+    Nil -> acc
+    Cons(e, rest) -> do
+      let (key, prepare) = e
+      let snaps = snapshots(prep_topic(topic, key))
+      if live_total(snaps) > 0 do
+        prepare_frames(rest, topic, event, payload_json, Cons((snaps, prepare(event, payload_json)), acc))
+      else
+        prepare_frames(rest, topic, event, payload_json, acc)
+      end
+    end
+    end
+  end
+
+  pfn deliver_snaps(snaps : List((Int, Bastion.TopicSubs.Subs(String -> String -> ()))), exclude : Int, event : String, payload_json : String) : Unit do
     if live_total(snaps) <= parallel_threshold do
       List.each(snaps, fn ks ->
         let (_, s) = ks
@@ -1104,9 +1354,16 @@ mod Bastion.PubSub do
 
   -- ── Introspection (useful for tests) ─────────────────────────────────────
 
-  doc "Return the number of active subscribers for a topic, in O(shards)."
+  doc "Return the number of active subscribers for a topic, prepared ones included, in O(shards x (1 + prepared keys))."
   fn subscriber_count(topic : String) : {Int | _ >= 0} do
-    live_total(snapshots(topic))
+    if reserved_topic(topic) do 0 else count_unreserved(topic) end
+  end
+
+  pfn count_unreserved(topic : String) : {Int | _ >= 0} do
+    let n = List.fold_left(preps(topic), live_total(snapshots(topic)), fn (acc, e) ->
+      let (key, _) = e
+      acc + live_total(snapshots(prep_topic(topic, key))))
+    if n < 0 do 0 else n end
   end
 
   doc "Return true if any subscriber is registered for a topic."

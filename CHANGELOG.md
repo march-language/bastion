@@ -1,0 +1,125 @@
+# Changelog
+
+All notable changes to Bastion are listed here, newest first.
+
+## Unreleased
+
+WebSocket scale: channel and island sockets hold tens of thousands of
+connections per process, broadcast without waiting on any client, and clean
+up after every way a connection can end. Measured with `bench/ws_scale`.
+
+### Breaking changes
+
+- `Opts` has six fields instead of three:
+  `Opts(port, max_connections, idle_timeout, max_ws_connections,
+  max_broadcast_workers, pubsub_shards)`. Code that builds or matches `Opts`
+  directly must add the three new fields; `Bastion.default_opts(port)` and
+  the `with_*` helpers are unaffected.
+- `IslandSocket.SocketConfig` has three fields instead of two:
+  `SocketConfig(path, allowed_origins, max_connections)` (0 = use the
+  process default). Use `default_config` / `make_config` /
+  `make_config_with_origins` and `with_max_connections` rather than the
+  constructor.
+- `Bastion.Channel.ChannelConn` has a new field,
+  `sub : Option(Bastion.PubSub.Subscription)`. Build it with
+  `Channel.new_conn`, not a record literal.
+- `Bastion.PubSub.Subscription` is new (a handle:
+  `Subscription(topic, id, slot, generation, shard)`). It had four fields on
+  intermediate `main` before sharding; code that matched that shape must
+  add the shard field. Treat it as opaque.
+- Island push wire format: a channel broadcast now reaches the browser as
+  one `{"type":"push","topic":T,"module":M,"html":…,"state":…}` frame per
+  (topic, module), naming no island, instead of per-island frames. The
+  bundled JS runtime handles it; custom clients must too.
+- `PubSub` sub_id names are stored under a length-prefixed key, so
+  `("a", "b:c")` and `("a:b", "c")` are now different subscriptions.
+- Island sockets no longer subscribe under the name
+  `conn:<conn_id>:<island_id>`; they hold unnamed handles, one per (topic,
+  module) per connection. So `IslandServer.push_from` with a v0.9.0-style id
+  no longer excludes anyone (it still excludes a named subscription, such as
+  a channel connection's `Channel.sub_id`). Use
+  `IslandServer.push_from_handle` to exclude a subscription by handle; island
+  sockets keep their handles private, so excluding one island connection
+  from app code is no longer possible (a client's own `channel_push` still
+  skips the sender's (topic, module) subscription). Likewise `PubSub.unsubscribe_all(conn_id)`
+  no longer reaches island subscriptions; island sockets drop their own on
+  close and on panic.
+- Topics starting with `\x01prep:` (byte 0x01, then `prep:`) are reserved
+  for `PubSub.subscribe_prepared`. Every public PubSub function that takes a
+  topic refuses one: `subscribe` / `unsubscribe` do nothing,
+  `subscribe_handle`, `subscribe_handle_named` and `subscribe_prepared`
+  return an inert handle (topic `""`, id -1) that `unsubscribe_handle` and
+  `broadcast_from_handle` ignore, broadcasts send nothing,
+  `subscriber_count` is 0 and `delivery_plan` is empty. A channel join on
+  such a topic is refused with `{"reason":"reserved_topic"}` before any
+  route's join function runs, and the island socket ignores a
+  `channel_push` or channel `init` naming one.
+
+### Added
+
+- Per-endpoint WebSocket connection limit (`Bastion.WsLimit`), default
+  10,000 per endpoint, counted separately for each channel and island path
+  and apart from `HttpServer.max_connections`. Over the limit an upgrade
+  gets `503` with `Retry-After: 1`. Configure with
+  `Bastion.with_max_ws_connections`, `WsLimit.set_default_max`, or
+  `IslandSocket.with_max_connections` for one island endpoint.
+- Non-blocking broadcasts: every frame to a channel or island socket is
+  queued (`Bastion.WsSend`, `WebSocket.send_queued`). A client more than
+  `MARCH_WS_SENDQ_MAX` bytes behind (runtime default 1 MiB) is closed with
+  `Close(1013, "send queue full")`; a frame larger than the cap is accepted
+  only on an empty queue. wss:// now behaves like ws:// here.
+- Parallel PubSub delivery above 512 subscribers, capped by
+  `Bastion.with_max_broadcast_workers` / `PubSub.set_max_workers`
+  (default 2).
+- Optional PubSub sharding: `Bastion.with_pubsub_shards` /
+  `PubSub.set_shards` (default 1; process-wide, frozen by the first
+  subscribe).
+- PubSub handles: `subscribe_handle`, `subscribe_handle_named`,
+  `unsubscribe_handle`, `broadcast_from_handle`; and
+  `subscribe_prepared`, which builds one frame per key per broadcast on the
+  broadcasting task.
+- `IslandServer.push_from_handle` (exclude one subscription by a handle
+  your code holds).
+- `BastionServer.apply_opts` (the startup settings `start_plug` applies).
+- Dead peers: the March runtime's TCP keepalive closes vanished clients
+  (about 90 s by default, `MARCH_WS_KEEPALIVE_*`), releasing their slot and
+  subscriptions.
+- `bench/ws_scale` load harness and a Terraform + Ansible kit for the 1M
+  socket run.
+
+### Changed
+
+- Island sockets hold one refcounted subscription per (topic, module) per
+  connection; a broadcast renders once per (endpoint, module) and every
+  connection on that endpoint is sent the same frame String.
+- Island render runs on the broadcasting task, never on a delivery worker:
+  a render that panics on a payload (an island's `channel_push` carries the
+  client's payload) closes only the broadcasting connection instead of
+  exiting the process.
+- A panicking channel or island handler closes only its connection, after
+  its subscriptions and `WsLimit` slot are released (process exit remains
+  under `MARCH_WS_OS_THREADS=1`).
+- `BastionServer` applies `Opts.max_ws_connections` and
+  `Opts.max_broadcast_workers` only when they differ from the defaults, as
+  it already did for `Opts.pubsub_shards`, so default Opts keep a value the
+  app set directly.
+
+### Fixed
+
+- An upgrade with an empty or over-256-byte `Sec-WebSocket-Key` no longer
+  leaks a connection slot: it is answered `400` before the slot is taken.
+- `Opts.max_ws_connections` now reaches island sockets whose plug was built
+  before `BastionServer.start_plug` (the limit is read per upgrade).
+
+### Known limits
+
+- A few runtime-side drops of an upgrade (a wss:// connection closing while
+  its upgrade waits behind pipelined responses, a failed handler spawn, a
+  later plug rewriting the upgrade response) still leak one slot each; see
+  `lib/security/ws_limit.march`. Closing them needs a March runtime hook.
+  The first is an attacker-reachable DoS on wss:// served by Bastion: a
+  client that pipelines a GET and an upgrade and then stalls or resets leaks
+  a slot each time, and about 10,000 attempts lock the endpoint at 503.
+  Until the March fix lands, terminate TLS at a proxy in front of Bastion.
+- A render panic during `IslandServer.push` from an HTTP handler most likely
+  exits the process (only WebSocket handlers have a panic catcher).

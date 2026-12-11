@@ -19,7 +19,9 @@ and prints ONE JSON object on stdout.
                    Default: on only for loopback with a single client IP
                    (macOS's ephemeral range is small). Off whenever --src-ips
                    is given or the target is remote: the kernel then picks
-                   ephemeral ports. Fails fast if a process's slice of the
+                   ephemeral ports. Source ports are allocated per (source
+                   IP, server port) with SO_REUSEADDR, so each server port
+                   adds a full range. Fails fast if a process's slice of the
                    source-port range cannot hold its share.
   --src-ips        local IPs to bind sockets to, round-robin (e.g. 16 client
                    source IPs on Linux to exceed ~64k conns per destination).
@@ -129,14 +131,21 @@ class Conn:
 
 
 class SrcPorts:
-    """Per-source-IP explicit source port allocator (skips in-use ports)."""
-    def __init__(self, ips, lo, hi):
-        self.next = {ip: lo for ip in ips}
+    """Explicit source port allocator per (source IP, destination port).
+
+    A TCP connection is the 4-tuple, so one source (ip, port) can serve one
+    connection to each destination port: keying per destination port lets
+    loopback runs with several server ports go past ~63.5k connections per
+    source IP. The sockets set SO_REUSEADDR (and SO_REUSEPORT off Linux) so
+    the kernel lets them share a bound source port. In-use ports are skipped by the caller's retry."""
+    def __init__(self, lo, hi):
+        self.lo = lo
+        self.next = {}
         self.hi = hi
 
-    def take(self, ip):
-        p = self.next[ip]
-        self.next[ip] = p + 1
+    def take(self, ip, dport):
+        p = self.next.get((ip, dport), self.lo)
+        self.next[(ip, dport)] = p + 1
         return p
 
 
@@ -146,9 +155,15 @@ def bind_ips_for(a):
     return ["127.0.0.1"] if a.explicit_src else []
 
 
-def slice_need(a, n_in_slice):
-    """Explicit source ports one process needs per source IP."""
-    return -(-n_in_slice // max(len(bind_ips_for(a)), 1))
+def slice_need(a, lo, hi):
+    """Explicit source ports one process needs for its busiest (source IP,
+    destination port) pair, given its connection indices [lo, hi)."""
+    ips = bind_ips_for(a) or ["-"]
+    counts = {}
+    for i in range(lo + a.index_offset, hi + a.index_offset):
+        k = (ips[i % len(ips)], a.ports[i % len(a.ports)])
+        counts[k] = counts.get(k, 0) + 1
+    return max(counts.values(), default=0)
 
 
 def slice_span(a):
@@ -168,9 +183,16 @@ async def open_conn(c, sem, a, srcs, idx):
             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             try:
                 if a.explicit_src:
-                    src = srcs.take(ip)
+                    src = srcs.take(ip, c.port)
                     if src > srcs.hi:
                         raise RuntimeError("out of explicit source ports in this slice")
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    # macOS/BSD refuse a second bind of a source (ip, port)
+                    # held by a connected socket unless SO_REUSEPORT is set
+                    # too, whatever the Python version; Linux needs only
+                    # SO_REUSEADDR (its SO_REUSEPORT means load balancing).
+                    if sys.platform != "linux" and hasattr(socket, "SO_REUSEPORT"):
+                        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
                     s.bind((ip, src))
                 elif ip:
                     s.bind((ip, 0))
@@ -212,7 +234,7 @@ async def open_conn(c, sem, a, srcs, idx):
 async def worker_async(a, idx, lo, hi, pipe):
     span = slice_span(a)
     base = a.src_base + idx * span
-    srcs = SrcPorts(bind_ips_for(a) or ["-"], base, base + span - 1)
+    srcs = SrcPorts(base, base + span - 1)
     conns = [Conn(i, a.ports[i % len(a.ports)]) for i in range(lo + a.index_offset, hi + a.index_offset)]
     sem = asyncio.Semaphore(a.conc)
     t0 = time.time()
@@ -437,12 +459,14 @@ def run(a, out):
         raise RunError("need --procs >= 1 and at least one port")
     per = N // a.procs
     if a.explicit_src:
-        worst = slice_need(a, N - per * (a.procs - 1))
+        worst = max(slice_need(a, i * per, N if i == a.procs - 1 else (i + 1) * per)
+                    for i in range(a.procs))
         have = slice_span(a)
         if worst > have:
             raise RunError(
-                f"explicit source ports cannot fit: each of {a.procs} procs needs {worst} ports per "
-                f"source IP but only {have} exist in [{a.src_base},{a.src_hi}]. Use more --src-ips, "
+                f"explicit source ports cannot fit: a process needs {worst} ports for one "
+                f"(source IP, server port) pair but only {have} exist per process in "
+                f"[{a.src_base},{a.src_hi}]. Use more --src-ips or server ports, "
                 f"fewer --procs, or --no-explicit-src with real client IPs.")
     raise_nofile()
     rss0 = rss_kb(a.server_pid) if a.server_pid else None

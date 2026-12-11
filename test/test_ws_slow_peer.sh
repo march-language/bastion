@@ -12,7 +12,8 @@
 # ~64 KB frames (about 20 MB per socket, well past the 1 MiB send queue cap
 # plus kernel buffers). Each broadcast must reach every reader, in order,
 # before the next is sent; the slow socket's queue hits the cap and it is
-# aborted (WebSocket.abort, 1013), so its subscription is gone by the end;
+# aborted (WebSocket.abort, 1013), so its subscription and its WsLimit slot
+# are gone by the end;
 # read afterwards it yields a prefix of the pushes and then end of stream.
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

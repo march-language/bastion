@@ -16,6 +16,8 @@ needs IO.Random
 alias Bastion.WsLimit as WsLimit
 import Bastion.Test.Conn
 import IslandSocket
+alias Bastion.ChannelServer as ChannelServer
+import Bastion
 
 pfn upgrade_req(path) do
   build_conn("GET", path)
@@ -69,6 +71,59 @@ describe "WsLimit" do
     assert (WsLimit.acquire("t_a", 1))
     assert (WsLimit.acquire("t_b", 1))
     assert (WsLimit.current("t_a") == 1)
+  end
+end
+
+pfn keyed_req(path, key) do
+  build_conn("GET", path)
+  |> put_req_header("host", "example.test")
+  |> put_req_header("origin", "http://example.test")
+  |> put_req_header("sec-websocket-key", key)
+end
+
+-- Send `n` requests through `plug`; true when every one was answered `status`.
+pfn all_status(plug, req, n, status) do
+  if n <= 0 do true
+  else if resp_status(plug(req)) != status do false
+  else all_status(plug, req, n - 1, status) end end
+end
+
+describe "WsLimit Sec-WebSocket-Key validation" do
+  test "valid_ws_key follows the runtime: present and 1..256 bytes" do
+    assert (!WsLimit.valid_ws_key(None))
+    assert (!WsLimit.valid_ws_key(Some("")))
+    assert (WsLimit.valid_ws_key(Some("a")))
+    assert (WsLimit.valid_ws_key(Some(String.repeat("k", 256))))
+    assert (!WsLimit.valid_ws_key(Some(String.repeat("k", 257))))
+    assert (!WsLimit.valid_ws_key(Some(String.repeat("k", 300))))
+  end
+
+  test "island: 300-byte keys take no slot, and a valid upgrade still works" do
+    let path = "/t_longkey"
+    let name = "island:" ++ path
+    let cfg = IslandSocket.with_max_connections(IslandSocket.make_config(path), 2)
+    let plug = IslandSocket.plug(cfg, IslandSocket.new_registry())
+    let before = WsLimit.current(name)
+    assert (all_status(plug, keyed_req(path, String.repeat("k", 300)), 20, 400))
+    assert (all_status(plug, keyed_req(path, ""), 5, 400))
+    assert (WsLimit.current(name) == before)
+    assert (resp_status(plug(upgrade_req(path))) == 101)
+    assert (WsLimit.current(name) == before + 1)
+    WsLimit.release(name)
+  end
+
+  test "channel: 300-byte keys take no slot, and a valid upgrade still works" do
+    let path = "/t_ch_longkey"
+    let name = "channel:" ++ path
+    let plug = ChannelServer.plug_at(path, ChannelServer.new_routes())
+    let before = WsLimit.current(name)
+    assert (all_status(plug, keyed_req(path, String.repeat("k", 300)), 20, 400))
+    assert (all_status(plug, keyed_req(path, ""), 5, 400))
+    assert (resp_status(plug(build_conn("GET", path))) == 400)
+    assert (WsLimit.current(name) == before)
+    assert (resp_status(plug(upgrade_req(path))) == 101)
+    assert (WsLimit.current(name) == before + 1)
+    WsLimit.release(name)
   end
 end
 
@@ -140,6 +195,50 @@ describe "WsLimit IslandSocket connection limit" do
     WsLimit.release("island:" ++ path)
     WsLimit.set_default_max(10000)
     assert (WsLimit.default_max() == 10000)
+  end
+end
+
+describe "WsLimit Opts.max_ws_connections reaches plugs built before startup" do
+  test "an island plug built before BastionServer.apply_opts enforces the Opts max" do
+    let path = "/t_opts_island"
+    let name = "island:" ++ path
+    -- Built first, as an app builds its pipeline before start_plug runs.
+    let plug = IslandSocket.plug(IslandSocket.make_config(path), IslandSocket.new_registry())
+    BastionServer.apply_opts(Bastion.with_max_ws_connections(Bastion.default_opts(0), 2))
+    assert (resp_status(plug(upgrade_req(path))) == 101)
+    assert (resp_status(plug(upgrade_req(path))) == 101)
+    assert (resp_status(plug(upgrade_req(path))) == 503)
+    assert (WsLimit.current(name) == 2)
+    WsLimit.release(name)
+    WsLimit.release(name)
+    WsLimit.set_default_max(10000)
+  end
+
+  test "a channel plug built before BastionServer.apply_opts enforces the Opts max" do
+    let path = "/t_opts_chan"
+    let name = "channel:" ++ path
+    let plug = ChannelServer.plug_at(path, ChannelServer.new_routes())
+    BastionServer.apply_opts(Bastion.with_max_ws_connections(Bastion.default_opts(0), 1))
+    assert (resp_status(plug(upgrade_req(path))) == 101)
+    assert (resp_status(plug(upgrade_req(path))) == 503)
+    WsLimit.release(name)
+    WsLimit.set_default_max(10000)
+  end
+end
+
+describe "WsLimit BastionServer.apply_opts keeps programmatic settings" do
+  test "default Opts do not overwrite set_default_max or set_max_workers" do
+    WsLimit.set_default_max(7)
+    Bastion.PubSub.set_max_workers(5)
+    BastionServer.apply_opts(Bastion.default_opts(0))
+    assert (WsLimit.default_max() == 7)
+    assert (Bastion.PubSub.max_workers() == 5)
+    -- a non-default Opts value still wins
+    BastionServer.apply_opts(Bastion.with_max_broadcast_workers(Bastion.with_max_ws_connections(Bastion.default_opts(0), 9), 3))
+    assert (WsLimit.default_max() == 9)
+    assert (Bastion.PubSub.max_workers() == 3)
+    WsLimit.set_default_max(10000)
+    Bastion.PubSub.set_max_workers(Bastion.PubSub.builtin_default_max_workers())
   end
 end
 

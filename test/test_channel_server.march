@@ -86,4 +86,28 @@ describe "ChannelServer subscription handles" do
   end
 end
 
+describe "ChannelServer reserved topics" do
+  test "a join on a reserved topic is refused before join_fn runs" do
+    let calls = Authority.must(Vault.open("_t_r3_join"))
+    let catch_all = fn (cc, _t, _p) ->
+      let _ = Vault.incr(calls, "n", 1)
+      Ok(cc)
+    let routes = ChannelServer.new_routes()
+                 |> ChannelServer.add_route("", catch_all, fn (cc, _e, _p) -> cc)
+    let topic = PubSub.prep_topic("admin:alerts", "X")
+    let cc = Chan.new_conn(topic, "c-r3", fn (ev, p) -> noop(ev, p))
+    match ChannelServer.check_join(routes, cc, topic, "{}") do
+    Err(reason) -> assert (reason == "reserved_topic")
+    Ok(_) -> assert false
+    end
+    assert (Vault.get_or(calls, "n", 0) == 0)
+    -- an ordinary topic still reaches the catch-all route
+    match ChannelServer.check_join(routes, Chan.new_conn("admin:alerts", "c-r3", fn (ev, p) -> noop(ev, p)), "admin:alerts", "{}") do
+    Ok(_) -> assert (Vault.get_or(calls, "n", 0) == 1)
+    Err(_) -> assert false
+    end
+    assert (ChannelServer.reason_response("reserved_topic") == "{\"reason\":\"reserved_topic\"}")
+  end
+end
+
 end

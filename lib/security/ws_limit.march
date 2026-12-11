@@ -2,18 +2,20 @@
 --
 -- ## Why a separate limit
 --
--- STEP 1 FINDING (verified 2026-12-08, March v0.9.0): upgraded WebSockets do
--- NOT count toward `HttpServer.max_connections` on the default event-loop
--- server. Measured: a server built with `HttpServer.max_connections(1000)`
--- accepted 3000 island WebSockets (all 3000 subscribed). Source agrees:
--- `march_evloop_server_listen(port, pipeline)` never receives max_conns, and
--- on upgrade `detach_conn` hands the fd to a detached `ws_handler_thread`
--- (runtime/march_http_evloop.c). Only the fallback thread pool
--- (`MARCH_HTTP_EVLOOP=0`) reads max_conns, and there a WebSocket occupies a
--- pool worker for its whole life, so it does count (with max_connections(1000)
--- and 3000 sockets that mode stalled past 1000). Bastion therefore does not
--- add the WebSocket budget to `HttpServer.max_connections`; a deployment that
--- opts into `MARCH_HTTP_EVLOOP=0` must size max_connections for its sockets.
+-- Measured 2026-12-08 (March v0.9.0) and still true at the pinned runtime:
+-- upgraded WebSockets do NOT count toward `HttpServer.max_connections` on the
+-- default event-loop server. A server built with
+-- `HttpServer.max_connections(1000)` accepted 3000 island WebSockets (all
+-- 3000 subscribed). Source agrees: `march_evloop_server_listen(port,
+-- pipeline)` never receives max_conns, and on upgrade the event loop hands
+-- the fd to `march_ws_spawn_handler` (runtime/march_http_evloop.c), which
+-- runs the socket on a green thread of its own (`ws_handler_task`; an OS
+-- thread, `ws_handler_thread`, only under `MARCH_WS_OS_THREADS=1`). The
+-- fallback thread pool (`MARCH_HTTP_EVLOOP=0`) reads max_conns but also hands
+-- an upgraded socket to `march_ws_spawn_handler` and gives the worker back,
+-- so there too a WebSocket does not hold an HTTP connection slot (except
+-- under `MARCH_WS_OS_THREADS=1`, where the pool worker keeps it). Bastion
+-- therefore does not add the WebSocket budget to `HttpServer.max_connections`.
 -- Each WebSocket costs a green thread (about 20 KB on Linux, more with 16 KB
 -- pages; an OS thread and ~215 KB under `MARCH_WS_OS_THREADS=1`) plus its
 -- send queue, so they need a limit of their own: without one, a flood of
@@ -51,6 +53,36 @@
 -- loops wrap their own subscription cleanup (`Bastion.ConnSubs.release`)
 -- inside the body, so subscriptions are dropped before the slot is released,
 -- on a panic as on a Close.
+--
+-- ## Upgrades the runtime drops (known limit)
+--
+-- A slot is taken in the plug, but given back only from inside the socket
+-- closure. When the runtime discards that closure without ever running it,
+-- the slot is never released. Bastion closes the case a client can trigger
+-- at will: an upgrade whose `Sec-WebSocket-Key` is missing, empty or longer
+-- than 256 bytes (the runtime's own rule, `valid_ws_key`) is answered 400
+-- before `acquire`, on both the island and the channel endpoint.
+--
+-- These drops remain, and each leaks one slot until the process restarts:
+--   * a wss:// connection that closes while its upgrade is still queued
+--     behind earlier pipelined responses;
+--   * the runtime failing to spawn the socket's handler (out of memory or
+--     threads);
+--   * a later plug in the pipeline rewriting the halted upgrade response, so
+--     the runtime never sees an upgrade.
+-- The first one is an attacker-reachable denial of service on wss:// served
+-- by the event loop: a client pipelines a plain GET and an upgrade on one
+-- TLS connection, then stalls or resets, and `close_conn` drops the pending
+-- closure. Each attempt leaks one slot, so about 10,000 attempts (the
+-- default limit) leave the endpoint answering 503 to everyone until the
+-- process restarts. Until the March runtime fix lands, terminate TLS at a
+-- proxy in front of Bastion (the server then sees plain ws://, which has no
+-- such window) or watch `WsLimit.current` and restart. The other two need
+-- resource exhaustion or a pipeline mistake. Closing them needs the March
+-- runtime: either run a cancel callback when it drops an upgrade closure,
+-- or expose a live count of upgraded sockets that `WsLimit` can reconcile
+-- against. That follow-up is tracked on the March side; keep the WebSocket
+-- plug last in the pipeline.
 --
 -- ## Vanished peers
 --
@@ -101,7 +133,8 @@ mod Bastion.WsLimit do
   The process-wide default ceiling for one WebSocket endpoint: the value last
   recorded by `set_default_max` (`BastionServer` records `Opts.max_ws_connections`
   at startup), or 10_000 when none was recorded. Endpoints without an explicit
-  limit read it when their plug is built.
+  limit read it on every upgrade, so a plug built before the server starts
+  still follows `Opts.max_ws_connections`.
   """
   fn default_max() : {Int | _ > 0} do
     let n = Vault.get_or(table(), default_key, 0)
@@ -157,6 +190,26 @@ mod Bastion.WsLimit do
   """
   fn hold(name : String, body : () -> Unit needs c) : Unit needs c do
     try_finally(fn _ -> body(), fn _ -> release(name))
+  end
+
+  doc """
+  True when `key` (the request's `Sec-WebSocket-Key` header, as
+  `HttpServer.get_req_header` returns it) is one the March runtime will
+  accept: present and 1 to 256 bytes long. This is the runtime's own rule
+  (`find_ws_key_header` takes the first header of that name, case ignored,
+  and the event loop and the pool worker both drop an upgrade whose value is
+  empty or longer than 256 bytes). The runtime drops such an upgrade without
+  running the socket closure, so the slot `acquire` took would never be given
+  back: endpoints answer 400 BEFORE acquiring.
+  """
+  fn valid_ws_key(key : Option(String)) : Bool do
+    match key do
+    None -> false
+    Some(k) -> do
+      let n = String.byte_size(k)
+      n > 0 && n <= 256
+    end
+    end
   end
 
   doc "How many slots the counter `name` currently holds."

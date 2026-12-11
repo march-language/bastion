@@ -414,6 +414,76 @@ describe "IslandSocket shared push frames" do
   end
 end
 
+pfn json_quote(s : String) : String do
+  Json.to_string(Json.encode_string(s))
+end
+
+describe "IslandSocket channel_push cannot reach a prepared topic" do
+  test "a channel_push to a prepared topic name delivers nothing to other connections" do
+    let reg = board_reg()
+    let (victim, _) = IslandSocket.process_msg_live_for_test(init_frame("b-1", "Board", "r2:i"), IslandSocket.empty_store(), reg, capture("r2victim"))
+    let (attacker, _) = IslandSocket.process_msg_live_for_test(init_frame("b-9", "Board", "r2:other"), IslandSocket.empty_store(), reg, capture("r2attacker"))
+    let evil = "{\"type\":\"push\",\"topic\":\"r2:i\",\"module\":\"Board\",\"html\":\"<img onerror=x>\",\"state\":{}}"
+    let topic = Bastion.PubSub.prep_topic("r2:i", IslandSocket.push_key_for_test("Board"))
+    let msg = "{\"island\":\"b-9\",\"type\":\"channel_push\",\"topic\":" ++ json_quote(topic) ++ ",\"payload\":" ++ evil ++ "}"
+    let (attacker2, _) = IslandSocket.process_msg_live_for_test(msg, attacker, reg, capture("r2attacker"))
+    assert (!(String.contains(Vault.get_or(frames(), "r2victim", ""), "onerror")))
+    -- a channel island init on a reserved topic subscribes to nothing
+    let (s3, _) = IslandSocket.process_msg_live_for_test(init_frame("b-5", "Board", topic), IslandSocket.empty_store(), reg, capture("r2sneak"))
+    assert (Bastion.PubSub.subscriber_count(topic) == 0)
+    assert (IslandSocket.subscription_count(s3) == 0)
+    IslandSocket.unsubscribe_store(victim)
+    IslandSocket.unsubscribe_store(attacker2)
+    IslandSocket.unsubscribe_store(s3)
+  end
+end
+
+pfn em_render(s : String) : String do
+  "<em>" ++ s ++ "</em>"
+end
+
+describe "IslandSocket push frames per endpoint" do
+  test "two endpoints with different renders for one module name do not share frames" do
+    let reg_a = board_reg()
+    let reg_b = IslandSocket.new_registry()
+                |> IslandSocket.register_with_dataflow("Board", noop_update, em_render, "server")
+    let (a, _) = IslandSocket.process_msg_live_at_for_test("island:/a", init_frame("b-1", "Board", "r2:ep"), IslandSocket.empty_store(), reg_a, capture("r2epa"))
+    let (b, _) = IslandSocket.process_msg_live_at_for_test("island:/b", init_frame("b-1", "Board", "r2:ep"), IslandSocket.empty_store(), reg_b, capture("r2epb"))
+    Bastion.PubSub.broadcast("r2:ep", "island_state", "{\"n\":7}")
+    assert (String.contains(Vault.get_or(frames(), "r2epa", ""), "<span>"))
+    assert (String.contains(Vault.get_or(frames(), "r2epb", ""), "<em>"))
+    IslandSocket.unsubscribe_store(a)
+    IslandSocket.unsubscribe_store(b)
+    assert (Bastion.PubSub.subscriber_count("r2:ep") == 0)
+  end
+end
+
+describe "IslandServer push exclusion" do
+  test "push_from_handle skips the excluded island subscription only" do
+    let reg = board_reg()
+    let (c1, _) = IslandSocket.process_msg_live_for_test(init_frame("b-1", "Board", "i3:h"), IslandSocket.empty_store(), reg, capture("i3h1"))
+    let got2 = Authority.must(Vault.open("_t_i3_h2"))
+    let other = Bastion.PubSub.subscribe_prepared("i3:h", "Board", fn (_e, p) -> p, fn f -> Vault.set(got2, "f", f))
+    Bastion.IslandServer.push_from_handle(other, "{\"n\":2}")
+    assert (Vault.get_or(got2, "f", "") == "")
+    assert (String.contains(Vault.get_or(frames(), "i3h1", ""), "\"state\":{\"n\":2}"))
+    Bastion.PubSub.unsubscribe_handle(other)
+    IslandSocket.unsubscribe_store(c1)
+  end
+
+  test "push_from skips a named subscription and still reaches islands" do
+    let reg = board_reg()
+    let (c1, _) = IslandSocket.process_msg_live_for_test(init_frame("b-1", "Board", "i3:n"), IslandSocket.empty_store(), reg, capture("i3n1"))
+    let got = Authority.must(Vault.open("_t_i3_n"))
+    Bastion.PubSub.subscribe("i3:n", "conn:abc:i3:n", fn (_e, p) -> Vault.set(got, "f", p))
+    Bastion.IslandServer.push_from("conn:abc:i3:n", "i3:n", "{\"n\":3}")
+    assert (Vault.get_or(got, "f", "") == "")
+    assert (String.contains(Vault.get_or(frames(), "i3n1", ""), "\"state\":{\"n\":3}"))
+    Bastion.PubSub.unsubscribe("i3:n", "conn:abc:i3:n")
+    IslandSocket.unsubscribe_store(c1)
+  end
+end
+
 -- ════════════════════════════════════════════════════════════════════════════
 -- 8. IslandSocket DataFlow-Aware Registry
 -- ════════════════════════════════════════════════════════════════════════════

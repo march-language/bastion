@@ -47,6 +47,28 @@ mod BastionServer do
   end
 
   doc """
+  Record the process-wide settings `opts` carries: the WebSocket limit
+  (`WsLimit.set_default_max`), the broadcast worker cap
+  (`PubSub.set_max_workers`) and the PubSub shard count. `start_plug` and
+  `spawn_n` call this before they listen; plugs built earlier (an island
+  socket with no explicit limit, a channel endpoint) read the WebSocket limit
+  on every upgrade, so they follow it.
+
+  Each setting is applied only when its Opts value differs from the built-in
+  default, so default Opts never overwrite a value the app set directly
+  (`WsLimit.set_default_max`, `PubSub.set_max_workers`, `PubSub.set_shards`).
+  """
+  fn apply_opts(opts : Opts) : Unit do
+    let ws_max = opts_max_ws_connections(opts)
+    if ws_max != WsLimit.builtin_default_max() do WsLimit.set_default_max(ws_max) else () end
+    let workers = opts_max_broadcast_workers(opts)
+    if workers != Bastion.PubSub.builtin_default_max_workers() do
+      Bastion.PubSub.set_max_workers(workers)
+    else () end
+    apply_pubsub_shards(opts)
+  end
+
+  doc """
   Start the Bastion server with a pre-built plug and options.  Use this when
   you need to wrap the router in middleware (logger, static-file, etc.)
   before serving — the plug you supply is the single handler that every
@@ -66,10 +88,8 @@ mod BastionServer do
   fn start_plug(plug : Conn -> Conn needs c, opts : Opts) : Unit needs c do
     let wrapped = fn conn -> run_after_send(safe_call_plug(plug, conn))
     match opts do
-    Opts(port, mc, it, mw, _, _) -> do
-      WsLimit.set_default_max(opts_max_ws_connections(opts))
-      Bastion.PubSub.set_max_workers(opts_max_broadcast_workers(opts))
-      apply_pubsub_shards(opts)
+    Opts(port, mc, it, _, _, _) -> do
+      apply_opts(opts)
       let server = HttpServer.new(port)
         |> HttpServer.max_connections(mc)
         |> HttpServer.idle_timeout(it)
@@ -100,10 +120,8 @@ mod BastionServer do
   """
   fn spawn_n(router : Router needs c, opts : Opts, n : Int) : Int needs c do
     match opts do
-    Opts(port, mc, it, mw, _, _) -> do
-      WsLimit.set_default_max(opts_max_ws_connections(opts))
-      Bastion.PubSub.set_max_workers(opts_max_broadcast_workers(opts))
-      apply_pubsub_shards(opts)
+    Opts(port, mc, it, _, _, _) -> do
+      apply_opts(opts)
       let router_plug = Router.to_plug(router)
       let plug = fn conn -> run_after_send(router_plug(conn))
       let server = HttpServer.new(port)

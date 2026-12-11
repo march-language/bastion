@@ -1028,4 +1028,167 @@ describe "PubSubScale" do
   end
 end
 
+describe "PubSub prepared subscriptions" do
+  test "prepare runs once per broadcast, and every subscriber gets its String" do
+    let c = cells("_t_prep_once")
+    let got = Authority.must(Vault.open("_t_prep_once_got"))
+    let prepare = fn (ev, p) ->
+      let _ = Vault.incr(c, "prepared", 1)
+      ev ++ "|" ++ p
+    let subs = List.map(List.range(0, 600), fn i ->
+      PubSub.subscribe_prepared("prep:once", "K", prepare, fn frame ->
+        Vault.set(got, int_to_string(i), frame)))
+    assert (PubSub.subscriber_count("prep:once") == 600)
+    PubSub.broadcast("prep:once", "e", "p1")
+    assert (Vault.get_or(c, "prepared", 0) == 1)
+    assert (List.all(List.range(0, 600), fn i -> Vault.get_or(got, int_to_string(i), "") == "e|p1"))
+    List.each(subs, fn sub -> PubSub.unsubscribe_handle(sub))
+    assert (PubSub.subscriber_count("prep:once") == 0)
+    -- with no subscriber left, nothing is prepared
+    PubSub.broadcast("prep:once", "e", "p2")
+    assert (Vault.get_or(c, "prepared", 0) == 1)
+  end
+
+  test "one prepare per key; plain subscribers get the raw payload" do
+    let got = Authority.must(Vault.open("_t_prep_keys"))
+    let a = PubSub.subscribe_prepared("prep:keys", "A", fn (_e, p) -> "A:" ++ p, fn f -> Vault.set(got, "a", f))
+    let b = PubSub.subscribe_prepared("prep:keys", "B", fn (_e, p) -> "B:" ++ p, fn f -> Vault.set(got, "b", f))
+    let plain = PubSub.subscribe_handle("prep:keys", fn (_e, p) -> Vault.set(got, "plain", p))
+    assert (PubSub.subscriber_count("prep:keys") == 3)
+    PubSub.broadcast("prep:keys", "e", "x")
+    assert (Vault.get_or(got, "a", "") == "A:x")
+    assert (Vault.get_or(got, "b", "") == "B:x")
+    assert (Vault.get_or(got, "plain", "") == "x")
+    PubSub.unsubscribe_handle(a)
+    PubSub.unsubscribe_handle(b)
+    PubSub.unsubscribe_handle(plain)
+    assert (PubSub.subscriber_count("prep:keys") == 0)
+  end
+
+  test "broadcast_from_handle on a prepared handle skips only that subscriber" do
+    let got = Authority.must(Vault.open("_t_prep_from"))
+    let s1 = PubSub.subscribe_prepared("prep:from", "K", fn (_e, p) -> p, fn f -> Vault.set(got, "1", f))
+    let s2 = PubSub.subscribe_prepared("prep:from", "K", fn (_e, p) -> p, fn f -> Vault.set(got, "2", f))
+    let s3 = PubSub.subscribe_handle("prep:from", fn (_e, p) -> Vault.set(got, "3", p))
+    PubSub.broadcast_from_handle(s1, "e", "y")
+    assert (Vault.get_or(got, "1", "") == "")
+    assert (Vault.get_or(got, "2", "") == "y")
+    assert (Vault.get_or(got, "3", "") == "y")
+    PubSub.unsubscribe_handle(s1)
+    PubSub.unsubscribe_handle(s2)
+    PubSub.unsubscribe_handle(s3)
+  end
+
+  test "the key's entry goes with its last subscriber; a new one brings its own prepare" do
+    let got = Authority.must(Vault.open("_t_prep_life"))
+    let s1 = PubSub.subscribe_prepared("prep:life", "K", fn (_e, p) -> "old:" ++ p, fn f -> Vault.set(got, "f", f))
+    PubSub.unsubscribe_handle(s1)
+    let s2 = PubSub.subscribe_prepared("prep:life", "K", fn (_e, p) -> "new:" ++ p, fn f -> Vault.set(got, "f", f))
+    PubSub.broadcast("prep:life", "e", "z")
+    assert (Vault.get_or(got, "f", "") == "new:z")
+    PubSub.unsubscribe_handle(s2)
+  end
+
+  test "prepared topics of distinct (topic, key) pairs never collide" do
+    assert (PubSub.prep_topic("a", "b:c") != PubSub.prep_topic("a:b", "c"))
+    assert (PubSub.prep_topic("ab", "c") != PubSub.prep_topic("a", "bc"))
+  end
+end
+
+describe "PubSub sub_id names" do
+  test "(\"a\", \"b:c\") and (\"a:b\", \"c\") are different names" do
+    assert (PubSub.name_key("a", "b:c") != PubSub.name_key("a:b", "c"))
+    let got = Authority.must(Vault.open("_t_m3_names"))
+    PubSub.subscribe("a", "b:c", fn (_e, p) -> Vault.set(got, "a", p))
+    PubSub.subscribe("a:b", "c", fn (_e, p) -> Vault.set(got, "ab", p))
+    assert (PubSub.subscriber_count("a") == 1)
+    assert (PubSub.subscriber_count("a:b") == 1)
+    -- excluding one name on its topic does not exclude the other
+    PubSub.broadcast_from("b:c", "a", "e", "1")
+    assert (Vault.get_or(got, "a", "") == "")
+    PubSub.broadcast_from("b:c", "a:b", "e", "2")
+    assert (Vault.get_or(got, "ab", "") == "2")
+    -- unsubscribing one leaves the other
+    PubSub.unsubscribe("a", "b:c")
+    assert (PubSub.subscriber_count("a") == 0)
+    assert (PubSub.subscriber_count("a:b") == 1)
+    PubSub.unsubscribe("a:b", "c")
+    assert (PubSub.subscriber_count("a:b") == 0)
+  end
+
+  test "unsubscribe_all matches the connection in the sub_id, not the topic" do
+    PubSub.subscribe("m3:conn:zz:x", "other", fn (_e, _p) -> ())
+    PubSub.subscribe("m3:t", "conn:zz:m3:t", fn (_e, _p) -> ())
+    PubSub.unsubscribe_all("zz")
+    assert (PubSub.subscriber_count("m3:t") == 0)
+    assert (PubSub.subscriber_count("m3:conn:zz:x") == 1)
+    PubSub.unsubscribe("m3:conn:zz:x", "other")
+  end
+end
+
+describe "PubSub reserved prepared-topic prefix" do
+  test "broadcast to a prepared topic's name reaches no prepared subscriber" do
+    let got = Authority.must(Vault.open("_t_r2_bcast"))
+    let sub = PubSub.subscribe_prepared("r2:b", "K", fn (_e, p) -> "framed:" ++ p, fn f -> Vault.set(got, "f", f))
+    let dt = PubSub.prep_topic("r2:b", "K")
+    PubSub.broadcast(dt, "e", "<evil>")
+    PubSub.broadcast_from("x", dt, "e", "<evil2>")
+    assert (Vault.get_or(got, "f", "") == "")
+    PubSub.broadcast("r2:b", "e", "ok")
+    assert (Vault.get_or(got, "f", "") == "framed:ok")
+    PubSub.unsubscribe_handle(sub)
+  end
+
+  test "subscribing to a prepared topic's name is refused" do
+    let got = Authority.must(Vault.open("_t_r2_sub"))
+    let dt = PubSub.prep_topic("r2:s", "K")
+    PubSub.subscribe(dt, "spy", fn (_e, p) -> Vault.set(got, "named", p))
+    let h = PubSub.subscribe_handle(dt, fn (_e, p) -> Vault.set(got, "handle", p))
+    let hn = PubSub.subscribe_handle_named(dt, "spy2", fn (_e, p) -> Vault.set(got, "hnamed", p))
+    let sp = PubSub.subscribe_prepared(dt, "K", fn (_e, p) -> p, fn f -> Vault.set(got, "prep", f))
+    let real = PubSub.subscribe_prepared("r2:s", "K", fn (_e, p) -> "framed:" ++ p, fn f -> Vault.set(got, "real", f))
+    PubSub.broadcast("r2:s", "e", "z")
+    assert (Vault.get_or(got, "real", "") == "framed:z")
+    assert (Vault.get_or(got, "named", "") == "")
+    assert (Vault.get_or(got, "handle", "") == "")
+    assert (Vault.get_or(got, "hnamed", "") == "")
+    assert (Vault.get_or(got, "prep", "") == "")
+    assert (PubSub.subscriber_count(dt) == 0)
+    assert (PubSub.reserved_topic(dt))
+    assert (!(PubSub.reserved_topic("r2:s")))
+    PubSub.unsubscribe_handle(h)
+    PubSub.unsubscribe_handle(hn)
+    PubSub.unsubscribe_handle(sp)
+    PubSub.unsubscribe_handle(real)
+    assert (PubSub.subscriber_count("r2:s") == 0)
+  end
+end
+
+describe "PubSub inert and reserved handles" do
+  test "broadcast_from_handle with an inert handle delivers nothing to the base topic" do
+    let got = Authority.must(Vault.open("_t_r3_inert"))
+    let real = PubSub.subscribe_handle("r3:alerts", fn (_e, p) -> Vault.set(got, "real", p))
+    -- "\x01prep:1:Xr3:alerts": a reserved name whose base is r3:alerts
+    let inert = PubSub.subscribe_handle_named(PubSub.prep_topic("r3:alerts", "X"), "conn:c:x", fn (_e, _p) -> ())
+    let inert2 = PubSub.subscribe_handle(PubSub.prep_topic("r3:alerts", "X"), fn (_e, _p) -> ())
+    PubSub.broadcast_from_handle(inert, "e", "injected")
+    PubSub.broadcast_from_handle(inert2, "e", "injected2")
+    assert (Vault.get_or(got, "real", "") == "")
+    PubSub.unsubscribe_handle(real)
+  end
+
+  test "unsubscribe and delivery_plan on a reserved topic are no-ops" do
+    let got = Authority.must(Vault.open("_t_r3_noop"))
+    let sub = PubSub.subscribe_prepared("r3:np", "K", fn (_e, p) -> p, fn f -> Vault.set(got, "f", f))
+    let dt = PubSub.prep_topic("r3:np", "K")
+    assert (PubSub.delivery_plan(dt) == Nil)
+    PubSub.unsubscribe(dt, "anything")
+    assert (PubSub.subscriber_count("r3:np") == 1)
+    PubSub.broadcast("r3:np", "e", "still")
+    assert (Vault.get_or(got, "f", "") == "still")
+    PubSub.unsubscribe_handle(sub)
+    assert (PubSub.subscriber_count("r3:np") == 0)
+  end
+end
+
 end
