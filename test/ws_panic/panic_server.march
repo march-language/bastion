@@ -94,6 +94,15 @@ mod WsPanicServer do
     end
   end
 
+  -- /ws clients (the query string says who) may watch "isl" and push only to
+  -- "own:<who>": never "room:1", which the channel route guards.
+  pfn isl_topics(who : String, action : IslandSocket.TopicAction, topic : String) : Bool do
+    match action do
+    IslandSocket.Subscribe -> topic == "isl"
+    IslandSocket.Push -> who != "" && topic == "own:" ++ who
+    end
+  end
+
   fn main() do
     let port = env_int("PORT", 9932)
     let limit = env_int("LIMIT", 5)
@@ -106,11 +115,13 @@ mod WsPanicServer do
     -- its pipeline before BastionServer.start_plug applies its Opts. Neither
     -- endpoint has an explicit limit: both read the process-wide default on
     -- every upgrade.
-    let island_plug = IslandSocket.plug(IslandSocket.make_config("/ws"), reg)
+    let island_cfg = IslandSocket.make_config("/ws")
+                     |> IslandSocket.with_topic_policy(fn conn -> HttpServer.query_string(conn), isl_topics)
+    let island_plug = IslandSocket.plug(island_cfg, reg)
     let chan_plug = Bastion.ChannelServer.plug_at("/chan", routes)
     let big_reg = IslandSocket.new_registry()
                   |> IslandSocket.register_with_dataflow("Big", keep, big_render, "server")
-    let big_plug = IslandSocket.plug(IslandSocket.with_max_connections(IslandSocket.make_config("/wsbig"), 2000), big_reg)
+    let big_plug = IslandSocket.plug(IslandSocket.allow_all_topics(IslandSocket.with_max_connections(IslandSocket.make_config("/wsbig"), 2000)), big_reg)
     WsLimit.set_default_max(lim)
     let _ = println("listening " ++ int_to_string(port))
     Authority.must(HttpServer.new(port)

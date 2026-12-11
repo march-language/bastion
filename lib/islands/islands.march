@@ -280,6 +280,9 @@ mod Islands do
   topic after each local update (last-write-wins) for Client islands.
   Server islands use the channel to receive server-pushed state.
 
+  The island socket refuses the topic unless its policy allows it: see
+  `IslandSocket.with_topic_policy`.
+
   Parameters:
     name          — island module name
     strat         — hydration strategy
@@ -373,6 +376,9 @@ mod Islands do
     2. User submits → validate runs client-side.
     3. If valid → push to channel topic.
     4. Server responds → drive state to Success or show validation errors.
+
+  The island socket refuses the topic unless its policy allows it: see
+  `IslandSocket.with_topic_policy`.
 
   Parameters:
     name          — island module name

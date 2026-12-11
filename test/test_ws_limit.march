@@ -127,6 +127,26 @@ describe "WsLimit Sec-WebSocket-Key validation" do
   end
 end
 
+describe "WsLimit IslandSocket topic policy" do
+  test "identify runs once per upgrade, and not when the endpoint is full" do
+    let path = "/t_identify"
+    let name = "island:" ++ path
+    let calls = Authority.must(Vault.open("_t_identify"))
+    let cfg = IslandSocket.with_max_connections(IslandSocket.make_config(path), 1)
+              |> IslandSocket.with_topic_policy(fn conn -> do
+                   Vault.set(calls, "n", Vault.get_or(calls, "n", 0) + 1)
+                   Option.unwrap_or(HttpServer.get_req_header(conn, "origin"), "")
+                 end, fn (_who, _action, _topic) -> true)
+    let plug = IslandSocket.plug(cfg, IslandSocket.new_registry())
+    assert (resp_status(plug(upgrade_req(path))) == 101)
+    assert (Vault.get_or(calls, "n", 0) == 1)
+    assert (resp_status(plug(upgrade_req(path))) == 503)
+    assert (Vault.get_or(calls, "n", 0) == 1)
+    assert (WsLimit.current(name) == 1)
+    WsLimit.release(name)
+  end
+end
+
 describe "WsLimit IslandSocket connection limit" do
   test "default limit is 10000" do
     assert (IslandSocket.config_max_connections(IslandSocket.default_config()) == 10000)

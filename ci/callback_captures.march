@@ -50,7 +50,9 @@ mod CiApp.CallbackCaptures do
       |> IslandSocket.register_with_merge("C", fn t -> logged("u"), fn s -> logged(s), fn t -> logged("m"))
       |> IslandSocket.register_with_child_handler("D", fn t -> logged("u"), fn s -> logged(s), fn t -> logged("c"))
       |> IslandSocket.register_full("E", fn t -> logged("u"), fn s -> logged(s), fn t -> logged("m"), fn t -> logged("c"))
-    let p = IslandSocket.plug(IslandSocket.make_config("/ws"), reg)
+    let cfg = IslandSocket.make_config("/ws")
+              |> IslandSocket.with_topic_policy(fn _c -> logged("user"), fn (u, _action, topic) -> logged(u) == topic)
+    let p = IslandSocket.plug(cfg, reg)
     p(conn)
   end
 

@@ -201,6 +201,38 @@ let preloads = Islands.registry_preload_hints(registry, "/_march")
 --   <link rel="modulepreload" href="/_march/Clock.wasm">
 ```
 
+## Island socket topic policy
+
+The topic in a channel island's `init` and in a `channel_push` comes from the
+client, and island sockets share PubSub topics with channels and app code. So
+an island endpoint refuses every topic until it is given a policy; the Origin
+check on the upgrade stops other sites' pages, not a client of this one.
+
+```march
+let cfg = IslandSocket.default_config()
+          |> IslandSocket.with_topic_policy(
+               fn conn -> MyApp.current_user_id(conn),
+               fn (user, action, topic) -> match action do
+                 IslandSocket.Subscribe -> topic == "scores" || (user != "" && topic == "user:" ++ user)
+                 IslandSocket.Push      -> user != "" && topic == "user:" ++ user
+               end)
+```
+
+- The first function runs once per connection, on the upgrade request, and
+  returns the client's identity; `""` means nobody. It sees the request as it
+  is at the island plug, so session and auth plugs go before it. The app
+  `forge bastion.new` generates runs the island plug first: move it.
+- The second decides each `Subscribe` (an `init` naming a channel) and each
+  `Push` (a `channel_push`). Keep them apart: a live scoreboard is something
+  clients watch, not write.
+- A refused topic is answered with `{"type":"error","payload":{"code":
+  "topic_denied","topic":…}}` (a warning in the browser console). A refused `init` still mounts the island, without a
+  channel.
+- A connection's identity is fixed when it opens, and a subscription is not
+  checked again: logging a user out does not cut off a socket they hold.
+- `IslandServer.push` and `PubSub.broadcast` from app code are not checked.
+- `IslandSocket.allow_all_topics(cfg)` turns the check off.
+
 ## Island socket at scale
 
 The island socket (`IslandSocket.plug`, default path `/_bastion/ws`) shares
@@ -240,7 +272,7 @@ limits", "Delivery", "Error Handling and Reconnection"). In short:
   subscriptions and slot are released.
 - **Reserved topics.** Topics starting with `\x01prep:` belong to PubSub's
   prepared subscriptions. PubSub refuses them on every public function, and
-  the island socket ignores a `channel_push` or channel `init` naming one.
+  the island socket refuses a `channel_push` or channel `init` naming one.
 - **Slow clients.** Frames are queued, never waited for; a client more than
   `MARCH_WS_SENDQ_MAX` bytes (1 MiB) behind is closed with
   `Close(1013, "send queue full")`. wss:// behaves like ws://.

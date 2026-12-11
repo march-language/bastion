@@ -59,6 +59,7 @@ mod IslandBench do
   pfn serve(port : Int, reg) do
     let cfg = IslandSocket.make_config("/ws")
               |> IslandSocket.with_max_connections(2000000)
+              |> IslandSocket.allow_all_topics()
     Authority.must(HttpServer.new(port)
       |> HttpServer.max_connections(2000000)
       |> HttpServer.plug(IslandSocket.plug(cfg, reg))

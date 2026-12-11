@@ -15,11 +15,26 @@ up after every way a connection can end. Measured with `bench/ws_scale`.
   max_broadcast_workers, pubsub_shards)`. Code that builds or matches `Opts`
   directly must add the three new fields; `Bastion.default_opts(port)` and
   the `with_*` helpers are unaffected.
-- `IslandSocket.SocketConfig` has three fields instead of two:
-  `SocketConfig(path, allowed_origins, max_connections)` (0 = use the
-  process default). Use `default_config` / `make_config` /
-  `make_config_with_origins` and `with_max_connections` rather than the
-  constructor.
+- **Island sockets refuse every channel topic by default.** An island with
+  a `data-march-channel` no longer subscribes, and a `channel_push` no
+  longer broadcasts, until the endpoint is given a topic policy. Before, any
+  client that could open the socket could read and write any PubSub topic,
+  including one a channel route guards with a join function. Add:
+
+      IslandSocket.default_config()
+      |> IslandSocket.with_topic_policy(
+           fn conn -> MyApp.current_user_id(conn),
+           fn (user, action, topic) -> MyApp.may(user, action, topic))
+
+  or, if no topic in the app is private, `IslandSocket.allow_all_topics`.
+  Islands without a channel are unaffected. A refused topic is answered with
+  an error frame, code `topic_denied`, which the bundled runtime logs to the
+  browser console.
+- `IslandSocket.SocketConfig` has four fields instead of two:
+  `SocketConfig(path, allowed_origins, max_connections, topic_policy)` (0 =
+  use the process default; `None` = refuse every topic). Use
+  `default_config` / `make_config` / `make_config_with_origins` and the
+  `with_*` functions rather than the constructor.
 - `Bastion.Channel.ChannelConn` has a new field,
   `sub : Option(Bastion.PubSub.Subscription)`. Build it with
   `Channel.new_conn`, not a record literal.
@@ -52,8 +67,8 @@ up after every way a connection can end. Measured with `bench/ws_scale`.
   `broadcast_from_handle` ignore, broadcasts send nothing,
   `subscriber_count` is 0 and `delivery_plan` is empty. A channel join on
   such a topic is refused with `{"reason":"reserved_topic"}` before any
-  route's join function runs, and the island socket ignores a
-  `channel_push` or channel `init` naming one.
+  route's join function runs, and the island socket refuses a
+  `channel_push` or channel `init` naming one, whatever its topic policy.
 
 ### Added
 

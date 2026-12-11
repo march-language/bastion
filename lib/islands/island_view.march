@@ -89,6 +89,7 @@ mod IslandView do
 
   After each local update, the JS runtime pushes the new state JSON to the
   channel topic. The channel can push state down at any time (last-write-wins).
+  The island socket must allow the topic (`IslandSocket.with_topic_policy`).
 
   Without a channel, use island/2 for purely local state.
 
