@@ -30,7 +30,9 @@ jobs:
       # WebSocket.send_queued (#1458), WebSocket.abort (#1466), TCP keepalive
       # on upgraded WebSockets (#1470) and the wss:// send queue (#1473).
       # Also needs #1478: without it a caught panic can kill a macOS server
-      # (SIGILL).
+      # (SIGILL). And #1482: without it depot 0.8.0 leaked ~3 KB per query
+      # (a module-level string `let` was rebuilt and leaked on every use);
+      # #1483 and #1485 cut the scheduler's CPU per database query.
       - name: Read the March pin
         id: pin
         run: |
