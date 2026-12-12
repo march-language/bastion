@@ -106,8 +106,7 @@ describe "Forge.Lower.lower: control flow" do
   test "lowers {#for} to List.map" do
     let input = "---\nfn render(items: List(String))\n---\n{#for item in items}<li>{item}</li>{/for}"
     let (source, _spans) = Forge.Lower.lower(input, "src/app/templates/t.march.html")
-    assert (string_contains(source, "List.map(items"))
-    assert (string_contains(source, "fn item"))
+    assert (string_contains(source, "IOList.from_list(List.map(items, fn item -> ~H\"\"\"<li>$" ++ "{item}</li>\"\"\"))"))
   end
 
   test "lowers {let} to binding" do
@@ -129,13 +128,96 @@ describe "Forge.Lower.lower: components" do
   test "passes static string props" do
     let input = "---\nfn render()\n---\n<.Button label=\"Submit\" />"
     let (source, _spans) = Forge.Lower.lower(input, "src/app/templates/t.march.html")
-    assert (string_contains(source, "label: \"Submit\""))
+    assert (string_contains(source, "Button.render(\"Submit\")"))
   end
 
   test "passes dynamic expression props" do
     let input = "---\nfn render(user: User)\n---\n<.Card user={user} />"
     let (source, _spans) = Forge.Lower.lower(input, "src/app/templates/t.march.html")
-    assert (string_contains(source, "user: user"))
+    assert (string_contains(source, "Card.render(user)"))
+  end
+end
+
+-- ── Nested fragments and component signatures ─────────────────────────────
+
+describe "Forge.Lower.lower_with: fragments and signatures" do
+  test "an if branch is its own template, let-bound and interpolated" do
+    let input = "---\nfn render(x: Bool)\n---\n<div>{#if x}<p>Yes</p>{:else}<p>No</p>{/if}</div>"
+    let (source, _spans) = Forge.Lower.lower(input, "src/app/templates/t.march.html")
+    assert (string_contains(source, "let lowered_f1 = if x do\n~H\"\"\"<p>Yes</p>\"\"\"\nelse\n~H\"\"\"<p>No</p>\"\"\"\nend"))
+    assert (string_contains(source, "<div>$" ++ "{lowered_f1}</div>"))
+  end
+
+  test "a let inside a branch scopes over the branch's template" do
+    let input = "---\nfn render(x: Bool, n: String)\n---\n{#if x}{let u = String.to_uppercase(n)}<b>{u}</b>{/if}"
+    let (source, _spans) = Forge.Lower.lower(input, "src/app/templates/t.march.html")
+    assert (string_contains(source, "let u = String.to_uppercase(n)\n~H\"\"\"<b>$" ++ "{u}</b>\"\"\""))
+  end
+
+  test "no ~H is nested inside another's hole" do
+    let input = "---\nfn render(xs: List(String))\n---\n<ul>{#for x in xs}{#if x == \"\"}<li>-</li>{:else}<li>{x}</li>{/if}{/for}</ul>"
+    let (source, _spans) = Forge.Lower.lower(input, "src/app/templates/t.march.html")
+    assert (!string_contains(source, "$" ++ "{if"))
+    assert (!string_contains(source, "$" ++ "{List.map"))
+    assert (!string_contains(source, "$" ++ "{end"))
+  end
+
+  test "props follow the component's signature order" do
+    let input = "<.Item active={on} name={n} />"
+    match Forge.Lower.lower_with(input, "src/app/t.march.html", [("Item", "fn render(name : String, active : Bool)")]) do
+    Ok((source, _)) -> assert (string_contains(source, "Item.render(n, on)"))
+    Err(e) -> assert (e == "")
+    end
+  end
+
+  test "children and named slots fill IOList parameters by name" do
+    let input = "<.Layout title=\"Home\"><:header><nav/></:header><p>body</p></.Layout>"
+    let sigs = [("Layout", "fn render(title : String, header : IOList, children : IOList)")]
+    match Forge.Lower.lower_with(input, "src/app/t.march.html", sigs) do
+    Ok((source, _)) -> do
+      assert (string_contains(source, "let lowered_f1 = ~H\"\"\"<nav/>\"\"\""))
+      assert (string_contains(source, "let lowered_f2 = ~H\"\"\"<p>body</p>\"\"\""))
+      assert (string_contains(source, "Layout.render(\"Home\", lowered_f1, lowered_f2)"))
+    end
+    Err(e) -> assert (e == "")
+    end
+  end
+
+  test "a page that is one component returns the call itself" do
+    let input = "\n<.Layout title=\"Home\"><p>body</p></.Layout>\n"
+    let sigs = [("Layout", "fn render(title : String, children : IOList)")]
+    match Forge.Lower.lower_with(input, "src/app/t.march.html", sigs) do
+    Ok((source, _)) -> do
+      assert (string_contains(source, "\nLayout.render(\"Home\", lowered_f1)\n  end"))
+      assert (!string_contains(source, "$" ++ "{lowered_f2}"))
+    end
+    Err(e) -> assert (e == "")
+    end
+  end
+
+  test "trailing defaulted parameters may be left out" do
+    let input = "<.Layout title=\"Home\"><p>x</p></.Layout>"
+    let sigs = [("Layout", "fn render(title : String, children : IOList, footer : IOList \\\\ IOList.empty())")]
+    match Forge.Lower.lower_with(input, "src/app/t.march.html", sigs) do
+    Ok((source, _)) -> assert (string_contains(source, "Layout.render(\"Home\", lowered_f1)"))
+    Err(e) -> assert (e == "")
+    end
+  end
+
+  test "an unknown prop is an error" do
+    let input = "<.Item nme={n} />"
+    match Forge.Lower.lower_with(input, "src/app/t.march.html", [("Item", "fn render(name : String)")]) do
+    Ok(_) -> assert false
+    Err(e) -> assert (string_contains(e, "has no parameter `nme`"))
+    end
+  end
+
+  test "a missing required prop is an error" do
+    let input = "<.Item />"
+    match Forge.Lower.lower_with(input, "src/app/t.march.html", [("Item", "fn render(name : String)")]) do
+    Ok(_) -> assert false
+    Err(e) -> assert (string_contains(e, "missing required parameter `name`"))
+    end
   end
 end
 
