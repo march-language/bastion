@@ -34,7 +34,9 @@ jobs:
       # (a module-level string `let` was rebuilt and leaked on every use);
       # #1483 and #1485 cut the scheduler's CPU per database query; #1490
       # makes Vault lookups allocation-free and #1492 renders ~H partials (and
-      # the .march.html lowering's fragments) straight into the caller's buffer.
+      # the .march.html lowering's fragments) straight into the caller's buffer;
+      # #1500 buffers log writes and #1501 writes a concatenated String hole
+      # (`"/p/" ++ int_to_string(id)`) into the buffer piece by piece.
       - name: Read the March pin
         id: pin
         run: |
