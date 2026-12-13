@@ -1177,6 +1177,38 @@ describe "Middleware.request_id" do
     let conn = make_get("/")
     assert (not (HttpServer.halted(request_id(conn))))
   end
+  test "reuses UUID, hex and trace-header ids" do
+    assert (valid_request_id("0f8fad5b-d9cb-469f-a165-70867728950e"))
+    assert (valid_request_id("4bf92f3577b34da6a3ce929d0e0e4736"))
+    assert (valid_request_id("Root=1-5759e988-bd862e3fe1be46a994272793;Parent=53995c3f42cd8ad8"))
+    assert (valid_request_id("abc+/=_.:@x"))
+  end
+  test "refuses ids with CR, LF, spaces, quotes or non-ASCII" do
+    assert (not (valid_request_id("abc\r\nset-cookie: x=1")))
+    assert (not (valid_request_id("abc\nx")))
+    assert (not (valid_request_id("a b")))
+    assert (not (valid_request_id("a\"b")))
+    assert (not (valid_request_id("café")))
+  end
+  test "refuses an empty id or one over 200 characters" do
+    assert (not (valid_request_id("")))
+    assert (valid_request_id(String.repeat("a", 200)))
+    assert (not (valid_request_id(String.repeat("a", 201))))
+  end
+  test "replaces an invalid incoming id instead of echoing it" do
+    let bad  = "abc\r\nset-cookie: pwn=1"
+    let conn = make_conn(:get, "/", "",
+      Cons(Http.Header("x-request-id", bad), Nil), "")
+    let out  = request_id(conn)
+    match HttpServer.get_assign(out, "request_id") do
+    Some(id) -> do
+      assert (id != bad)
+      assert (string_byte_length(id) == 32)
+      assert (valid_request_id(id))
+    end
+    None -> assert false
+    end
+  end
 end
 
 describe "SecurityHeaders.defaults" do
