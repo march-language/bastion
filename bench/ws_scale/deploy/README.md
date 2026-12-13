@@ -121,8 +121,8 @@ Bastion's own `.march-version` pin is overwritten on the droplet's copy
 with the toolchain name so `forge deps` resolves it. `forge deps` needs
 network access to the forge registry.
 
-`march_ref` defaults to `616e7dae3499aecd16d8373976a3d864002cfbdd`, the March main commit that Bastion's
-`.march-version` pins (`main-616e7dae`). It has the green-thread WebSocket
+`march_ref` defaults to `f0db296ddbcb3d75d244ee0febc1cb61201a88ff`, the March main commit that Bastion's
+`.march-version` pins (`main-f0db296d`). It has the green-thread WebSocket
 runtime, `send_queued`, `WebSocket.abort`, TCP keepalive on upgraded
 WebSockets (march-language/march#1470) and the per-socket send queue on
 wss:// (march-language/march#1473). To test something else, pass

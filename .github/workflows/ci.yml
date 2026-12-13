@@ -32,7 +32,9 @@ jobs:
       # Also needs #1478: without it a caught panic can kill a macOS server
       # (SIGILL). And #1482: without it depot 0.8.0 leaked ~3 KB per query
       # (a module-level string `let` was rebuilt and leaked on every use);
-      # #1483 and #1485 cut the scheduler's CPU per database query.
+      # #1483 and #1485 cut the scheduler's CPU per database query; #1490
+      # makes Vault lookups allocation-free and #1492 renders ~H partials (and
+      # the .march.html lowering's fragments) straight into the caller's buffer.
       - name: Read the March pin
         id: pin
         run: |
