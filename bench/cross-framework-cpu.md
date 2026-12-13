@@ -87,6 +87,34 @@ and the two rounds agreed within about 1 µs except Fastify's `/queries`
 (813 and 824). Machine load moves every number a few µs, so compare servers
 only within one run.
 
+### `/json`: Bastion against Axum, 12 alternating rounds
+
+In every run above Bastion's `/json` came out slightly below Axum's, but by
+less than the 1 µs that rounds of one server differ by. To check whether
+that edge is real, the two servers ran `/json` back to back in 12 more
+rounds, swapping which went first each round so drifting machine load
+favours neither. Each run started once the load average was below 7 (it
+was 5.0–6.8).
+
+| µs of server CPU per request | Axum | Bastion |
+|---|---|---|
+| Mean | 28.75 | **28.47** |
+| Spread across rounds (sd) | 0.29 | 0.21 |
+| Range | 28.3–29.1 | 28.1–28.8 |
+| ↳ user | 2.7 | 2.6 |
+| ↳ kernel | 26.1 | 25.9 |
+| RSS under load | 7.8 MB | **5.4 MB** |
+
+- **Bastion is about 1% cheaper.** It is lower by 0.28 µs per request on
+  average (95% confidence interval 0.06–0.51 µs lower, paired t = 2.8):
+  lower in 8 rounds, tied in 3, higher in 1.
+- **The edge is small next to the kernel.** Both frameworks spend only
+  about 2.6 µs per request in their own code; the other ~26 µs is macOS
+  loopback, the same for both. Bastion's 0.28 µs splits into 0.11 µs of
+  user CPU and 0.18 µs of kernel time.
+- **Throughput can't separate them:** both stay near 27,500 requests/s,
+  the loopback limit here.
+
 ### Cost per request vs. cost per query
 
 `/db` is one query per request; `/queries` is 20 serial queries on one
@@ -185,7 +213,9 @@ kernel time comes from the context switches.
   actor still runs on the scheduler thread. Closing the gap means running a
   request's handler, its pool and its socket I/O on one thread: a runtime
   redesign, not more tuning.
-- **`/json`, partials and memory** are at or close to Axum's level.
+- **`/json`, partials and memory** are at or close to Axum's level. On
+  `/json` Bastion is about 1% cheaper than Axum over 12 alternating rounds,
+  and it uses less memory.
 
 ## Caveats
 
