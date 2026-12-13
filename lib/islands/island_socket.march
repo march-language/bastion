@@ -763,6 +763,10 @@ mod IslandSocket do
     WsFrame.Close(_, _) -> do
       unsubscribe_store(store)
       ConnSubs.forget(ck)
+      -- An explicit (): when this module is loaded from another package's
+      -- library path, march reads ConnSubs.forget's `Unit` result as a type
+      -- distinct from `()`, and this arm would not unify with the others.
+      ()
     end
     Ping -> do
       WsSend.send(ws_sock, Pong)
