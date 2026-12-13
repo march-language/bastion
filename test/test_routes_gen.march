@@ -1,0 +1,60 @@
+-- `forge bastion.routes --gen` path helpers must percent-encode their
+-- parameters: a parameter is one path segment, whatever bytes it holds.
+mod TestRoutesGen do
+
+  needs IO.Console, IO.FileRead, IO.FileWrite, IO.Process
+
+  import Forge.Routes
+  import Bastion.PathSegment
+
+  pfn route(path : String) do
+    { method_str: "GET", path: path, handler: "H" }
+  end
+
+  pfn gen(paths : List(String)) : String do
+    Forge.Routes.gen_module("App", List.map(paths, fn p -> route(p)))
+  end
+
+  describe "generated path helpers" do
+    test "a parameter is passed through Bastion.PathSegment.encode" do
+      assert String.contains(gen(["/users/:id"]),
+        "fn user_path(id : String) : String do\n    \"/users\" ++ \"/\" ++ Bastion.PathSegment.encode(id)\n  end")
+    end
+
+    test "every parameter of a nested route is encoded" do
+      assert String.contains(gen(["/posts/:p/comments/:c"]),
+        "\"/posts\" ++ \"/\" ++ Bastion.PathSegment.encode(p) ++ \"/comments\" ++ \"/\" ++ Bastion.PathSegment.encode(c)")
+    end
+
+    test "the module imports Bastion.PathSegment" do
+      assert String.contains(gen(["/users/:id"]), "mod App.Routes do\n\n  import Bastion.PathSegment\n")
+    end
+
+    test "a route without parameters is a plain literal" do
+      assert String.contains(gen(["/users"]), "fn users_path() : String do\n    \"/users\"\n  end")
+      assert String.contains(gen(["/"]), "fn root_path() : String do\n    \"/\"\n  end")
+    end
+  end
+
+  describe "Bastion.PathSegment.encode" do
+    test "keeps the bytes of a plain id or slug" do
+      assert Bastion.PathSegment.encode("42") == "42"
+      assert Bastion.PathSegment.encode("my-first_post.v2~x") == "my-first_post.v2~x"
+    end
+
+    test "cannot add a path segment, query or fragment" do
+      assert Bastion.PathSegment.encode("a/b") == "a%2Fb"
+      assert Bastion.PathSegment.encode("x?y=1") == "x%3Fy%3D1"
+      assert Bastion.PathSegment.encode("#top") == "%23top"
+      assert Bastion.PathSegment.encode("..") == "zSoyz"
+      assert Bastion.PathSegment.encode(".") == "zSoyz"
+      assert Bastion.PathSegment.encode("v1.2") == "v1.2"
+    end
+
+    test "encodes spaces and non-ASCII bytes" do
+      assert Bastion.PathSegment.encode("red shoes") == "red%20shoes"
+      assert Bastion.PathSegment.encode("café") == "caf%C3%A9"
+    end
+  end
+
+end
