@@ -1,7 +1,9 @@
 # Bastion vs Axum, Fastify and Phoenix: CPU per request
 
-Measured 2026-12-12 on one Mac. Bastion runs on March `main` @ `616e7dae`
-plus the Vault change in march-language/march#1490, with Depot 0.8.1.
+Measured 2026-12-12 on one Mac. Bastion runs on March `main` @ `f0db296d`,
+the commit `.march-version` pins, with Depot 0.8.1. That commit includes the
+Vault change (march-language/march#1490) and partials rendering into their
+caller's buffer (march-language/march#1492).
 
 ## Setup
 
@@ -54,30 +56,32 @@ endpoint, with only the router.
 
 | Route | Axum | Fastify | Bastion | Phoenix |
 |---|---|---|---|---|
-| `/json` total | 29.2 | 34.2 | **29.0** | 40.8 |
-| ↳ user | 2.6 | 8.8 | 2.7 | 14.9 |
-| ↳ kernel | 26.6 | 25.5 | 26.3 | 25.9 |
-| `/db` total | 64.6 | 74.4 | **85.5** | 89.9 |
-| ↳ user | 5.8 | 18.4 | 18.4 | 32.7 |
-| ↳ kernel | 58.8 | 56.1 | 67.2 | 57.3 |
-| `/fortunes` total | 66.8 | 83.6 | **89.8** | 98.5 |
-| ↳ user | 8.4 | 25.3 | 23.1 | 40.5 |
-| ↳ kernel | 58.4 | 58.3 | 66.8 | 58.0 |
+| `/json` total | 28.8 | 33.4 | **28.6** | 40.0 |
+| ↳ user | 2.6 | 8.6 | 2.6 | 14.4 |
+| ↳ kernel | 26.1 | 24.9 | 26.1 | 25.5 |
+| `/db` total | 65.7 | 76.3 | **83.8** | 90.2 |
+| ↳ user | 5.9 | 19.0 | 16.8 | 32.3 |
+| ↳ kernel | 59.8 | 57.3 | 66.9 | 58.0 |
+| `/fortunes` total | 67.7 | 84.3 | **90.1** | 100.3 |
+| ↳ user | 8.6 | 25.6 | 21.9 | 40.2 |
+| ↳ kernel | 59.1 | 58.6 | 68.2 | 60.1 |
 
 Throughput and memory, against one core:
 
 | | Axum | Fastify | Bastion | Phoenix |
 |---|---|---|---|---|
-| `/json` requests/s | 27,346 | 27,714 | 27,342 | 23,712 |
-| `/db` requests/s | 13,400 | 13,592 | 13,168 | 10,772 |
-| `/fortunes` requests/s | 13,332 | 11,974 | 13,226 | 9,708 |
-| RSS under load | 8 MB | 94–138 MB | 5–13 MB | 96–100 MB |
+| `/json` requests/s | 27,568 | 27,895 | 27,465 | 24,198 |
+| `/db` requests/s | 13,244 | 13,318 | 12,866 | 10,765 |
+| `/fortunes` requests/s | 13,274 | 12,037 | 12,660 | 9,499 |
+| RSS under load | 8 MB | 94–150 MB | 5–13 MB | 96–104 MB |
 
-Earlier the same day, before the Vault change, Bastion's `/db` was 88–91
-µs; a later run on a quieter machine measured 77–78. Machine load moves
+All four servers ran back to back in one window, two rounds each, with the
+machine's load average at about 5 throughout; the two rounds agreed within
+about 3 µs. Earlier the same day, before the Vault change, Bastion's `/db`
+was 88–91 µs; a run on a quieter machine measured 77–78. Machine load moves
 every number a few µs, so compare servers only within one run.
 
-`/queries`, from the earlier run on the same day:
+`/queries`, from an earlier run the same day (March `616e7dae`):
 
 | | Axum | Fastify | Bastion | Phoenix |
 |---|---|---|---|---|
@@ -140,10 +144,11 @@ kernel time comes from the context switches.
 
 ## What's left for Bastion
 
-- **User CPU on `/db`** is now level with Fastify's and far below Phoenix's.
+- **User CPU on `/db`** is now slightly below Fastify's and about half
+  Phoenix's.
   march-language/march#1490 cut system `malloc` calls per `/db` request from
   90 to 13, and clock reads from 65 to 20.
-- **Kernel time on `/db`** is 9–11 µs above every other server. A request is
+- **Kernel time on `/db`** is 9–10 µs above every other server. A request is
   read on the event-loop thread, and its handler and Depot's pool actor run on
   the scheduler thread, so the two threads wake each other several times per
   request. Resuming handlers on the event loop
@@ -151,7 +156,7 @@ kernel time comes from the context switches.
   actor still runs on the scheduler thread. Closing the gap means running a
   request's handler, its pool and its socket I/O on one thread: a runtime
   redesign, not more tuning.
-- **`/json` and memory** are already at Axum's level.
+- **`/json`, partials and memory** are at or close to Axum's level.
 
 ## Caveats
 
@@ -168,8 +173,10 @@ kernel time comes from the context switches.
 
 ## Rendering a page built from partials
 
-Measured 2026-12-12 with the same setup, on route `/partials`. There's no
-database involved. Bastion ran on March `main` @ `616e7dae`.
+Measured 2026-12-12 with the same setup, on route `/partials`, in the same
+run as the tables above. There's no database involved. The first
+measurement, on March `616e7dae`, before march-language/march#1492, is kept
+for comparison.
 
 ### The page
 
@@ -191,7 +198,7 @@ Each server uses its framework's normal idiom for partials:
 
 | Server | Partials |
 |---|---|
-| Bastion | functions returning `~H"""…"""` (an IOList), nested with `${child(x)}`, and `IOList.to_string` at the end |
+| Bastion | functions returning `~H"""…"""` (an IOList), nested with `${child(x)}`, a `List.map` loop for the cards, the layout taking the page body as an argument, and `IOList.to_string` at the end |
 | Axum | Askama macros, called with `{% call %}`, in one template |
 | Fastify | Eta templates registered with `loadTemplate`, nested with `include()` |
 | Phoenix | HEEx function components with `attr`, `:for`, `:if` and a slot for the layout |
@@ -204,15 +211,18 @@ even without LiveView.
 
 ### Results: µs of server CPU per request
 
-| | Axum | Fastify | Bastion | Phoenix |
-|---|---|---|---|---|
-| `/partials` total | **35.1** | 86.7 | 67.9 | 184.3 |
-| ↳ user | 9.6 | 59.7 | 40.9 | 145.6 |
-| ↳ kernel | 25.6 | 27.0 | 27.1 | 38.8 |
-| `/json` user, same run | 2.7 | 8.9 | 2.6 | 14.9 |
-| **Rendering** (user CPU above `/json`) | **~7** | ~51 | **~38** | ~131 |
-| Requests/s | 27,494 | 10,685 | 14,921 | 4,694 |
-| RSS | 8 MB | 150 MB | 5.5 MB | 104 MB |
+| | Axum | Fastify | Bastion | Bastion before #1492 | Phoenix |
+|---|---|---|---|---|---|
+| `/partials` total | **35.0** | 87.3 | **37.4** | 67.9 | 180.3 |
+| ↳ user | 9.7 | 61.4 | 12.6 | 40.9 | 141.9 |
+| ↳ kernel | 25.4 | 26.0 | 24.7 | 27.1 | 38.4 |
+| `/json` user, same run | 2.6 | 8.6 | 2.6 | 2.6 | 14.4 |
+| **Rendering** (user CPU above `/json`) | **~7** | ~53 | **~10** | ~38 | ~128 |
+| Requests/s | 27,609 | 11,634 | 27,248 | 14,921 | 4,803 |
+| RSS | 8 MB | 150 MB | 13 MB | 5.5 MB | 102 MB |
+
+Each server ran all its routes in one process, so the RSS here is after the
+`/db` and `/fortunes` runs; Bastion's was 5.4 MB after `/json` alone.
 
 ### Where the rendering time goes
 
@@ -221,15 +231,19 @@ From Time Profiler, in µs per request:
 - **Axum (~7):** Askama compiles the whole page, macros included, into one
   function that writes into a single growing `String`. The time goes to
   `fmt::write`, buffer growth (`realloc`) and escaping (0.4).
-- **Bastion (~38):**
-  - `march_html_render` ~17: builds each partial's IOList and escapes its
-    fields (escaping is about 6 of that).
+- **Bastion (~10, was ~38):** since march-language/march#1492 the whole
+  page renders into one buffer, through the layout, its slot, the card loop
+  and every partial, so `IOList.to_string` returns that buffer without
+  copying. What's left is `march_hb_render` walking each template's parts,
+  escaping (one pass, into a worst-case reservation), copying the literal
+  text and the price partial's `int_to_string`. Before #1492:
+  - `march_html_render` ~17: built each partial's IOList and escaped its
+    fields (escaping was about 6 of that).
   - Flattening the finished IOList tree with `IOList.to_string` ~12:
     walking the tree, copying, then freeing every node.
   - The `price` partial ~4 (`int_to_string` and concatenation).
-  - The rest is list mapping and refcounting.
-  - Every partial allocates its own IOList, so a page of 50 cards builds a
-    tree of several hundred nodes, then flattens and frees it.
+  - Every partial allocated its own IOList, so a page of 50 cards built a
+    tree of several hundred nodes, then flattened and freed it.
 - **Fastify (~51):** Eta's compiled template functions as JIT-compiled
   JavaScript, with each `include()` called through Eta's template lookup.
 - **Phoenix (~131):**
@@ -241,16 +255,18 @@ From Time Profiler, in µs per request:
   Its kernel time is also ~12 µs higher than the others, because the response
   goes out as a `writev` with many small segments.
 
-### What would close Bastion's gap to Axum
+### What closed Bastion's gap to Axum
 
-Most of Bastion's ~31 µs over Axum comes from building an IOList tree and
-then flattening it:
+Most of Bastion's ~31 µs over Axum came from building an IOList tree and
+then flattening it. march-language/march#1492 adds a compiler pass that
+renders a partial called in a `${…}` hole, a `List.map` loop of partials, an
+`if`/`case` over templates, and a layout's body argument straight into the
+caller's buffer. That is Askama's model: one buffer per page, no per-partial
+allocations, no tree walk and no flattening copy. Bastion's
+`.march.html` lowering (march-language/bastion#56) emits the shapes the pass
+recognises, so templates written as files get the same treatment, except
+that only one slot per component call renders in place; a second slot is
+built separately and copied in.
 
-- **Send the IOList directly.** Writing the response straight from the
-  IOList, instead of flattening it to a String and copying that into the
-  response buffer, would remove one copy and one large allocation.
-- **Render into one buffer.** When a partial's result goes straight into its
-  parent's `${…}`, the compiler could have the child write into the parent's
-  buffer instead of returning an IOList. That's Askama's model, and it
-  removes the per-partial allocations, the tree walk and the frees. It's a
-  compiler change to how `~H` lowers.
+The ~3 µs still between Bastion and Axum is per-part bookkeeping in
+`march_hb_render`, escaping, and number formatting in the price partial.
