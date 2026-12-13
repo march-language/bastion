@@ -13,6 +13,7 @@ needs IO.Spawn
 
 import Router
 import Middleware
+import SecurityHeaders
 import TypedMiddleware
 import ConnStates
 import Request
@@ -1175,6 +1176,14 @@ describe "Middleware.request_id" do
   test "does not halt the conn" do
     let conn = make_get("/")
     assert (not (HttpServer.halted(request_id(conn))))
+  end
+end
+
+describe "SecurityHeaders.defaults" do
+  test "permissions-policy uses = for every feature" do
+    let out = SecurityHeaders.defaults(make_get("/"))
+    assert (opt_eq(HttpServer.get_resp_header(out, "permissions-policy"),
+                   "camera=(), microphone=(), geolocation=()"))
   end
 end
 
