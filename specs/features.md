@@ -105,7 +105,7 @@ These features have corresponding code in `lib/` and are usable today (within th
 | Health check | `health.march` | `Bastion.Health`: `plug/1`, `plug_with_checks/2`, `check/2`, `start_drain/0`, `draining/0`; `/health` returns 503 while draining |
 | Telemetry | `telemetry.march` | `Bastion.Telemetry`: `attach/3`, `detach/1`, `attached_handlers/0`, `execute/3`, `span/3` (start/stop + duration), `request_start/1`, `request_stop/2`; Vault handler registry; prefix-match subscriptions |
 | Telemetry aggregator | `telemetry_aggregator.march` | `Bastion.Telemetry.Aggregator`: `start/1`, `recent_requests/1`, `request_waterfall/1`, `counters/0`, `reset/0`; Vault ring buffer (default 100) |
-| Telemetry event coverage | `channel_server.march`, `depot_middleware.march`, `bastion_server.march` | `["bastion","channel","message"]` span emitted in `handle_in`. `["bastion","endpoint","exception"]` is **specced but not emitted** (`safe_call_plug` is a no-op). `depot_middleware.query_with_telemetry` is a **stub** (not yet wrapping SQL) — both pending `HttpServer.try_call` |
+| Telemetry event coverage | `channel_server.march`, `depot_middleware.march`, `bastion_server.march` | `["bastion","channel","message"]` span emitted in `handle_in`. `["bastion","endpoint","exception"]` is emitted (status 500; metadata `error`, `method`, `path`) when a plug panics: `safe_call_plug` → `ErrorOverlay.call_rescued`. `depot_middleware.query_with_telemetry` emits start/stop and, on a query error, exception |
 | OpenTelemetry export (partial) | `otel.march` | `Bastion.OpenTelemetry`: `default_config/1`, `start/1`; attaches to stop/exception events and builds valid OTLP `resourceSpans` JSON. **Stub:** `export_span/4` discards the payload (no HTTP POST) — blocked on a stdlib async `HttpClient` |
 
 ### Runtime & dev
@@ -113,7 +113,7 @@ These features have corresponding code in `lib/` and are usable today (within th
 | Feature | Files | Notes |
 |---------|-------|-------|
 | Live reload + dev tools | `dev.march` | `Bastion.Dev`: `live_reload` plug (`/_bastion/reload` WS + `/_bastion/live-reload.js`), `live_reload_tag`, `dashboard` (`/_bastion`), `request_timer`, `server_timing`, `conn_inspector`, `dev_env/0` |
-| Dev error overlay (partial) | `error_overlay.march` | `Bastion.ErrorOverlay`: 500 page (`render_error_page`) + `router_plug/1`. **Stub:** `rescue_errors/1` is a no-op and `debug_socket/2` returns 404 — the crash REPL is blocked on `HttpServer.try_call` (+ `March.Repl`) |
+| Dev error overlay (partial) | `error_overlay.march` | `Bastion.ErrorOverlay`: `call_rescued/2` runs a plug under `__try_call_val`; a panic gets `render_error_page` (overlay with the message in dev, plain 500 elsewhere), an exception telemetry event and an ERROR log. `rescue_errors/1` wraps a plug the same way; `BastionServer` applies it to every request. **Stub:** `debug_socket/2` returns 404 — the crash REPL is blocked on `March.Repl` |
 | Actor registry | `registry.march` | `Registry`: `register`/`whereis`/`unregister` — Vault-backed name → actor-pid lookup (synchronous, no process) |
 | Zero-downtime drain | `bastion_hot_deploy.march` | `BastionHotDeploy`: `DrainStatus` (`Starting`/`Serving`/`Draining`/`Stopped`) + `mark_starting`/`mark_serving`/`start_drain`/`stop_drain`, `get_status`/`is_draining`/`should_drain_request`, in-flight counters, `health_status`/`drain_response`, `DrainConfig` |
 | Depot integration | `depot_middleware.march` | `Depot.Middleware.with_pool` (checks out a conn + registers `pool_checkin` hook), `get_conn`/`get_pool`, `checkin_from_conn`; auto-checkin after send. (`bastion_depot.march` is a trivial parallel wrapper whose `with_pool` only stores the pool in assigns — no checkout) |
@@ -160,7 +160,7 @@ lower-level March toolchain primitive.
 | WASM island compilation | [wasm-islands.md](wasm-islands.md) | JS runtime complete; pure-March island tests + Playwright e2e suite done. Actual WASM binary output not yet possible | March compiler `wasm32-unknown-unknown` target (Tier 4) |
 | Route-helper call-site verification | [route-verification.md](route-verification.md) | `forge bastion.routes --gen` generates typed path helpers (and `bastion_routes.march` builds URLs at runtime); **compile-time verification of call sites** is not yet wired | March compiler integration |
 | OpenTelemetry export | [telemetry.md](telemetry.md) | `otel.march` attaches to events and builds valid OTLP JSON, but `export_span` discards the payload (no HTTP POST yet) | Stdlib async `HttpClient` |
-| Panic recovery / crash REPL | [error-handling.md](error-handling.md) | `safe_call_plug`, `ErrorOverlay.rescue_errors`, and `depot_middleware.query_with_telemetry` are no-ops/stubs; the `["bastion","endpoint","exception"]` telemetry event is specced but not emitted; the `/_bastion/debug/:id` crash REPL returns 404 | `HttpServer.try_call` catch primitive (+ `March.Repl` for the REPL) |
+| Crash REPL | [error-handling.md](error-handling.md) | Panic recovery works (`ErrorOverlay.call_rescued`); the `/_bastion/debug/:id` crash REPL still returns 404, and the crash context (conn, assigns) is not stored | `March.Repl` |
 
 ---
 

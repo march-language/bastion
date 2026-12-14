@@ -153,10 +153,37 @@ mod Bastion.Telemetry do
           let subscribed = List.any(subscriptions, fn sub_event ->
             events_match(sub_event, event_name)
           )
-          if subscribed do handler_fn(event_name, ms, md) else () end
+          if subscribed do call_handler(handler_id, handler_fn, event_name, ms, md) else () end
         end
       )
     end
+  end
+
+  -- A handler that panics must not take the emitter down with it: events are
+  -- emitted from request handling, and from ErrorOverlay.call_rescued after
+  -- a request has already panicked.  The panic is caught and recorded (see
+  -- handler_failures); the other handlers still run.
+  pfn call_handler(handler_id : String, handler_fn, event_name : List(String), ms, md) : () do
+    match __try_call_val(fn _ -> handler_fn(event_name, ms, md)) do
+    Ok(_) -> ()
+    Err(msg) ->
+      let _ = Vault.push_capped(failures_table(), "failures",
+                (handler_id, String.join(event_name, ".") ++ ": " ++ msg), 20)
+      ()
+    end
+  end
+
+  pfn failures_table() : Vault(List((String, String))) do
+    Authority.must(Vault.open(table_name ++ "_failures"))
+  end
+
+  doc """
+  The last 20 handler panics `execute` caught, oldest first, as
+  `(handler_id, "event.name: message")`.  A handler that panics does not stop
+  the event reaching the other handlers, or the code that emitted it.
+  """
+  fn handler_failures() : List((String, String)) do
+    Vault.get_or(failures_table(), "failures", [])
   end
 
   -- ── Span helpers ──────────────────────────────────────────────────────────
