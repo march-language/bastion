@@ -438,8 +438,16 @@ end
 
 -- Build the March expression that constructs the path.
 --   /users      → "\"/users\""
---   /users/:id  → "\"/users/\" ++ id"
---   /posts/:p/comments/:c → "\"/posts/\" ++ p ++ \"/comments/\" ++ c"
+--   /users/:id  → "\"/users\" ++ \"/\" ++ Bastion.PathSegment.encode(id)"
+--   /posts/:p/comments/:c → "\"/posts\" ++ \"/\" ++ Bastion.PathSegment.encode(p) ++ ..."
+--
+-- Each parameter goes through Bastion.PathSegment.encode (percent-encoded;
+-- a value of only dots replaced), so it is always exactly one path segment.
+-- Without it `user_path("a/b")` named a different route, `"x?y=1"` started
+-- a query, `"#top"` a fragment, `".."` climbed a level and `"red shoes"`
+-- put a raw space in the href.  A `~H` hole holding a whole URL is deliberately
+-- not percent-encoded (it would break `?a=b&c=d`), so this is the only
+-- place a helper's parameter can be encoded.
 pfn path_to_expr(path) do
   let all  = String.split(path, "/")
   let segs = List.filter(all, fn s -> !String.is_empty(s))
@@ -449,7 +457,7 @@ pfn path_to_expr(path) do
     let pieces = List.map(segs, fn s ->
       if String.starts_with(s, ":") do
         let param = String.slice_bytes(s, 1, String.byte_size(s) - 1)
-        "\"/\" ++ " ++ param
+        "\"/\" ++ Bastion.PathSegment.encode(" ++ param ++ ")"
       else
         "\"/" ++ s ++ "\""
       end)
@@ -494,8 +502,12 @@ pfn sort_routes_for_gen(routes) do
   List.append(roots, others)
 end
 
--- Emit the full generated module source.
-pfn gen_module(mod_name : String, routes : List(ParsedRoute)) : String do
+doc """
+The source of the generated `<mod_name>.Routes` module: one path helper per
+distinct route path, root first.  Each helper passes its parameters through
+`Bastion.PathSegment.encode`, so every parameter is exactly one path segment.
+"""
+fn gen_module(mod_name : String, routes : List(ParsedRoute)) : String do
   let deduped = dedup_by_path(routes)
   let sorted  = sort_routes_for_gen(deduped)
   let fns     = List.map(sorted, fn r -> helper_fn(r.path))
@@ -503,6 +515,7 @@ pfn gen_module(mod_name : String, routes : List(ParsedRoute)) : String do
   "-- AUTO-GENERATED — do not edit.\n" ++
   "-- Re-run `forge bastion.routes --gen` to regenerate.\n\n" ++
   "mod " ++ mod_name ++ ".Routes do\n\n" ++
+  "  import Bastion.PathSegment\n\n" ++
   body ++
   "end\n"
 end

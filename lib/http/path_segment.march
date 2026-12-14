@@ -1,0 +1,40 @@
+-- lib/http/path_segment.march — a value as exactly one URL path segment.
+--
+-- What generated route helpers (`forge bastion.routes --gen`) wrap each
+-- parameter in.  Mirrors the `~H` URL-path escaper
+-- (runtime/march_ctx_escape.c esc_url_path), so a helper's path and a path
+-- written in a template treat a parameter the same way.
+
+mod Bastion.PathSegment do
+
+  doc """
+  `s` as one URL path segment: percent-encoded with `Uri.encode` (RFC 3986
+  unreserved bytes kept, every other byte as `%XX`), so it cannot add a
+  segment, start a query or a fragment.
+
+  A value made only of dots is a dot segment, which the browser resolves
+  (`/users/..` is `/`), and percent-encoding cannot stop that: URL parsers
+  read `%2E` as `.`.  Such a value is replaced with the inert token `zSoyz`,
+  as the `~H` path escaper does.
+
+      march> Bastion.PathSegment.encode("red shoes")
+      "red%20shoes"
+      march> Bastion.PathSegment.encode("a/b")
+      "a%2Fb"
+      march> Bastion.PathSegment.encode("..")
+      "zSoyz"
+  """
+  fn encode(s : String) : String do
+    if all_dots(s, 0, String.byte_size(s)) do "zSoyz" else Uri.encode(s) end
+  end
+
+  -- True when s is non-empty and every byte from i on is '.'.
+  @[decreases(n - i)]
+  pfn all_dots(s : String, i : {Int | _ >= 0}, n : Int) : Bool do
+    if n == 0 do false
+    else if i >= n do true
+    else if string_byte_at(s, i) != 46 do false
+    else all_dots(s, i + 1, n) end end end
+  end
+
+end
