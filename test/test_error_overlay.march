@@ -1,0 +1,135 @@
+-- Bastion.ErrorOverlay.call_rescued / rescue_errors: a plug that panics gets a 500
+-- instead of ending the request (and, on the server, the process), with a
+-- ["bastion", "endpoint", "exception"] telemetry event.  BastionServer's
+-- safe_call_plug runs every request through call_rescued.
+mod TestErrorOverlay do
+
+  needs IO.NetListen, IO.Clock, IO.Mut, IO.Console, IO.Process
+
+  import HttpServer
+  import Bastion.ErrorOverlay
+  import Bastion.Telemetry
+  import Bastion.Test.Conn
+
+  pfn ok_plug(conn) do
+    HttpServer.send_resp(conn, 200, "fine")
+  end
+
+  pfn panicking_plug(conn) do
+    let _ = panic("plug exploded")
+    HttpServer.send_resp(conn, 200, "unreachable")
+  end
+
+  pfn dividing_plug(conn) do
+    let zero = String.byte_size(HttpServer.path(conn)) - 4
+    HttpServer.send_resp(conn, 200, int_to_string(10 / zero))
+  end
+
+  pfn events_table() : Vault(List(String)) do
+    Authority.must(Vault.open("test_error_overlay_events"))
+  end
+
+  @[no_warn_race]
+  pfn record_events(id : String) do
+    let _ = Vault.set(events_table(), "events", [])
+    Bastion.Telemetry.attach(id, [["bastion", "endpoint"]], fn (name, ms, md) ->
+      let status = Option.unwrap_or(Bastion.Telemetry.measurement(ms, "status"), 0)
+      let err = Option.unwrap_or(Bastion.Telemetry.meta(md, "error"), "?")
+      let path = Option.unwrap_or(Bastion.Telemetry.meta(md, "path"), "?")
+      let line = String.join(name, ".") ++ " " ++ int_to_string(status) ++ " "
+                 ++ path ++ " " ++ err
+      let seen = Vault.get_or(events_table(), "events", [])
+      let _ = Vault.set(events_table(), "events", List.append(seen, [line]))
+      ()
+    )
+  end
+
+  pfn recorded(id : String) do
+    let _ = Bastion.Telemetry.detach(id)
+    Vault.get_or(events_table(), "events", [])
+  end
+
+  pfn is_eo3_failure(f : (String, String)) : Bool do
+    match f do
+    (id, msg) -> id == "eo3_bad" && String.contains(msg, "handler exploded")
+    end
+  end
+
+  pfn single(events : List(String)) : String do
+    match events do
+    Cons(e, Nil) -> e
+    _ -> "not exactly one event: " ++ String.join(events, " | ")
+    end
+  end
+
+  pfn with_env(value : String, f) do
+    let _ = Process.set_env("MARCH_ENV", value)
+    let result = f()
+    let _ = Process.set_env("MARCH_ENV", "test")
+    result
+  end
+
+  describe "ErrorOverlay.call_rescued" do
+    test "a plug that returns is left alone" do
+      let conn = Bastion.ErrorOverlay.call_rescued(ok_plug, Bastion.Test.Conn.build_conn("GET", "/ok"))
+      assert HttpServer.status(conn) == 200
+      assert HttpServer.resp_body(conn) == "fine"
+    end
+    test "a panic becomes a plain 500 outside dev" do
+      let conn = with_env("prod", fn () ->
+        Bastion.ErrorOverlay.call_rescued(panicking_plug, Bastion.Test.Conn.build_conn("GET", "/boom")))
+      assert HttpServer.status(conn) == 500
+      assert HttpServer.resp_body(conn) == "Internal Server Error"
+      assert HttpServer.halted(conn)
+    end
+    test "a runtime error (division by zero) is caught too" do
+      let conn = with_env("prod", fn () ->
+        Bastion.ErrorOverlay.call_rescued(dividing_plug, Bastion.Test.Conn.build_conn("GET", "/div")))
+      assert HttpServer.status(conn) == 500
+    end
+    test "in dev the overlay page carries the panic message" do
+      let conn = with_env("dev", fn () ->
+        Bastion.ErrorOverlay.call_rescued(panicking_plug, Bastion.Test.Conn.build_conn("GET", "/boom")))
+      assert HttpServer.status(conn) == 500
+      assert String.contains(HttpServer.resp_body(conn), "plug exploded")
+    end
+    test "a panic emits bastion.endpoint.exception with status, path and error" do
+      let _ = record_events("eo1")
+      let _ = with_env("prod", fn () ->
+        Bastion.ErrorOverlay.call_rescued(panicking_plug, Bastion.Test.Conn.build_conn("GET", "/boom")))
+      assert single(recorded("eo1")) == "bastion.endpoint.exception 500 /boom panic: plug exploded"
+    end
+    test "a plug that returns emits nothing" do
+      let _ = record_events("eo2")
+      let _ = Bastion.ErrorOverlay.call_rescued(ok_plug, Bastion.Test.Conn.build_conn("GET", "/ok"))
+      assert recorded("eo2") == []
+    end
+  end
+
+  describe "Bastion.Telemetry.execute" do
+    test "a handler that panics is recorded, and the others still run" do
+      let _ = record_events("eo3")
+      Bastion.Telemetry.attach("eo3_bad", [["bastion", "endpoint"]], fn (_name, _ms, _md) ->
+        panic("handler exploded"))
+      Bastion.Telemetry.execute(["bastion", "endpoint", "exception"], { status: 500 },
+        { error: "e", method: "GET", path: "/t" })
+      let _ = Bastion.Telemetry.detach("eo3_bad")
+      assert recorded("eo3") == ["bastion.endpoint.exception 500 /t e"]
+      assert List.any(Bastion.Telemetry.handler_failures(), is_eo3_failure)
+    end
+  end
+
+  describe "ErrorOverlay.rescue_errors" do
+    test "wraps a plug: the wrapped plug answers 500 instead of panicking" do
+      let wrapped = Bastion.ErrorOverlay.rescue_errors(panicking_plug)
+      let conn = with_env("prod", fn () -> wrapped(Bastion.Test.Conn.build_conn("GET", "/boom")))
+      assert HttpServer.status(conn) == 500
+    end
+    test "a wrapped plug that returns is unchanged" do
+      let wrapped = Bastion.ErrorOverlay.rescue_errors(ok_plug)
+      let conn = wrapped(Bastion.Test.Conn.build_conn("GET", "/ok"))
+      assert HttpServer.resp_body(conn) == "fine"
+    end
+  end
+
+end

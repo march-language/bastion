@@ -8,6 +8,28 @@ WebSocket scale: channel and island sockets hold tens of thousands of
 connections per process, broadcast without waiting on any client, and clean
 up after every way a connection can end. Measured with `bench/ws_scale`.
 
+### Panic recovery
+
+- **A plug that panics no longer ends the request without an answer, or the
+  server.** `BastionServer.start` and `start_plug` run every request through
+  `ErrorOverlay.call_rescued`: a panic (`panic`, a failed match, division by
+  zero) answers 500, with the error overlay and the message in dev and a
+  plain "Internal Server Error" elsewhere; emits
+  `["bastion", "endpoint", "exception"]` (measurement `status`; metadata
+  `error`, `method`, `path`); and logs at ERROR level. Before, the panic
+  exited the whole server process.
+- `ErrorOverlay.rescue_errors(plug)` now takes the plug to protect and returns
+  the wrapped plug. It used to take a conn and return it unchanged (a stub).
+- **A telemetry handler that panics no longer breaks the code that emitted the
+  event.** `Telemetry.execute`'s doc promised this, but the handler's panic
+  went straight up through `execute`, so a bad handler attached to
+  `["bastion"]` could still end a request after it had been rescued. Each
+  handler now runs under `__try_call_val`; the others still run, and
+  `Telemetry.handler_failures()` lists the last 20 failures as
+  `(handler_id, "event.name: message")`.
+- `Bastion.Dev` declares `needs IO.Process` (it reads `MARCH_ENV`); a test
+  that loaded it failed to compile with `cap_ceiling`.
+
 ### Breaking changes
 
 - `Opts` has six fields instead of three:

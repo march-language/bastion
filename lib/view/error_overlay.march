@@ -1,7 +1,9 @@
 -- Bastion.ErrorOverlay — dev-mode error overlay.
 --
 -- Provides:
---   1. `rescue_errors/1` plug — stub (no-op until HttpServer.try_call is available).
+--   1. `rescue_errors/1` — wraps a plug so a panic in it becomes a 500
+--      (`call_rescued/2` does the catching; BastionServer uses it for every
+--      request).
 --   2. `router_plug/1` — mounts /_bastion/debug/:session_id (returns 404 stub).
 --   3. `render_error_page/2` — renders a rich HTML 500 page for dev mode.
 --
@@ -25,6 +27,8 @@ mod Bastion.ErrorOverlay do
   needs IO.Clock
   needs IO.NetListen
   needs IO.Mut
+  -- Bastion.Dev.dev_env() reads MARCH_ENV.
+  needs IO.Process
   import HttpServer
   import Bastion.Dev
 
@@ -33,13 +37,51 @@ mod Bastion.ErrorOverlay do
 -- ---------------------------------------------------------------------------
 
 doc """
-Wrap the next pipeline step in error recovery.
+Wrap a plug in panic recovery: the returned plug runs `plug`, and if it
+panics, answers with `render_error_page` instead (see `call_rescued`).
 
-NOTE: Not yet implemented — returns conn unchanged until HttpServer.try_call
-is available.
+`BastionServer.start` and `start_plug` already run every request this way,
+so wrap a plug yourself only to recover closer to it, e.g. one route in a
+pipeline that must go on to log the request:
+
+    let pipeline = fn conn ->
+      Middleware.pipeline([Middleware.logger,
+                           ErrorOverlay.rescue_errors(Router.to_plug(router))], conn)
 """
-fn rescue_errors(conn) do
-  conn
+fn rescue_errors(plug) do
+  fn conn -> call_rescued(plug, conn)
+end
+
+doc """
+Run `plug(conn)`, catching a panic.  If it returns, its conn is the result.
+If it panics (`panic`, a failed match, division by zero, ...):
+
+- emits `["bastion", "endpoint", "exception"]` with measurement `status`
+  (500) and metadata `error`, `method` and `path`;
+- logs the panic at ERROR level;
+- answers with `render_error_page(conn, message)`: the overlay with the
+  message in dev, a plain "Internal Server Error" elsewhere.
+
+The answer is built on the conn `plug` was given, so headers, assigns and
+after-send hooks the plug added before it panicked are gone.  What it had
+allocated leaks.  A stack overflow is not a panic and is not caught.
+"""
+fn call_rescued(plug, conn) do
+  match __try_call_val(fn _ -> plug(conn)) do
+  Ok(result) -> result
+  Err(msg) -> rescued(conn, msg)
+  end
+end
+
+pfn rescued(conn, msg : String) do
+  let method = HttpServer.method_to_string(HttpServer.method(conn))
+  let path = HttpServer.path(conn)
+  Bastion.Telemetry.execute(["bastion", "endpoint", "exception"],
+    { status: 500 },
+    { error: msg, method: method, path: path })
+  Bastion.Logger.error("request handler panicked",
+    [("error", msg), ("method", method), ("path", path)])
+  render_error_page(conn, msg)
 end
 
 doc """

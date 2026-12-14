@@ -241,13 +241,15 @@ implemented in `lib/`. `~H` templates work both in plain `.march` files
 (lowered by the March compiler's desugar pass) and in `.march.html` files
 (lowered by `forge bastion.lower`), including the component system
 (`<.Component>`, named slots). The remaining
-gaps are mostly operational hardening (panic recovery, real OTLP export,
-config/TLS) and the WASM browser target.
+gaps are mostly operational hardening (real OTLP export, config/TLS, the
+crash REPL) and the WASM browser target.
 
 The biggest blockers:
 1. WASM browser target (`wasm32-unknown-unknown`) — Tier 4 in the March compiler roadmap
-2. A `HttpServer.try_call` panic-recovery primitive — `safe_call_plug` and the
-   error-overlay crash REPL are no-ops without it
+2. The error-overlay crash REPL (`/_bastion/debug/:id` answers 404) needs
+   `March.Repl`. Panic recovery itself works: `ErrorOverlay.call_rescued`
+   catches with `__try_call_val`, and `BastionServer` runs every request
+   through it
 3. Wiring an outbound HTTP client — March's stdlib now has `HttpClient`
    (`stdlib/http_client.march`), but `otel.march` still discards OTLP payloads
    and outbound webhooks aren't built on it yet

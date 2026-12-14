@@ -27,6 +27,8 @@
 mod Bastion.Dev do
 
   needs IO.Console
+  -- dev_env() reads MARCH_ENV.
+  needs IO.Process
   needs IO.Clock
   needs IO.NetListen
   -- Bastion.Metrics writes to a Vault, so importing it pulls IO.Mut into this

@@ -150,11 +150,12 @@ mod BastionServer do
   -- Built-in hook keys:
   --   "session_commit" — flushes the session cookie via Session.commit_from_conn
 
-  -- Calls the plug, catching any exception and emitting a telemetry event
-  -- before re-raising.  Returns the conn unchanged on error so the server
-  -- can still send a response (callers may handle the raised exception).
+  -- Calls the plug, catching a panic: the request gets a 500 (the error
+  -- overlay in dev), a ["bastion", "endpoint", "exception"] telemetry event
+  -- and an ERROR log line, and the server goes on.  The after-send hooks
+  -- that run next are the original conn's (none the plug added).
   pfn safe_call_plug(plug : Conn -> Conn, conn : Conn) : Conn do
-    plug(conn)
+    Bastion.ErrorOverlay.call_rescued(plug, conn)
   end
 
   pfn run_after_send(conn : Conn) : Conn do
