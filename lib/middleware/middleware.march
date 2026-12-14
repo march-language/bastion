@@ -62,20 +62,57 @@ mod Middleware do
   doc """
   Request ID middleware.
 
-  Reads the incoming x-request-id header if present; otherwise generates a
-  fresh cryptographically random 16-byte hex ID.  Assigns the ID under the
-  "request_id" key and echoes it back as an x-request-id response header so
-  clients and proxies can correlate log entries.
+  Reuses the incoming x-request-id header when it is a valid ID (see
+  `valid_request_id`); otherwise generates a fresh cryptographically random
+  16-byte hex ID.  Assigns the ID under the "request_id" key and echoes it
+  back as an x-request-id response header so clients and proxies can
+  correlate log entries.
+
+  An incoming ID is client input that ends up in a response header and in
+  the logs, so one that is too long or holds anything outside the ID
+  alphabet is replaced, not echoed.
   """
   fn request_id(conn : Conn needs c) : (Conn needs c) needs c do
     let existing = HttpServer.get_req_header(conn, "x-request-id")
     let id = match existing do
-      Some(v) -> v
+      Some(v) -> if valid_request_id(v) do v else Bastion.Crypto.random_hex(16) end
       None    -> Bastion.Crypto.random_hex(16)
       end
     conn
     |> HttpServer.assign("request_id", id)
     |> HttpServer.put_resp_header("x-request-id", id)
+  end
+
+  doc """
+  Whether an incoming x-request-id can be reused: 1 to 200 characters, each
+  an ASCII letter or digit or one of `- _ . : ; = + / @`.  That covers UUIDs,
+  hex and base64 IDs and trace headers such as AWS's
+  `Root=1-5759e988-bd862e3fe1be46a994272793;Parent=53995c3f42cd8ad8`, and
+  keeps out whitespace, control characters (a CR or LF would end the
+  response header early), quotes and anything non-ASCII.
+  """
+  fn valid_request_id(id : String) : Bool do
+    let len = string_byte_length(id)
+    if len < 1 || len > 200 do false
+    else request_id_chars_ok(string_chars(id)) end
+  end
+
+  pfn request_id_chars_ok(cs) do
+    match cs do
+    Nil -> true
+    Cons(c, rest) -> if request_id_char_ok(char_to_int(c)) do request_id_chars_ok(rest) else false end
+    end
+  end
+
+  pfn request_id_char_ok(code) do
+    (code >= 48 && code <= 57)       -- 0-9
+    || (code >= 65 && code <= 90)    -- A-Z
+    || (code >= 97 && code <= 122)   -- a-z
+    || code == 45 || code == 95      -- - _
+    || code == 46 || code == 58      -- . :
+    || code == 59 || code == 61      -- ; =
+    || code == 43 || code == 47      -- + /
+    || code == 64                    -- @
   end
 
   doc "Sets a default content-type response header of text/html if none has been set."
