@@ -37,6 +37,8 @@ jobs:
       # the .march.html lowering's fragments) straight into the caller's buffer;
       # #1500 buffers log writes and #1501 writes a concatenated String hole
       # (`"/p/" ++ int_to_string(id)`) into the buffer piece by piece.
+      # #1505 refuses HTTP/1.1 requests with ambiguous framing (400/501 and a
+      # close), which test/test_http_framing.sh checks.
       - name: Read the March pin
         id: pin
         run: |
@@ -110,6 +112,13 @@ jobs:
 
       - name: Test
         run: forge test
+
+      # A request whose length a proxy could read differently (Transfer-Encoding
+      # beside Content-Length, conflicting Content-Lengths, a bare LF, ...)
+      # must get a 400 (501 for chunked) and a close, never a second response
+      # for bytes meant as a body. Guards the March pin's request framing.
+      - name: HTTP request framing test
+        run: bash test/test_http_framing.sh
 
       # A WebSocket peer that stops reading must not delay a broadcast, and
       # must be aborted (1013) once its send queue is full (Bastion.WsSend).
