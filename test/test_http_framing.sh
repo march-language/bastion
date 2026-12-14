@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # test/test_http_framing.sh — the HTTP/1.1 request framing Bastion's server
-# relies on (RFC 9112, march-language/march#1505). A request whose length a
-# proxy in front could read differently (Transfer-Encoding beside
+# relies on (RFC 9112, march-language/march#1505 and #1511). A request whose
+# length a proxy in front could read differently (Transfer-Encoding beside
 # Content-Length, two different Content-Lengths, whitespace before a colon, a
-# bare LF in a value, ...) must get a 400 (501 for a Transfer-Encoding the
-# server does not decode) and a closed connection, never a second response
-# for bytes that were meant as a body. Standalone:
+# bare LF in a value, a malformed chunk, ...) must get a 400 (501 for a
+# transfer coding the server does not decode) and a closed connection, never
+# a second response for bytes that were meant as a body. A well-formed
+# chunked body is decoded. Standalone:
 #
 #   bash test/test_http_framing.sh
 #
