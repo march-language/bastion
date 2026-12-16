@@ -133,7 +133,9 @@ pfn compile_to_wasm(source_path, out_path) do
   match Authority.must(Process.run("env", args)) do
   Ok(result) ->
     if Process.ok(result) do Ok(out_path)
-    else Err(Process.stderr(result))
+    else
+      let code = int_to_string(Process.exit_code(result))
+      Err("WASM compiler exited with status " ++ code ++ "\n" ++ Process.stderr(result))
     end
   Err(msg) -> Err("failed to run march: " ++ msg)
   end
@@ -141,13 +143,9 @@ end
 
 -- Compute an 8-char SHA-256 prefix of a file (content hash for cache-busting).
 pfn content_hash(path) do
-  match Authority.must(Process.run("shasum", ["-a", "256", path])) do
-  Ok(result) ->
-    let output = Process.stdout(result)
-    if Process.ok(result) && String.byte_size(output) >= 8 do
-      Ok(String.slice_bytes(output, 0, 8))
-    else Err("could not hash " ++ path ++ ": " ++ Process.stderr(result)) end
-  Err(msg) -> Err(msg)
+  match Authority.must(File.read(path)) do
+  Ok(bytes) -> Ok(String.slice_bytes(Bastion.Crypto.sha256(bytes), 0, 8))
+  Err(msg) -> Err("could not read " ++ path ++ ": " ++ to_string(msg))
   end
 end
 
@@ -181,22 +179,33 @@ end
 
 pfn manifest_path() do "priv/static/islands/manifest.json" end
 
--- Build a fresh manifest JSON string from a list of
--- (module_name, hashed_filename, hash, source_path) tuples.
-pfn build_manifest_json(entries) do
-  let pairs = List.map(entries, fn entry ->
-    let (name, file, hash, src) = entry
-    (name, Json.encode_object([
-      ("file", Json.encode_string(file)),
-      ("hash", Json.encode_string(hash)),
-      ("source", Json.encode_string(src))
-    ])))
-  Json.to_string(Json.encode_object(pairs))
+pfn manifest_entry(entry) do
+  let (name, file, hash, src) = entry
+  (name, Json.encode_object([
+    ("file", Json.encode_string(file)),
+    ("hash", Json.encode_string(hash)),
+    ("source", Json.encode_string(src))
+  ]))
 end
 
-pfn write_manifest(entries, suffix) do
+pfn read_manifest() do
+  let path = manifest_path()
+  if Authority.must(File.exists(path)) do
+    match Authority.must(File.read(path)) do
+    Ok(contents) ->
+      match Json.parse(contents) do
+      Ok(JsonValue.Object(pairs)) -> Ok(pairs)
+      _ -> Err("invalid island manifest: " ++ path)
+      end
+    Err(msg) -> Err("could not read " ++ path ++ ": " ++ to_string(msg))
+    end
+  else Ok(Nil) end
+end
+
+pfn write_manifest(pairs, suffix) do
   let path = manifest_path() ++ suffix
-  match Authority.must(File.write(path, build_manifest_json(entries))) do
+  let json = Json.to_string(Json.encode_object(pairs))
+  match Authority.must(File.write(path, json)) do
   Err(msg) -> Err(to_string(msg))
   Ok(_) ->
     match Authority.must(File.rename(path, manifest_path())) do
@@ -205,6 +214,55 @@ pfn write_manifest(entries, suffix) do
       let _ = Authority.must(File.delete(path))
       Err(to_string(msg))
     end
+  end
+end
+
+pfn update_manifest(entry, suffix, replace) do
+  let (name, _) = entry
+  with Ok(pairs) <- read_manifest() do
+    let same_name = fn pair ->
+      let (key, _) = pair
+      key == name
+    if !replace && List.any(pairs, same_name) do Ok(())
+    else
+      let rest = List.filter(pairs, fn pair -> !same_name(pair))
+      write_manifest(Cons(entry, rest), suffix)
+    end
+  else
+    Err(msg) -> Err(msg)
+  end
+end
+
+pfn output_dir() do
+  match Authority.must(Dir.mkdir_p("priv/static/islands")) do
+  Ok(_) -> Ok(())
+  Err(msg) -> Err(to_string(msg))
+  end
+end
+
+pfn build_suffix() do "." ++ String.from_int(Authority.must(Process.pid())) end
+
+doc "Compile a single island and update its manifest entry after the build succeeds."
+fn build_island(name, source_path) do
+  let suffix = build_suffix()
+  with Ok(_) <- output_dir(),
+       Ok(entry) <- build_one(name, source_path, suffix) do
+    update_manifest(manifest_entry(entry), suffix, true)
+  else
+    Err(msg) -> Err(msg)
+  end
+end
+
+doc "Record the source for on-demand development builds, preserving any existing bundle."
+fn register_source(name, source_path) do
+  let entry = (name, Json.encode_object([
+    ("file", Json.encode_string(name ++ ".wasm")),
+    ("source", Json.encode_string(source_path))
+  ]))
+  with Ok(_) <- output_dir() do
+    update_manifest(entry, build_suffix(), false)
+  else
+    Err(msg) -> Err(msg)
   end
 end
 
@@ -225,16 +283,16 @@ pfn clean_wasm_dir(entries) do
 end
 
 pfn build_all(islands, want_clean) do
-  let suffix = "." ++ String.from_int(Authority.must(Process.pid()))
-  match Authority.must(Dir.mkdir_p("priv/static/islands")) do
-  Err(msg) -> Err(to_string(msg))
+  let suffix = build_suffix()
+  match output_dir() do
+  Err(msg) -> Err(msg)
   Ok(_) ->
     let built = List.fold_left(islands, Ok(Nil), fn (acc, pair) ->
       Result.flat_map(acc, fn entries ->
         let (name, src) = pair
         Result.map(build_one(name, src, suffix), fn entry -> Cons(entry, entries))))
     with Ok(entries) <- built,
-         Ok(_) <- write_manifest(entries, suffix) do
+         Ok(_) <- write_manifest(List.map(entries, manifest_entry), suffix) do
       if want_clean do clean_wasm_dir(entries) else () end
       println("Manifest written to " ++ manifest_path())
       Ok(())

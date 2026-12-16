@@ -47,8 +47,7 @@ Bastion is built around a handful of opinions:
 - The **March compiler and `forge` build tool**. Bastion depends on the March
   compiler at `/Users/80197052/code/march` (see `CLAUDE.md`); build `forge` from
   that toolchain and put it on your `PATH`.
-- **`shasum`** (from `coreutils`) for content-hashing WASM island bundles — see
-  [Known limitations](#known-limitations).
+- **Clang with WASM support** to compile browser islands.
 - **PostgreSQL**, only if you use the Depot database integration.
 
 ## Install
@@ -218,25 +217,17 @@ response), rate limiting, PubSub + channels, uploads, idempotency keys,
 telemetry + metrics + structured logging, a Depot (Postgres) integration, a dev
 dashboard, and the full generator + release toolchain.
 
-The main gaps are the WASM browser target itself (a March compiler roadmap
-item), panic-recovery in a couple of dev/error paths, and real OTLP export —
-all blocked on lower-level March toolchain primitives.
+Browser islands can run through the JSON state and message interface. Panic
+recovery in some development error paths and OTLP export are still under
+development.
 
 ---
 
-## Known limitations
+## Compiling browser islands
 
-### `forge bastion.build.islands` — content hashing requires `shasum`
-
-`forge bastion.build.islands` computes 8-char content hashes for compiled WASM
-files by shelling out to `shasum -a 256` (available on macOS and most Linux
-distributions via `coreutils`).
-
-This is a platform dependency. A future improvement would replace it with a
-pure-March SHA-256 implementation so the command works on any target without
-requiring system utilities.
-
-Workaround on systems without `shasum`: install `coreutils` (e.g.
-`brew install coreutils` on macOS if missing, or `apt install coreutils` on
-Debian/Ubuntu), or use `forge bastion.gen.island --compile` for single-island
-builds, which skips hashing entirely and serves files with a short cache TTL.
+Run `forge bastion.gen.island StatusPanel --compile` to generate a client island
+and build its WASM bundle. The generated module uses `render(state_json) : IOList`
+for WASM and provides `render_html(state_json) : String` for server rendering.
+The bundle is content-hashed and added to `priv/static/islands/manifest.json`
+after compilation succeeds. Run `forge bastion.build.islands` to build all
+annotated islands in the project.

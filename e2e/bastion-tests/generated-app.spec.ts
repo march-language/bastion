@@ -22,9 +22,9 @@ test('the generated counter renders on the server and updates over WebSocket', a
   expect(wasmRequests).toEqual([]);
 });
 
-test('compiled client islands hydrate and keep independent state', async ({ page, context }) => {
+test('generator-built client islands hydrate and keep independent state', async ({ page, context }) => {
   const wasm = page.waitForResponse(response =>
-    /\/_bastion\/islands\/client_counter-[a-f0-9]{8}\.wasm$/.test(response.url()));
+    /\/_bastion\/islands\/client_switch-[a-f0-9]{8}\.wasm$/.test(response.url()));
   await page.goto('/client-islands.html');
   const response = await wasm;
   expect(response.ok()).toBe(true);
@@ -32,15 +32,15 @@ test('compiled client islands hydrate and keep independent state', async ({ page
 
   const first = page.locator('#first').getByRole('button');
   const second = page.locator('#second').getByRole('button');
-  await expect(first).toHaveText('Count: 0');
-  await expect(second).toHaveText('Count: 10');
+  await expect(first).toHaveText('Off');
+  await expect(second).toHaveText('On');
 
   await context.setOffline(true);
   await first.click();
-  await expect(first).toHaveText('Count: 1');
+  await expect(first).toHaveText('On');
   await second.click();
-  await expect(second).toHaveText('Count: 11');
+  await expect(second).toHaveText('Off');
   await first.click();
-  await expect(first).toHaveText('Count: 2');
-  await expect(second).toHaveText('Count: 11');
+  await expect(first).toHaveText('Off');
+  await expect(second).toHaveText('Off');
 });

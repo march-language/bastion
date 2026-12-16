@@ -16,14 +16,35 @@ trap 'exit 0' TERM INT
 cd "$root"
 sh ci/setup_new_app.sh "$work" browser_app
 cd "$work/browser_app"
-cp "$root/e2e/fixtures/client_counter.march" islands/
-cp "$root/e2e/fixtures/client-islands.html" priv/static/
-forge bastion.release > "$work/release.log" 2>&1 || {
-  cat "$work/release.log" >&2
+manifest=priv/static/islands/manifest.json
+forge bastion.gen.island ClientSwitch --server --compile > "$work/generator.log" 2>&1 || {
+  cat "$work/generator.log" >&2
   exit 1
 }
+bundle=$(node -p "require('./$manifest').ClientSwitch.file")
+test -s "priv/static/islands/$bundle"
+cp "$manifest" "$work/generator-manifest.json"
 
-cd _build/release/browser_app
-MARCH_ENV=production BASTION_HOST=127.0.0.1 PORT=4101 bin/browser_app &
+# A failed compilation must exit nonzero and leave the existing manifest intact.
+printf '%s\n' 'mod BrokenIsland do' > lib/islands/broken_island.march
+if forge bastion.gen.island BrokenIsland --compile > "$work/failed-build.log" 2>&1; then
+  cat "$work/failed-build.log" >&2
+  echo "The island generator returned success for a failed compilation" >&2
+  exit 1
+fi
+grep -q 'WASM compiler exited with status' "$work/failed-build.log" || {
+  cat "$work/failed-build.log" >&2
+  exit 1
+}
+cmp "$manifest" "$work/generator-manifest.json"
+rm lib/islands/broken_island.march
+cp "$root/e2e/fixtures/client-islands.html" priv/static/
+# Build the native server and serve the bundle produced by the generator.
+forge build --release > "$work/build.log" 2>&1 || {
+  cat "$work/build.log" >&2
+  exit 1
+}
+cmp "$manifest" "$work/generator-manifest.json"
+MARCH_ENV=production BASTION_HOST=127.0.0.1 PORT=4101 .march/build/release/browser_app &
 server=$!
 wait "$server"
