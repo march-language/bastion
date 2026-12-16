@@ -144,8 +144,25 @@ jobs:
           WSK_REQUIRE: "1"
         run: bash test/test_ws_keepalive.sh
 
-      - name: Generate a new app and build it
+      - name: Smoke test a generated app release
         run: ci/check_new_app.sh
 
       - name: Run every generator on a new app and check the output
         run: ci/check_generators.sh
+
+      - uses: actions/setup-node@v4
+        if: runner.os == 'Linux'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+
+      - name: Test generated Bastion islands in Chromium
+        if: runner.os == 'Linux'
+        working-directory: e2e
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+          npm ci
+          npx playwright install --with-deps chromium
+          MARCH_WASM_CLANG=/usr/bin/clang npm run test:bastion

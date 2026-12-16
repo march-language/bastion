@@ -241,7 +241,7 @@ mod Islands do
   is entirely produced by the client-side WASM render function.
   """
   fn client_only(name : String, strat, state_json : String) : String do
-    "<div data-march-island=\"" ++ name ++ "\" data-march-dataflow=\"client\" data-march-hydrate=\"" ++ hydrate_attr(strat) ++ "\" data-march-state='" ++ escape_sq(state_json) ++ "'></div>"
+    "<div data-march-island=\"" ++ name ++ "\" data-march-dataflow=\"client\" data-march-client-only data-march-hydrate=\"" ++ hydrate_attr(strat) ++ "\" data-march-state='" ++ escape_sq(state_json) ++ "'></div>"
   end
 
   -- ── CSS helpers ─────────────────────────────────────────────────────────

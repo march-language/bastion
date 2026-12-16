@@ -1,0 +1,14 @@
+-- @island
+mod ClientCounter do
+  -- Each mark in the JSON string represents one click.
+  fn render(state : String) : IOList do
+    let count = String.byte_size(state) - 2
+    IOList.Str("<button data-on-click=\"Increment\">Count: " ++ int_to_string(count) ++ "</button>")
+  end
+
+  fn update(state : String, msg : String) : String do
+    if msg == "{\"tag\":\"Increment\"}" do
+      String.slice_bytes(state, 0, String.byte_size(state) - 1) ++ "x\""
+    else state end
+  end
+end

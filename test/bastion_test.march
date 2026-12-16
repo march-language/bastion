@@ -1268,6 +1268,29 @@ describe "TypedMiddleware.require_auth" do
   end
 end
 
+describe "TypedMiddleware signed sessions" do
+  test "typed session writes commit signed cookies and load the user on the next request" do
+    let secret = "typed-session-test-secret"
+    let loaded = TypedMiddleware.web_pipeline(make_get("/"), secret)
+    let updated = TypedMiddleware.put_session_value(loaded, "current_user_id", "42")
+    assert (List.member(Conn.after_send_hooks(updated), "session_commit"))
+    assert (opt_eq(BSession.get(updated, "current_user_id"), "42"))
+    let committed = BSession.commit_from_conn(updated)
+    let cookie = Option.unwrap_or(HttpServer.get_resp_header(committed, "set-cookie"), "")
+    let cookie_pair = match String.split_first(cookie, ";") do
+      Some((pair, _)) -> pair
+      None -> cookie
+      end
+    let request = make_conn(:get, "/", "", [Http.Header("cookie", cookie_pair)], "")
+    let tc = TypedMiddleware.wrap(request) |> parse_body() |> load_session(secret)
+    assert (opt_eq(TypedMiddleware.get_session_value(TypedMiddleware.unwrap(tc), "current_user_id"), "42"))
+    let with_user = TypedMiddleware.load_current_user(tc, fn (_, id) -> Ok("user_" ++ id))
+    assert (opt_eq(TypedMiddleware.get_current_user(with_user), "user_42"))
+    let other = TypedMiddleware.web_pipeline(request, "different-key")
+    assert (opt_none(TypedMiddleware.get_session_value(other, "current_user_id")))
+  end
+end
+
 describe "TypedMiddleware user helpers" do
   test "get_current_user_id returns None when not set" do
     let conn = make_get("/")

@@ -44,6 +44,7 @@
 mod TypedMiddleware do
 
   import ConnStates
+  alias Bastion.Session as Session
 
   -- ── Typed pipeline entry / exit ───────────────────────────────────
 
@@ -95,57 +96,23 @@ mod TypedMiddleware do
   -- ── Session ───────────────────────────────────────────────────────
 
   doc """
-  Load and decode the session from the signed "_session" cookie.
-
-  Stores the raw session payload in assigns under "_session".
-  If the cookie is absent or tampered with, an empty value is stored.
-
-  The secret_key_base is used to verify the cookie signature. A real
-  implementation uses HMAC-SHA256; this stub extracts the payload after
-  the first "." separator (sig.payload format).
+  Load the signed session cookie and register the session commit hook.
+  Missing or invalid cookies start an empty session.
 
   Enforced type: TypedConn(Parsed) -> TypedConn(WithSession)
   """
   fn load_session(tc : TypedConn(Parsed) needs c, secret_key_base : String) : (TypedConn(WithSession) needs c) needs c do
-    let conn = unwrap(tc)
-    TypedConn(load_session_raw(conn, secret_key_base))
+    TypedConn(Session.load(unwrap(tc), secret_key_base))
   end
 
-  pfn load_session_raw(conn, secret_key_base) do
-    HttpServer.assign(conn, "_session",
-      verify_and_decode(extract_session_cookie(conn), secret_key_base))
-  end
-
-  doc """
-  Look up a value in the loaded session by key.
-
-  Session data is encoded as "key=value;key2=value2;..." in assigns.
-  Returns None if the key is not present or load_session has not run.
-  """
+  doc "Look up a value in the loaded session."
   fn get_session_value(conn, key) do
-    match HttpServer.get_assign(conn, "_session") do
-    None    -> None
-    Some(s) -> find_session_key(String.split(s, ";"), key)
-    end
+    Session.get(conn, key)
   end
 
-  doc """
-  Store a value in the current session payload string.
-
-  Returns the conn with the updated session in assigns.
-  Call this before writing the session cookie in the response.
-  """
+  doc "Update the current session and mark it for commit by BastionServer."
   fn put_session_value(conn, key, value) do
-    let current = match HttpServer.get_assign(conn, "_session") do
-      Some(s) -> s
-      None    -> ""
-    end
-    let entry   = key ++ "=" ++ value
-    let updated = match String.is_empty(current) do
-      true  -> entry
-      false -> current ++ ";" ++ entry
-    end
-    HttpServer.assign(conn, "_session", updated)
+    Session.put(conn, key, value)
   end
 
   -- ── Authentication ────────────────────────────────────────────────
@@ -153,10 +120,9 @@ mod TypedMiddleware do
   doc """
   Soft auth check: load the current user from the session into conn assigns.
 
-  Reads current_user_id from the session, calls loader(conn, id) to fetch
-  the user, and assigns the result under "current_user".  If no session
-  user ID is present, or the loader returns an error (e.g. deleted user),
-  assigns None.  Never halts.
+  Calls loader(conn, id) with the user ID from the signed session or an
+  explicit ID set with set_current_user_id. The loader receives the ID
+  string. A successful lookup assigns "current_user". Never halts.
 
   Enforced type: TypedConn(WithSession) -> TypedConn(WithSession)
 
@@ -165,7 +131,11 @@ mod TypedMiddleware do
   """
   fn load_current_user(tc : TypedConn(WithSession) needs c, loader) : (TypedConn(WithSession) needs c) needs c do
     let conn = unwrap(tc)
-    let conn2 = match HttpServer.get_assign(conn, "current_user_id") do
+    let user_id = match HttpServer.get_assign(conn, "current_user_id") do
+      Some(id) -> Some(id)
+      None     -> Session.get(conn, "current_user_id")
+    end
+    let conn2 = match user_id do
       None     -> conn
       Some(id) -> match loader(conn, id) do
         Ok(u)  -> HttpServer.assign(conn, "current_user", u)
@@ -180,7 +150,7 @@ mod TypedMiddleware do
   not in the pipeline.
 
   Returns Ok(TypedConn(Authenticated)) if a current user is loaded, or
-  Error(Conn) with a halted redirect to /login if not.
+  Err(Conn) with a halted 401 response if no user is loaded.
 
   The Error branch carries a plain Conn (not TypedConn) because it is a
   finished response that needs no further type tracking.
@@ -208,7 +178,7 @@ mod TypedMiddleware do
   Sugar for the common require_auth pattern.
 
   Calls handler with a TypedConn(Authenticated) if auth passes, or returns
-  the halted redirect conn directly if not.  The handler is only ever
+  the halted 401 response.  The handler is only ever
   called with a genuinely authenticated conn.
   """
   fn authenticated(tc : TypedConn(WithSession) needs c, handler : TypedConn(Authenticated) -> Conn needs c) : (Conn needs c) needs c do
@@ -314,68 +284,6 @@ mod TypedMiddleware do
       |> parse_body()
       |> load_session(secret))
     with_db(c, pool)
-  end
-
-  -- ── Internal helpers ──────────────────────────────────────────────
-
-  pfn extract_session_cookie(conn) do
-    match HttpServer.get_req_header(conn, "cookie") do
-    None    -> ""
-    Some(v) -> find_cookie_value(String.split(v, "; "), "_session")
-    end
-  end
-
-  pfn cookie_pair_match(pair, name, eq_idx) do
-    let k   = String.trim(String.slice_bytes(pair, 0, eq_idx))
-    let len = String.byte_size(pair)
-    if k == name do String.slice_bytes(pair, eq_idx + 1, len - eq_idx - 1)
-    else "" end
-  end
-
-  pfn find_cookie_value(pairs, name) do
-    match pairs do
-    Nil -> ""
-    Cons(pair, rest) ->
-      match String.index_of(pair, "=") do
-      None    -> find_cookie_value(rest, name)
-      Some(i) -> do
-        let v = cookie_pair_match(pair, name, i)
-        if String.is_empty(v) do find_cookie_value(rest, name) else v end
-      end
-      end
-    end
-  end
-
-  -- Verify cookie signature and extract payload.
-  -- Format: "<sig>.<payload>" — strips sig, returns payload.
-  -- A real implementation verifies the HMAC with secret_key_base.
-  pfn verify_and_decode(raw, _secret) do
-    match String.index_of(raw, ".") do
-    None    -> ""
-    Some(i) -> String.slice_bytes(raw, i + 1, String.byte_size(raw) - i - 1)
-    end
-  end
-
-  pfn session_pair_match(part, key, eq_idx) do
-    let k   = String.slice_bytes(part, 0, eq_idx)
-    let len = String.byte_size(part)
-    if k == key do Some(String.slice_bytes(part, eq_idx + 1, len - eq_idx - 1))
-    else None end
-  end
-
-  pfn find_session_key(parts, key) do
-    match parts do
-    Nil -> None
-    Cons(part, rest) ->
-      match String.index_of(part, "=") do
-      None    -> find_session_key(rest, key)
-      Some(i) ->
-        match session_pair_match(part, key, i) do
-        None    -> find_session_key(rest, key)
-        Some(v) -> Some(v)
-        end
-      end
-    end
   end
 
 end
