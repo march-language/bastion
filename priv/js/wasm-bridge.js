@@ -45,18 +45,16 @@
     }
 
     /**
-     * Initialize state by calling march_island_init().
-     * Falls back gracefully if init is not exported.
+     * Each DOM island owns a state pointer, even when it shares the WASM instance.
      */
-    initState() {
-      if (typeof this.exports.march_island_init === 'function') {
-        try {
-          this.statePtr = this.exports.march_island_init();
-        } catch (e) {
-          console.warn(`[bastion/wasm] ${this.moduleName}.init() failed:`, e);
-          this.statePtr = null;
-        }
+    instantiate(initialState) {
+      const island = new WasmIslandModule(this.instance, this.moduleName);
+      const init = this.exports.march_island_init;
+      island.statePtr = typeof init === 'function' ? init() : 0;
+      if (!island.statePtr) {
+        island.statePtr = island._writeString(JSON.stringify(initialState));
       }
+      return island;
     }
 
     /**
@@ -295,6 +293,7 @@
       this._loading = new Map();
       /** @type {string} URL prefix for island WASM files */
       this.islandsBasePath = '/_bastion/islands';
+      this._manifest = null;
       /** @type {boolean} True until at least one WASM module is loaded */
       this.serverRendering = true;
     }
@@ -330,8 +329,13 @@
      * @returns {Promise<WasmIslandModule|null>}
      */
     async _fetchAndInstantiate(moduleName) {
-      const url = `${this.islandsBasePath}/${moduleName}.wasm`;
       try {
+        this._manifest ??= fetch(`${this.islandsBasePath}/manifest.json`)
+          .then(resp => resp.ok ? resp.json() : {})
+          .catch(() => ({}));
+        const manifest = await this._manifest;
+        const file = manifest?.[moduleName]?.file || `${moduleName}.wasm`;
+        const url = `${this.islandsBasePath}/${encodeURIComponent(file)}`;
         // ── JS FFI handle table ───────────────────────────────────────────────
         // JS objects are stored in a handle table keyed by integer handles.
         // WASM code passes handles back to JS for further DOM/API operations.
@@ -446,10 +450,8 @@
         // Patch the late-bound memory reference so FFI imports can read strings
         wasmMemory = instance.exports.memory;
 
-        const mod = new WasmIslandModule(instance, moduleName);
-        mod.initState();
-        console.log(`[bastion/wasm] loaded ${moduleName}.wasm`);
-        return mod;
+        console.log(`[bastion/wasm] loaded ${file}`);
+        return new WasmIslandModule(instance, moduleName);
       } catch (e) {
         // Network error, WASM compile error, or file not found — not fatal
         if (e.name !== 'TypeError' && !(e instanceof TypeError)) {

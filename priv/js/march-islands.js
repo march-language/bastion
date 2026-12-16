@@ -56,6 +56,8 @@
       this.instanceId = `${this.moduleName}-${manager.nextId()}`;
       this.state = this._parseInitialState(el);
       this.wasmModule = null;
+      this.wasmLoading = null;
+      this.clientOnly = el.hasAttribute('data-march-client-only');
 
       // "server" | "client" — default to "client" for backward compat
       this.dataflow = (el.dataset.marchDataflow || 'client').toLowerCase();
@@ -198,16 +200,16 @@
         }
       }
 
-      // Send to server (persistence, auth, side-effects). `local` tells the
-      // server the browser already rendered: it skips its own render and
-      // answers with state only.
-      const serverMsg = {
-        island: this.instanceId,
-        type: 'msg',
-        payload: msgPayload
-      };
-      if (this.wasmModule) serverMsg.local = true;
-      this.manager.send(serverMsg);
+      // A local render can still be synced by islands with server handlers.
+      if (!this.clientOnly) {
+        const serverMsg = {
+          island: this.instanceId,
+          type: 'msg',
+          payload: msgPayload
+        };
+        if (this.wasmModule) serverMsg.local = true;
+        this.manager.send(serverMsg);
+      }
 
       // Notify any Bastion.onDispatch() listeners registered for this island type
       const listeners = this.manager._dispatchListeners &&
@@ -308,10 +310,12 @@
      * Clean up this island instance.
      */
     destroy() {
-      this.manager.send({
-        island: this.instanceId,
-        type: 'destroy'
-      });
+      if (!this.clientOnly) {
+        this.manager.send({
+          island: this.instanceId,
+          type: 'destroy'
+        });
+      }
       delete this.el.dataset.marchInstanceId;
     }
   }
@@ -405,31 +409,8 @@
       // Inject scoped CSS on first hydration
       this._injectScopedCss(instance);
 
-      // Load WASM module synchronously from registry if already available
-      if (window.__bastionWasm) {
-        const mod = window.__bastionWasm.getModule(instance.moduleName);
-        if (mod) {
-          instance.wasmModule = mod;
-        }
-      }
-
-      // Tell server about this island (Server mode and Client-with-channel).
-      // Include the channel topic when present so IslandSocket can subscribe
-      // this instance to PubSub and deliver server-push state updates.
-      this.send(this._initMsg(instance));
-
-      // Async WASM loading
-      if (window.__bastionWasm) {
-        window.__bastionWasm.loadModule(instance.moduleName).then(wasmMod => {
-          if (wasmMod) {
-            instance.wasmModule = wasmMod;
-            if (instance.state && Object.keys(instance.state).length > 0) {
-              const html = wasmMod.render(instance.state);
-              if (html !== null) instance.morph(html);
-            }
-          }
-        });
-      }
+      if (!instance.clientOnly) this.send(this._initMsg(instance));
+      this._loadWasm(instance);
     }
 
     /**
@@ -576,7 +557,7 @@
         // (sending both would make the server render each island twice).
         const batch = [];
         for (const [, instance] of this.instances) {
-          batch.push(this._initMsg(instance));
+          if (!instance.clientOnly) batch.push(this._initMsg(instance));
         }
         for (const msg of this.pendingMessages) {
           if (msg.type !== 'init') batch.push(msg);
@@ -654,7 +635,7 @@
         case 'update':
           // HTML and state in one frame (state only after a local render).
           instance.onServerUpdate(msg);
-          if (msg.handoff) this._startHandoff(instance);
+          if (msg.handoff) this._loadWasm(instance);
           break;
         case 'state':
           instance.onStateUpdate(msg.payload);
@@ -669,27 +650,26 @@
         case 'render':
           // Server-rendered HTML (older servers; current ones send 'update').
           instance.scheduleMorph(msg.payload);
-          if (msg.handoff) this._startHandoff(instance);
+          if (msg.handoff) this._loadWasm(instance);
           break;
         default:
           console.warn(`[bastion] Unknown message type: ${msg.type}`);
       }
     }
 
-    /**
-     * handoff:true means a client-mode island: the server did the first
-     * render (SSR over WS) but the WASM module takes over subsequent events.
-     * Start loading it now in the background.
-     * @param {IslandInstance} instance
-     */
-    _startHandoff(instance) {
-      if (instance.wasmModule || !window.__bastionWasm) return;
-      window.__bastionWasm.loadModule(instance.moduleName).then(wasmMod => {
-        if (wasmMod) {
-          instance.wasmModule = wasmMod;
-          console.log(`[bastion] WASM handoff: ${instance.moduleName} now handling events locally`);
-        }
-      });
+    _loadWasm(instance) {
+      if (instance.isServer() || instance.wasmModule || instance.wasmLoading ||
+          !window.__bastionWasm) return;
+
+      instance.wasmLoading = window.__bastionWasm.loadModule(instance.moduleName)
+        .then(wasmMod => {
+          if (!wasmMod || !this.instances.has(instance.instanceId)) return;
+          instance.wasmModule = wasmMod.instantiate?.(instance.state) ?? wasmMod;
+          const html = instance.wasmModule.render(instance.state);
+          if (html !== null) instance.morph(html);
+        })
+        .catch(e => console.warn(`[bastion/wasm] hydration failed for ${instance.moduleName}:`, e))
+        .finally(() => { instance.wasmLoading = null; });
     }
 
     /**
@@ -838,7 +818,6 @@
      * Bind global event listeners that route DOM events to island dispatches.
      *
      * Supports both new data-on-* attributes and legacy data-msg* attributes.
-     * Server-mode islands are skipped — they have no event handlers.
      */
     bindGlobalEvents() {
       // ── Click ─────────────────────────────────────────────────

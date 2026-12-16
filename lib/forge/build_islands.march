@@ -7,7 +7,7 @@
 --   forge bastion.build.islands
 --   forge bastion.build.islands --clean    # delete stale .wasm before building
 --
--- Scans lib/ recursively for .march files containing the @island annotation,
+-- Scans lib/ and islands/ recursively for .march files containing the @island annotation,
 -- compiles each to wasm32-unknown-unknown, renames the output to include an
 -- 8-char SHA-256 content hash (e.g. counter-a1b2c3d4.wasm), and writes a
 -- fresh manifest mapping module names to hashed filenames.
@@ -61,17 +61,15 @@ end
 -- Use grep to find all .march files under the given directories that contain
 -- the @island annotation.  Returns a list of file paths.
 pfn grep_island_files(dirs) do
-  let dir_args = String.join(dirs, " ")
-  let cmd = "grep -rl '@island' " ++ dir_args ++ " --include='*.march' 2>/dev/null"
-  match Authority.must(Process.run("sh", ["-c", cmd])) do
+  let args = List.append(["-rl", "--include=*.march", "@island"], dirs)
+  match Authority.must(Process.run("grep", args)) do
   Ok(result) ->
-    let out = String.trim(Process.stdout(result))
-    if String.is_empty(out) do Nil
-    else
-      let paths = String.split(out, "\n")
-      List.filter(paths, fn p -> !String.is_empty(p))
+    match Process.exit_code(result) do
+    0 -> Ok(String.split(String.trim(Process.stdout(result)), "\n"))
+    1 -> Ok(Nil)
+    _ -> Err("could not scan for islands: " ++ Process.stderr(result))
     end
-  Err(_) -> Nil
+  Err(msg) -> Err(msg)
   end
 end
 
@@ -122,14 +120,17 @@ end
 -- Delegates file discovery to grep, then extracts module names by reading each file.
 pfn discover_islands() do
   let search_dirs = List.filter(["lib", "islands"], fn d -> Authority.must(Dir.exists(d)))
-  let files = grep_island_files(search_dirs)
-  List.flat_map(files, fn path -> scan_file(path))
+  if List.is_empty(search_dirs) do Ok(Nil)
+  else Result.map(grep_island_files(search_dirs), fn files -> List.flat_map(files, scan_file)) end
 end
 
 -- ── WASM compilation ─────────────────────────────────────────────────────────
 
 pfn compile_to_wasm(source_path, out_path) do
-  match Authority.must(Process.run("march", ["--compile", "--target", "wasm32-unknown-unknown", source_path, "-o", out_path])) do
+  -- Forge adds the native archive to MARCH_LIB_PATH for task execution.
+  -- Loading those modules into a browser island pulls in native-only symbols.
+  let args = ["-u", "MARCH_LIB_PATH", "march", "--compile", "--target", "wasm32-unknown-unknown", source_path, "-o", out_path]
+  match Authority.must(Process.run("env", args)) do
   Ok(result) ->
     if Process.ok(result) do Ok(out_path)
     else Err(Process.stderr(result))
@@ -140,33 +141,39 @@ end
 
 -- Compute an 8-char SHA-256 prefix of a file (content hash for cache-busting).
 pfn content_hash(path) do
-  match Authority.must(Process.run("sh", ["-c", "shasum -a 256 " ++ path ++ " | cut -c1-8"])) do
+  match Authority.must(Process.run("shasum", ["-a", "256", path])) do
   Ok(result) ->
-    let h = String.trim(Process.stdout(result))
-    if String.is_empty(h) do "00000000" else h end
-  Err(_) -> "00000000"
+    let output = Process.stdout(result)
+    if Process.ok(result) && String.byte_size(output) >= 8 do
+      Ok(String.slice_bytes(output, 0, 8))
+    else Err("could not hash " ++ path ++ ": " ++ Process.stderr(result)) end
+  Err(msg) -> Err(msg)
   end
 end
 
--- Build one island: compile → hash → rename to hashed filename.
--- Returns Ok((hashed_filename, hash)) or Err(msg).
-pfn build_one(name, source_path) do
-  let snake    = pascal_to_snake(name)
-  let tmp_path = "priv/static/islands/_" ++ snake ++ ".wasm"
+pfn build_one(name, source_path, suffix) do
+  let snake = pascal_to_snake(name)
+  let tmp_path = "priv/static/islands/_" ++ snake ++ suffix ++ ".wasm"
   println("  Compiling " ++ source_path ++ " ...")
-  match compile_to_wasm(source_path, tmp_path) do
-  Err(e) -> do
-    println("  Error: " ++ e)
-    Err(e)
-  end
-  Ok(_) -> do
-    let hash         = content_hash(tmp_path)
-    let hashed_name  = snake ++ "-" ++ hash ++ ".wasm"
-    let hashed_path  = "priv/static/islands/" ++ hashed_name
-    let _            = Authority.must(File.rename(tmp_path, hashed_path))
-    println("  Built    " ++ hashed_path)
-    Ok((hashed_name, hash))
-  end
+  let result =
+    with Ok(_) <- compile_to_wasm(source_path, tmp_path),
+         Ok(hash) <- content_hash(tmp_path) do
+      let file = snake ++ "-" ++ hash ++ ".wasm"
+      let path = "priv/static/islands/" ++ file
+      match Authority.must(File.rename(tmp_path, path)) do
+      Ok(_) ->
+        println("  Built    " ++ path)
+        Ok((name, file, hash, source_path))
+      Err(msg) -> Err(to_string(msg))
+      end
+    else
+      Err(msg) -> Err(msg)
+    end
+  match result do
+  Ok(entry) -> Ok(entry)
+  Err(msg) ->
+    let _ = Authority.must(File.delete(tmp_path))
+    Err(source_path ++ ": " ++ msg)
   end
 end
 
@@ -177,20 +184,38 @@ pfn manifest_path() do "priv/static/islands/manifest.json" end
 -- Build a fresh manifest JSON string from a list of
 -- (module_name, hashed_filename, hash, source_path) tuples.
 pfn build_manifest_json(entries) do
-  let pairs = List.map(entries, fn e -> do
-    let (name, file, hash, src) = e
-    "\"" ++ name ++ "\":{\"file\":\"" ++ file ++ "\",\"hash\":\"" ++ hash ++ "\",\"source\":\"" ++ src ++ "\"}"
-  end)
-  "{" ++ String.join(pairs, ",") ++ "}"
+  let pairs = List.map(entries, fn entry ->
+    let (name, file, hash, src) = entry
+    (name, Json.encode_object([
+      ("file", Json.encode_string(file)),
+      ("hash", Json.encode_string(hash)),
+      ("source", Json.encode_string(src))
+    ])))
+  Json.to_string(Json.encode_object(pairs))
 end
 
--- ── Clean ─────────────────────────────────────────────────────────────────────
+pfn write_manifest(entries, suffix) do
+  let path = manifest_path() ++ suffix
+  match Authority.must(File.write(path, build_manifest_json(entries))) do
+  Err(msg) -> Err(to_string(msg))
+  Ok(_) ->
+    match Authority.must(File.rename(path, manifest_path())) do
+    Ok(_) -> Ok(())
+    Err(msg) ->
+      let _ = Authority.must(File.delete(path))
+      Err(to_string(msg))
+    end
+  end
+end
 
-pfn clean_wasm_dir() do
+pfn clean_wasm_dir(entries) do
+  let current = List.map(entries, fn entry ->
+    let (_, file, _, _) = entry
+    file)
   match Authority.must(Dir.list_full("priv/static/islands")) do
-  Ok(entries) ->
-    let _ = List.map(entries, fn path ->
-      if String.ends_with(path, ".wasm") do
+  Ok(paths) ->
+    let _ = List.map(paths, fn path ->
+      if String.ends_with(path, ".wasm") && !List.member(current, Path.basename(path)) do
         let _ = Authority.must(File.delete(path))
         ()
       else () end)
@@ -199,40 +224,43 @@ pfn clean_wasm_dir() do
   end
 end
 
--- ── Main build loop ───────────────────────────────────────────────────────────
-
 pfn build_all(islands, want_clean) do
-  let _ = Authority.must(Dir.mkdir_p("priv/static/islands"))
-  if want_clean do clean_wasm_dir() else () end
-  let results = List.map(islands, fn pair -> do
-    let (name, src) = pair
-    match build_one(name, src) do
-    Ok((file, hash)) -> Some((name, file, hash, src))
-    Err(_)           -> None
+  let suffix = "." ++ String.from_int(Authority.must(Process.pid()))
+  match Authority.must(Dir.mkdir_p("priv/static/islands")) do
+  Err(msg) -> Err(to_string(msg))
+  Ok(_) ->
+    let built = List.fold_left(islands, Ok(Nil), fn (acc, pair) ->
+      Result.flat_map(acc, fn entries ->
+        let (name, src) = pair
+        Result.map(build_one(name, src, suffix), fn entry -> Cons(entry, entries))))
+    with Ok(entries) <- built,
+         Ok(_) <- write_manifest(entries, suffix) do
+      if want_clean do clean_wasm_dir(entries) else () end
+      println("Manifest written to " ++ manifest_path())
+      Ok(())
+    else
+      Err(msg) -> Err(msg)
     end
-  end)
-  let built = List.filter_map(results, fn x -> x)
-  let json  = build_manifest_json(built)
-  let _     = Authority.must(File.write(manifest_path(), json))
-  (List.length(built), List.length(islands))
+  end
 end
 
--- ── Entry point ───────────────────────────────────────────────────────────────
+fn build(want_clean) do
+  println("Scanning for @island modules ...")
+  match discover_islands() do
+  Err(msg) -> Err(msg)
+  Ok(Nil) ->
+    println("No @island modules found.")
+    Ok(())
+  Ok(islands) -> build_all(islands, want_clean)
+  end
+end
 
 fn run(args) do
-  let want_clean = List.any(args, fn a -> a == "--clean")
-  println("Scanning for @island modules ...")
-  let islands = discover_islands()
-  match islands do
-  Nil -> Authority.must(println("No @island modules found."))
-  _   -> do
-    let n = List.length(islands)
-    println("Found " ++ String.from_int(n) ++ " island(s). Building ...")
-    let (built, total) = build_all(islands, want_clean)
-    println("")
-    println("Done. " ++ String.from_int(built) ++ "/" ++ String.from_int(total) ++ " islands compiled.")
-    Authority.must(println("Manifest written to " ++ manifest_path()))
-  end
+  match build(List.member(args, "--clean")) do
+  Ok(_) -> ()
+  Err(msg) ->
+    println("Island build failed: " ++ msg)
+    Authority.must(Process.exit(1))
   end
 end
 

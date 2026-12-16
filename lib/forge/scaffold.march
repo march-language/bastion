@@ -55,11 +55,13 @@ pfn main_source(pascal) do
   ++ "  needs IO.NetListen\n"
   ++ "  needs IO.Mut\n"
   ++ "  needs IO.WebSocket\n"
-  ++ "  needs IO.FileRead\n"
+  ++ "  needs IO.FileRead, IO.FileWrite\n"
   ++ "  needs IO.Process\n"
-  ++ "  needs IO.Random\n"
+  ++ "  needs IO.Random, IO.Spawn\n"
   ++ "\n"
   ++ "  import HttpServer\n"
+  ++ "  import Bastion\n"
+  ++ "  import BastionServer\n"
   ++ "  import Router\n"
   ++ "  import Controller\n"
   ++ "  import Middleware\n"
@@ -98,7 +100,7 @@ pfn main_source(pascal) do
   ++ "\n"
   ++ "    let island_ws     = IslandSocket.plug(IslandSocket.default_config(), registry)\n"
   ++ "    let island_assets = IslandAssets.plug(IslandAssets.default_config())\n"
-  ++ "    let static_files  = Static.serve(\"public\")\n"
+  ++ "    let static_files  = Static.serve(\"priv/static\")\n"
   ++ "\n"
   ++ "    let handler = fn conn -> do\n"
   ++ "      let c = island_ws(conn)\n"
@@ -132,10 +134,8 @@ pfn main_source(pascal) do
   ++ "\n"
   ++ "    let port = Config.port()\n"
   ++ "    println(\"" ++ pascal ++ " listening on http://localhost:\" ++ int_to_string(port))\n"
-  ++ "    HttpServer.new(port)\n"
-  ++ "    |> HttpServer.plug(handler)\n"
-  ++ "    |> HttpServer.listen()\n"
-  ++ "    |> Authority.must()\n"
+  ++ "    let host = Authority.must(Env.get(\"BASTION_HOST\", \"0.0.0.0\"))\n"
+  ++ "    BastionServer.start_plug_at(host, handler, Bastion.default_opts(port))\n"
   ++ "  end\n"
   ++ "\n"
   ++ "end\n"
@@ -149,14 +149,16 @@ pfn page_controller_source(pascal) do
   ++ "  import HttpServer\n"
   ++ "  import Controller\n"
   ++ "  import Response\n"
+  ++ "  import Counter\n"
   ++ "\n"
   ++ "  fn home(conn : Conn) : Controller.ActionResult do\n"
+  ++ "    let counter = Counter.render(Counter.create({ initial: 0 }))\n"
   ++ "    let html = layout(\"Home\", ~H\"\"\"\n"
   ++ "      <h1>Welcome to " ++ pascal ++ "!</h1>\n"
   ++ "      <p>Edit <code>lib/page_controller.march</code> to get started.</p>\n"
   ++ "      <p><a href=\"/about\">About</a></p>\n"
   ++ "      <h2>Interactive Counter (Island)</h2>\n"
-  ++ "      <div data-march-island=\"Counter\" data-march-state='{\"count\":0}'></div>\n"
+  ++ "      <div data-march-island=\"Counter\" data-march-dataflow=\"server\" data-march-state='{\"count\":0}'>" ++ iv("counter") ++ "</div>\n"
   ++ "    \"\"\")\n"
   ++ "    Controller.ActionOk(Response.html(conn, 200, html))\n"
   ++ "  end\n"
@@ -564,15 +566,19 @@ pfn readme(name, pascal) do
   "lib/\n" ++
   "  " ++ name ++ ".march          # Router and server entry point\n" ++
   "  page_controller.march  # Page handlers\n" ++
-  "  counter.march          # Example island component\n" ++
-  "public/                  # Static assets (CSS, JS, images)\n" ++
-  "islands/                 # Compiled .wasm island modules\n" ++
+  "  counter.march          # Server-mode counter island\n" ++
+  "priv/static/             # Static assets (CSS, JS, images)\n" ++
+  "islands/                 # Client island sources and optional prebuilt .wasm files\n" ++
   "test/                    # Tests\n" ++
   "```\n\n" ++
   "## Islands\n\n" ++
-  "Compile an island to WASM:\n\n" ++
+  "The example counter runs on the server over WebSocket. For a client-mode island, " ++
+  "put an `@island`-annotated March module in `islands/` and run `forge bastion.build.islands`.\n\n" ++
+  "## Production release\n\n" ++
   "```bash\n" ++
-  "march --compile --target wasm32-unknown-unknown lib/counter.march -o islands/Counter.wasm\n" ++
+  "forge bastion.release\n" ++
+  "cd _build/release/" ++ name ++ "\n" ++
+  "MARCH_ENV=production ./bin/" ++ name ++ "\n" ++
   "```\n"
 end
 
@@ -589,8 +595,8 @@ fn scaffold(name) do
     let pascal = snake_to_pascal(name)
     let _ = Authority.must(Dir.mkdir_p(name ++ "/lib/" ++ name))
     let _ = Authority.must(Dir.mkdir_p(name ++ "/config"))
-    let _ = Authority.must(Dir.mkdir_p(name ++ "/public/css"))
-    let _ = Authority.must(Dir.mkdir_p(name ++ "/public/js"))
+    let _ = Authority.must(Dir.mkdir_p(name ++ "/priv/static/css"))
+    let _ = Authority.must(Dir.mkdir_p(name ++ "/priv/static/js"))
     let _ = Authority.must(Dir.mkdir_p(name ++ "/islands"))
     let _ = Authority.must(Dir.mkdir_p(name ++ "/test"))
     let _ = Authority.must(Dir.mkdir_p(name ++ "/priv/depot/migrations"))
@@ -612,8 +618,8 @@ fn scaffold(name) do
     write("config/dev.march", config_dev(name))
     write("config/test.march", config_test(name))
     write("config/prod.march", config_prod())
-    write("public/css/app.css", app_css())
-    write("public/js/.gitkeep", "")
+    write("priv/static/css/app.css", app_css())
+    write("priv/static/js/.gitkeep", "")
     write("islands/.gitkeep", "")
     write("priv/depot/migrations/.gitkeep", "")
     write("test/" ++ name ++ "_test.march", test_source(name, pascal))

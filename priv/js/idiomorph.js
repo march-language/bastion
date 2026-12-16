@@ -99,7 +99,10 @@ var Idiomorph = (function () {
 
 
         function ignoreValueOfActiveElement(possibleActiveElement, ctx) {
-            return ctx.ignoreActiveValue && possibleActiveElement === document.activeElement;
+            // Preserve editable values while allowing focused controls such as
+            // buttons to update their rendered children.
+            return ctx.ignoreActiveValue && possibleActiveElement === document.activeElement &&
+                possibleActiveElement.matches('input, textarea, select, [contenteditable]');
         }
 
         function morphOldNodeTo(oldNode, newContent, ctx) {
@@ -202,7 +205,7 @@ var Idiomorph = (function () {
         //=============================================================================
 
         function ignoreAttribute(attr, to, updateType, ctx) {
-            if(attr === 'value' && ctx.ignoreActiveValue && to === document.activeElement){
+            if(attr === 'value' && ignoreValueOfActiveElement(to, ctx)){
                 return true;
             }
             return ctx.callbacks.beforeAttributeUpdated(attr, to, updateType) === false;

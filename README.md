@@ -201,7 +201,7 @@ Bastion's tooling is registered as `forge bastion.*` tasks (see `forge.toml`):
 | `forge bastion.depot.migrate` / `.rollback` / `.reset` | Manage database migrations |
 | `forge bastion.build.islands` | Compile all WASM islands |
 | `forge bastion.assets` | Build and fingerprint static assets |
-| `forge bastion.release` | Build a production release (`--dockerfile`, `--embed-assets`) |
+| `forge bastion.release` | Build a production release (`--dockerfile`) |
 
 > After editing any `.march` file, run `forge check` to typecheck before
 > proceeding.
