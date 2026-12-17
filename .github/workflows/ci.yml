@@ -39,6 +39,8 @@ jobs:
       # (`"/p/" ++ int_to_string(id)`) into the buffer piece by piece.
       # #1505 refuses HTTP/1.1 requests with ambiguous framing (400/501 and a
       # close), which test/test_http_framing.sh checks.
+      # #1550 ends HEAD responses after the headers and preserves an explicit
+      # Content-Length. The generated release smoke test exercises this.
       - name: Read the March pin
         id: pin
         run: |
@@ -107,8 +109,8 @@ jobs:
       - name: Build
         run: forge build
 
-      - name: Check an app that configures logging
-        run: march check ci/logger_app.march lib/observability/logger.march
+      - name: Run an app that configures logging
+        run: forge run ci/logger_app.march
 
       - name: Test
         run: forge test

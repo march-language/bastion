@@ -1,4 +1,4 @@
--- An app that calls Bastion.Logger.configure, checked in CI with `march check`.
+-- An app that calls Bastion.Logger.configure, run as an app entry point in CI.
 -- bastion's own `forge check` and `forge test` accept a library module that
 -- reaches a capability it does not declare; checking an app that calls it does
 -- not.
