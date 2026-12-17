@@ -8,6 +8,16 @@ WebSocket scale: channel and island sockets hold tens of thousands of
 connections per process, broadcast without waiting on any client, and clean
 up after every way a connection can end. Measured with `bench/ws_scale`.
 
+### Response compression
+
+- **`Bastion.Compression.wrap(plug)` compresses a plug's responses** with
+  brotli or gzip, whichever the client accepts (brotli first). It covers text,
+  JSON, JavaScript, XML, SVG and wasm bodies of 1024 bytes or more, adds
+  `Vary: Accept-Encoding`, and makes a strong ETag weak. Set the threshold and
+  levels with `wrap_with` and the `with_*` functions. It is opt-in: read the
+  note on BREACH in `wrap`'s docs before wrapping pages that hold secrets. An
+  app that uses it needs libbrotli installed to build.
+
 ### Panic recovery
 
 - **A plug that panics no longer ends the request without an answer, or the

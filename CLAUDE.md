@@ -91,7 +91,7 @@ bastion/
 │   │   ├── conn.march · conn_states.march · request.march · response.march
 │   │   ├── router.march · bastion_server.march
 │   │   └── controller.march · fallback_controller.march
-│   ├── middleware/            # middleware.march, typed_middleware.march, depot_middleware.march
+│   ├── middleware/            # middleware, typed_middleware, depot_middleware, compression
 │   ├── security/             # auth, gate, session, csrf, cors, crypto, hkdf,
 │   │                          #   security_headers, bastion_csp, rate_limit,
 │   │                          #   ws_limit(+_model)
