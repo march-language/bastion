@@ -108,7 +108,7 @@ jobs:
         run: forge build
 
       - name: Check an app that configures logging
-        run: march check ci/logger_app.march lib/observability/logger.march
+        run: sh ci/check_logger_app.sh
 
       - name: Test
         run: forge test

@@ -126,6 +126,8 @@ up after every way a connection can end. Measured with `bench/ws_scale`.
 
 ### Changed
 
+- Bastion builds and is tested against the March 0.10.0 release (was a March
+  `main` commit, `main-3131fdfd`). No source changes were needed.
 - Island sockets hold one refcounted subscription per (topic, module) per
   connection; a broadcast renders once per (endpoint, module) and every
   connection on that endpoint is sent the same frame String.
