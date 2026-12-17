@@ -37,8 +37,22 @@ until curl -fsS -o "$work/health" http://127.0.0.1:4100/health 2>/dev/null; do
   sleep 1
 done
 grep -qF '{"status":"ok"}' "$work/health"
-curl -fsS http://127.0.0.1:4100/css/app.css > "$work/app.css"
+css_url=http://127.0.0.1:4100/css/app.css
+curl -fsS -D "$work/css-get-headers" -o "$work/app.css" "$css_url"
 cmp "$work/app.css" priv/static/css/app.css
+
+# A custom method lets curl capture any bytes the server sends after the
+# HEAD headers. Read until close so the representation length is advisory.
+curl -fsS --max-time 5 --http1.1 --request HEAD --ignore-content-length \
+  -H 'Connection: close' -D "$work/css-head-headers" -o "$work/css-head-body" "$css_url"
+test ! -s "$work/css-head-body"
+content_length() {
+  awk 'tolower($1) == "content-length:" { sub(/\r$/, "", $2); print $2 }' "$1"
+}
+expected_length=$(wc -c < "$work/app.css" | tr -d '[:space:]')
+test "$(content_length "$work/css-get-headers")" = "$expected_length"
+test "$(content_length "$work/css-head-headers")" = "$expected_length"
+echo "HEAD /css/app.css sent one Content-Length of $expected_length bytes and an empty body"
 curl -fsS http://127.0.0.1:4100/_bastion/islands.js > "$work/islands.js"
 for marker in 'Idiomorph' 'data-march-island' '__bastionWasm = new WasmBridge'; do
   grep -qF "$marker" "$work/islands.js" || {

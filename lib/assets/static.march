@@ -320,7 +320,11 @@ mod Static do
   end
 
   pfn send_file(conn : Conn, contents : String, mime : String, etag : String, cc : String) : Conn do
-    conn
+    -- The file bytes give us the GET representation length for HEAD.
+    let response = if HttpServer.method(conn) == :head do
+      HttpServer.put_resp_header(conn, "content-length", String.from_int(String.byte_size(contents)))
+    else conn end
+    response
     |> HttpServer.put_resp_header("content-type", mime)
     |> HttpServer.put_resp_header("cache-control", cc)
     |> HttpServer.put_resp_header("etag", etag)
