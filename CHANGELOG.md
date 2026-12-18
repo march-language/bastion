@@ -4,6 +4,8 @@ All notable changes to Bastion are listed here, newest first.
 
 ## Unreleased
 
+## 0.10.0 (2026-12-17)
+
 WebSocket scale: channel and island sockets hold tens of thousands of
 connections per process, broadcast without waiting on any client, and clean
 up after every way a connection can end. Measured with `bench/ws_scale`.
