@@ -136,8 +136,10 @@ up after every way a connection can end. Measured with `bench/ws_scale`.
 
 ### Changed
 
-- Bastion builds and is tested against the March 0.10.0 release (was a March
-  `main` commit, `main-3131fdfd`). No source changes were needed.
+- Bastion builds and is tested against March `main-a4a7676c`, a commit after
+  the 0.10.0 release (was `main-3131fdfd`). It carries the `march check` fix
+  (march-language/march#1563) that CI's logger-app check needs. No source
+  changes were needed.
 - Island sockets hold one refcounted subscription per (topic, module) per
   connection; a broadcast renders once per (endpoint, module) and every
   connection on that endpoint is sent the same frame String.
