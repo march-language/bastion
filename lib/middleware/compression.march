@@ -1,0 +1,199 @@
+-- Bastion.Compression — gzip and brotli response compression.
+--
+-- A response is final once a handler sends it, so compression cannot be a plug
+-- further down the pipeline: `wrap` takes the plug that answers and returns
+-- one that answers compressed.
+--
+--   BastionServer.start_plug(Bastion.Compression.wrap(Router.to_plug(router)), opts)
+--
+-- or for one route:
+--
+--   Router.get("/report", Bastion.Compression.wrap(fn conn -> report(conn)))
+--
+-- An app that uses this module links zlib and libbrotlienc, so building it
+-- needs libbrotli installed (apt install libbrotli-dev, brew install brotli).
+mod Bastion.Compression do
+
+  import HttpServer
+
+  -- min_bytes, brotli level (0-11), gzip level (1-9)
+  type CompressionConfig = CompressionConfig(Int, Int, Int)
+
+  doc """
+  Compress bodies of 1024 bytes or more, brotli at level 4 and gzip at level 6.
+
+  A body much under 1 KB fits one packet either way. Brotli's own default is
+  meant for files compressed once; level 4 is the usual choice for responses
+  compressed on every request.
+  """
+  fn default_config() : CompressionConfig do
+    CompressionConfig(1024, 4, 6)
+  end
+
+  doc "Compress only bodies of at least `n` bytes."
+  fn with_min_bytes(config : CompressionConfig, n : Int) : CompressionConfig do
+    match config do CompressionConfig(_, br, gz) -> CompressionConfig(n, br, gz) end
+  end
+
+  doc "Set the brotli level, 0 (fastest) to 11 (smallest). A level outside that range is clamped to it."
+  fn with_brotli_level(config : CompressionConfig, level : Int) : CompressionConfig do
+    match config do CompressionConfig(min, _, gz) -> CompressionConfig(min, clamp(level, 0, 11), gz) end
+  end
+
+  doc "Set the gzip level, 1 (fastest) to 9 (smallest). A level outside that range is clamped to it."
+  fn with_gzip_level(config : CompressionConfig, level : Int) : CompressionConfig do
+    match config do CompressionConfig(min, br, _) -> CompressionConfig(min, br, clamp(level, 1, 9)) end
+  end
+
+  pfn clamp(n : Int, low : Int, high : Int) : Int do
+    if n < low do low else if n > high do high else n end end
+  end
+
+  doc """
+  Wrap a plug so its responses are compressed when the client accepts it, with
+  `default_config`. Brotli is used if offered, else gzip.
+
+      let app = Bastion.Compression.wrap(Router.to_plug(router))
+      BastionServer.start_plug(app, Bastion.default_opts(4000))
+
+  Compressed: a response whose Content-Type is text, JSON, JavaScript, XML, SVG
+  or wasm (see `compressible`) and whose body is at least 1024 bytes. Left
+  alone: a response that already has a Content-Encoding, says
+  `Cache-Control: no-transform`, is a 206 or a WebSocket upgrade, or would not
+  get smaller.
+
+  `Vary: Accept-Encoding` is added to every response that could have been
+  compressed, so a shared cache keeps the variants apart. A strong ETag on a
+  compressed response becomes weak; conditional GETs still match it.
+
+  **Security:** compressing a page that holds both a secret and text taken from
+  the request over HTTPS lets an attacker who can send requests and watch sizes
+  guess the secret (the BREACH attack). Wrap only the routes that don't, or
+  keep such pages out.
+  """
+  fn wrap(plug) do
+    wrap_with(default_config(), plug)
+  end
+
+  doc """
+  `wrap` with a configuration:
+
+      let config = Bastion.Compression.default_config()
+        |> Bastion.Compression.with_min_bytes(512)
+      Bastion.Compression.wrap_with(config, Router.to_plug(router))
+  """
+  fn wrap_with(config : CompressionConfig, plug) do
+    fn conn -> compress(config, plug(conn))
+  end
+
+  doc """
+  Whether a Content-Type is worth compressing: `text/*`, JSON, JavaScript, XML
+  and wasm, with `+json` and `+xml` types (SVG among them). Parameters and case
+  are ignored.
+
+      Bastion.Compression.compressible("text/html; charset=utf-8")   -- true
+      Bastion.Compression.compressible("image/png")                  -- false
+  """
+  fn compressible(content_type : String) : Bool do
+    let mime = match String.split(content_type, ";") do
+      Cons(first, _) -> String.to_lowercase(String.trim(first))
+      Nil -> ""
+    end
+    String.starts_with(mime, "text/")
+    || String.ends_with(mime, "+json")
+    || String.ends_with(mime, "+xml")
+    || List.member(["application/json", "application/javascript", "application/xml", "application/wasm"], mime)
+  end
+
+  -- ── Compressing a sent conn ───────────────────────────────────────
+
+  pfn compress(config : CompressionConfig, conn) do
+    match config do
+    CompressionConfig(min, br_level, gz_level) ->
+      let body = HttpServer.resp_body(conn)
+      if String.byte_size(body) < min || !eligible(conn) do conn
+      else
+        let varied = add_vary(conn)
+        match coding_for(conn) do
+        None -> varied
+        Some(coding) ->
+          let bytes = Bytes.from_string(body)
+          let result = if coding == "br" do
+            Compress.Brotli.encode_mode(bytes, Compress.Brotli.Generic, Compress.Brotli.Level(br_level))
+          else
+            Compress.Gzip.encode_level(bytes, Compress.Gzip.Custom(gz_level))
+          end
+          match result do
+          Ok(out) ->
+            if Bytes.length(out) < String.byte_size(body) do
+              replace_body(varied, coding, Bytes.to_string(out))
+            else varied end
+          Err(_) -> varied
+          end
+        end
+      end
+    end
+  end
+
+  pfn eligible(conn) : Bool do
+    HttpServer.halted(conn)
+    && HttpServer.status(conn) >= 200
+    && HttpServer.status(conn) != 206
+    && compressible(resp_header(conn, "content-type"))
+    && resp_header(conn, "content-encoding") == ""
+    && !has_token(resp_header(conn, "cache-control"), "no-transform")
+  end
+
+  pfn resp_header(conn, name : String) : String do
+    Option.unwrap_or(HttpServer.get_resp_header(conn, name), "")
+  end
+
+  -- Whether a comma-separated header value holds `token`, in any case.
+  pfn has_token(value : String, token : String) : Bool do
+    List.any(String.split(value, ","), fn part -> String.to_lowercase(String.trim(part)) == token)
+  end
+
+  pfn coding_for(conn) : Option(String) do
+    match HttpServer.get_req_header(conn, "accept-encoding") do
+    None -> None
+    Some(value) ->
+      let offered = List.map(Compress.accept_encoding(value), String.to_lowercase)
+      if List.member(offered, "br") do Some("br")
+      else if List.member(offered, "gzip") do Some("gzip")
+      else None end end
+    end
+  end
+
+  pfn add_vary(conn) do
+    let covered = List.any(HttpServer.resp_headers(conn), fn h ->
+      match h do
+      Header(n, v) ->
+        String.to_lowercase(n) == "vary" && (has_token(v, "accept-encoding") || has_token(v, "*"))
+      end)
+    if covered do conn else HttpServer.put_resp_header(conn, "vary", "Accept-Encoding") end
+  end
+
+  -- `send_resp` refuses a conn that has been sent, so the body is swapped in
+  -- the Conn itself. The server writes Content-Length from the new body.
+  pfn replace_body(conn, coding : String, body : String) do
+    match conn do
+    Conn(sock, m, p, pi, qs, rh, rb, s, headers, _, h, a, u) ->
+      let kept = List.filter_map(headers, recode_header)
+      Conn(sock, m, p, pi, qs, rh, rb, s, Cons(Header("content-encoding", coding), kept), body, h, a, u)
+    end
+  end
+
+  -- Headers that described the uncompressed bytes: Content-Length goes, and a
+  -- strong ETag, which promises the same bytes, becomes weak.
+  pfn recode_header(header) do
+    match header do
+    Header(n, v) ->
+      match String.to_lowercase(n) do
+      "content-length" -> None
+      "etag" -> if String.starts_with(v, "W/") do Some(header) else Some(Header(n, "W/" ++ v)) end
+      _ -> Some(header)
+      end
+    end
+  end
+
+end
