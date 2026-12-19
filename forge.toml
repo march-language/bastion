@@ -104,4 +104,4 @@ doc     = "Start an interactive console with app context"
 ".march.html" = "bastion lower"
 
 [deps]
-depot = { registry = "forge", version = "0.8.0" }
+depot = { git = "https://github.com/march-language/depot", rev = "8c5620d654bb5958c168fc9f8fdd2aadccff38b5" }

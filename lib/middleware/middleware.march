@@ -172,8 +172,8 @@ mod Middleware do
   actor IdCounter do
     state { n : Int }
     init  { n: 0 }
-    on Call(ref, msg) do
-      let _ = Actor.reply(ref, state.n)
+    on NextId(reply_to : Reply(Int)) do
+      Actor.reply(reply_to, state.n)
       { state with n: state.n + 1 }
     end
   end
@@ -205,8 +205,11 @@ mod Middleware do
     end
   end
 
+  -- The builtin rather than `Actor.call`: on March main the capture checker
+  -- can't track `Actor.call`'s typed result, so a plug that calls it is
+  -- treated as reaching IO and no longer fits `needs c`.
   pfn next_counter_id(counter) : String do
-    match Actor.call(counter, 0, 1000) do
+    match actor_call(counter, NextId, 1000) do
     Ok(n)  -> "req-" ++ int_to_string(n)
     Err(_) -> "req-unknown"
     end
