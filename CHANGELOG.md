@@ -4,6 +4,14 @@ All notable changes to Bastion are listed here, newest first.
 
 ## Unreleased
 
+- Builds against March main `f88b27f9`, which types `Actor.call`. Depot is
+  pinned to the commit that moves its pool to the untyped call form
+  (march-language/depot#28).
+- Fixed: `Middleware.request_id_counter` crashed the server (SIGSEGV) after a
+  few dozen concurrent requests. Its counter's handler declared a message
+  parameter the untyped call never sent; it is now a typed call handler,
+  `on NextId(reply_to : Reply(Int))`.
+
 ## 0.10.0 (2026-12-17)
 
 WebSocket scale: channel and island sockets hold tens of thousands of

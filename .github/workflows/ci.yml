@@ -41,6 +41,7 @@ jobs:
       # close), which test/test_http_framing.sh checks.
       # #1563 lets `march check APP LIB` accept an import of a module that
       # LIB declares, which the logger-app check below needs.
+      # #1570/#1571 type Actor.call; the request-ID counter uses the typed form.
       - name: Read the March pin
         id: pin
         run: |
