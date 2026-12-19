@@ -5,8 +5,8 @@ All notable changes to Bastion are listed here, newest first.
 ## Unreleased
 
 - Builds against March main `f88b27f9`, which types `Actor.call`. Depot is
-  pinned to the commit that moves its pool to the untyped call form
-  (march-language/depot#28).
+  0.9.0 or later is required (its pool uses the call forms March main
+  accepts).
 - Fixed: `Middleware.request_id_counter` crashed the server (SIGSEGV) after a
   few dozen concurrent requests. Its counter's handler declared a message
   parameter the untyped call never sent; it is now a typed call handler,
