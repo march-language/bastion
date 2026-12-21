@@ -68,6 +68,22 @@ mod BastionServer do
     apply_pubsub_shards(opts)
   end
 
+  -- The TLS and protocol settings from `opts` (`Bastion.with_tls`,
+  -- `with_http2`, `with_https_redirect`). HTTP/2 is always offered with
+  -- HTTP/1.1, never alone: WebSocket upgrades need HTTP/1.1.
+  pfn apply_transport(server, opts : Opts) do
+    let s1 = match Bastion.opts_tls(opts) do
+      Some((cert, key)) -> HttpServer.tls(server, HttpServer.TlsFiles(cert, key))
+      None -> server
+    end
+    let s2 = if Bastion.opts_http2(opts) do HttpServer.http2(s1) else s1 end
+    match Bastion.opts_https_redirect(opts) do
+    Some(http_port) ->
+      HttpServer.plain_listener(s2, http_port, [HttpServer.redirect_to_https(Bastion.opts_port(opts))])
+    None -> s2
+    end
+  end
+
   doc """
   Start the Bastion server with a pre-built plug and options.  Use this when
   you need to wrap the router in middleware (logger, static-file, etc.)
@@ -88,12 +104,13 @@ mod BastionServer do
   fn start_plug(plug : Conn -> Conn needs c, opts : Opts) : Unit needs c do
     let wrapped = fn conn -> run_after_send(safe_call_plug(plug, conn))
     match opts do
-    Opts(port, mc, it, _, _, _) -> do
+    Opts(port, mc, it, _, _, _, _) -> do
       apply_opts(opts)
       let server = HttpServer.new(port)
         |> HttpServer.max_connections(mc)
         |> HttpServer.idle_timeout(it)
         |> HttpServer.plug(wrapped)
+        |> apply_transport(opts)
       Authority.must(HttpServer.listen(server))
     end
     end
@@ -120,7 +137,7 @@ mod BastionServer do
   """
   fn spawn_n(router : Router needs c, opts : Opts, n : Int) : Int needs c do
     match opts do
-    Opts(port, mc, it, _, _, _) -> do
+    Opts(port, mc, it, _, _, _, _) -> do
       apply_opts(opts)
       let router_plug = Router.to_plug(router)
       let plug = fn conn -> run_after_send(router_plug(conn))
@@ -128,6 +145,7 @@ mod BastionServer do
         |> HttpServer.max_connections(mc)
         |> HttpServer.idle_timeout(it)
         |> HttpServer.plug(plug)
+        |> apply_transport(opts)
       Authority.must(HttpServer.spawn_n(server, n))
     end
     end

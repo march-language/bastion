@@ -4,6 +4,18 @@ All notable changes to Bastion are listed here, newest first.
 
 ## Unreleased
 
+- **HTTPS and HTTP/2 from `Bastion.Opts`.** `Bastion.with_tls(opts, cert, key)`
+  serves the port over TLS, `with_http2(opts)` adds HTTP/2 beside HTTP/1.1, and
+  `with_https_redirect(opts, port)` adds a plain-HTTP port that redirects to
+  it. `BastionServer.start_plug`, `start` and `spawn_n` apply them. HTTP/2 is
+  never offered alone, so WebSocket upgrades keep working. `Opts` gained a
+  seventh field (`ServerTransport`), so code that builds `Opts(...)` directly
+  needs updating; `default_opts` and the `with_*` functions are unchanged.
+  Needs March with `HttpServer.http2` (march-language/march#1603; the pin is
+  now main `3e39526c`).
+  `test/test_http2.sh` checks HTTP/2, the HTTP/1.1 fallback, the redirect and
+  a WebSocket upgrade over TLS.
+
 - Builds against March main `f88b27f9`, which types `Actor.call`. Depot is
   0.9.0 or later is required (its pool uses the call forms March main
   accepts).
