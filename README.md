@@ -120,6 +120,33 @@ A fuller, runnable version — scopes, path/query params, JSON bodies, static
 files, and a 404 fallback — lives in
 [`examples/blog.march`](examples/blog.march).
 
+### HTTPS and HTTP/2
+
+Turn on TLS, HTTP/2 and a redirect from plain HTTP in the options; handlers
+and middleware don't change:
+
+```march
+let opts = Bastion.default_opts(443)
+  |> Bastion.with_tls("/etc/letsencrypt/live/example.com/fullchain.pem",
+                      "/etc/letsencrypt/live/example.com/privkey.pem")
+  |> Bastion.with_http2()
+  |> Bastion.with_https_redirect(80)
+
+BastionServer.start_plug(plug, opts)
+```
+
+- **HTTP/2 is always served beside HTTP/1.1.** Browsers pick HTTP/2 when they
+  connect; WebSocket upgrades (channels, islands) open their own HTTP/1.1
+  connection and keep working.
+- **The certificate files are re-read when they change**, so a renewed
+  certificate needs no restart.
+- **Size rate limits per request.** One HTTP/2 connection carries many
+  requests at once, so a per-connection guess undercounts.
+- **Bundling matters less.** With many requests sharing one connection, a
+  page that loads a dozen small assets costs about what one bundle did.
+- TLS and HTTP/2 need a compiled build (`forge build`); the development
+  server is plain HTTP/1.1.
+
 ### Request & response helpers
 
 - **Request:** `Request.query_param`, `Request.path_param`, `Request.json_body`
