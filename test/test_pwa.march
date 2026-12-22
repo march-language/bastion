@@ -103,6 +103,11 @@ mod TestPwa do
     test "a request with a query string is not marked" do
       assert sealed(get("/p?x=1") |> Bastion.Pwa.cacheable() |> respond(200)) == None
     end
+    test "a request with an Authorization header is not marked, unless trusted" do
+      let request = get("/p") |> Bastion.Test.Conn.put_req_header("Authorization", "Bearer abc")
+      assert sealed(request |> Bastion.Pwa.cacheable() |> respond(200)) == None
+      assert sealed(request |> Bastion.Pwa.cacheable_trusted() |> respond(200)) == Some("cache")
+    end
     test "a loaded session with data is not marked, though no cookie is set" do
       let conn = signed_in("/p") |> Bastion.Pwa.cacheable() |> respond(200)
       assert Bastion.Session.get(conn, "user_id") == Some("42")

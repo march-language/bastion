@@ -69,9 +69,17 @@
   const isPlain200 = (response) =>
     response.status === 200 && response.type === "basic" && !response.redirected;
 
-  // HTML is saved only as a page, and only when the server marked it.
+  /** Whether a comma-separated header has one of these values, in any case. */
+  const hasAny = (response, name, wanted) =>
+    header(response, name).split(",").some((value) => wanted.includes(value.trim().toLowerCase()));
+
+  // Whoever uses this browser next can get a saved asset, and requests carry
+  // the visitor's cookies, so the server must say that the answer is for
+  // everyone. HTML is saved only as a page, and only when the server marked it.
   const isSavableAsset = (response) =>
     isPlain200(response)
+    && hasAny(response, "Cache-Control", ["public", "immutable"])
+    && !hasAny(response, "Vary", ["cookie", "authorization", "*"])
     && !/private|no-store/i.test(header(response, "Cache-Control"))
     && !/^\s*text\/html/i.test(header(response, "Content-Type"));
 
@@ -182,9 +190,10 @@
 
   // ── Fetching on our own ──────────────────────────────────────────
 
-  // Without cookies: whoever uses this browser next will see this page.
+  // Without cookies: whoever uses this browser next will see this page. And past
+  // the HTTP cache, which may hold a copy fetched with them.
   async function saveOfflinePage() {
-    const response = await fetch(offline, { cache: "no-cache", credentials: "omit" });
+    const response = await fetch(offline, { cache: "reload", credentials: "omit" });
     if (!isPlain200(response)) throw new Error(`${offline} answered ${response.status}`);
     await store(SHELL, offline, response);
   }
@@ -193,7 +202,9 @@
     const response = await fetch(url, { credentials: "omit" });
     if (!isSavableAsset(response)) {
       const type = header(response, "Content-Type");
-      throw new Error(`cannot save an answer with status ${response.status} and type "${type}"`);
+      const [cacheControl, vary] = [header(response, "Cache-Control"), header(response, "Vary")];
+      throw new Error(`cannot save an answer with status ${response.status}, Content-Type "${type}", `
+        + `Cache-Control "${cacheControl}" and Vary "${vary}"`);
     }
     await store(ASSETS, url, response);
   }

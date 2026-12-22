@@ -185,7 +185,7 @@ end
 
   fn test_fingerprinted_component_name() : Unit do
     Bastion.Test.assert_true(
-      Static.looks_fingerprinted("search-bar-e5f6g7h8.css"),
+      Static.looks_fingerprinted("search-bar-e5f6a7b8.css"),
       "multi-word name with 8-char hash"
     )
   end
@@ -1832,6 +1832,18 @@ describe "Static precompressed files" do
 end
 
 describe "Static caching" do
+  test "only a name that ends in 8 hex digits is immutable" do
+    let root = static_dir("fingerprints")
+    let plug = Static.serve(root)
+    let cache_control = fn name ->
+      let _ = File.write(root ++ "/" ++ name, "x")
+      static_header(static_get(plug, "/" ++ name, []), "cache-control")
+    let is_immutable = fn name -> cache_control(name) == "public, max-age=31536000, immutable"
+    let is_short = fn name -> cache_control(name) == "public, max-age=3600"
+    assert List.all(["app-1a2b3c4d.css", "app-1A2B3C4D.css", "search-bar-00000000.js"], is_immutable)
+    assert List.all(["site-settings.css", "cart-checkout.js", "user-download.js", "app-1a2b3c4g.css",
+      "app-1a2b3c4.css", "app-1a2b3c4d5.css", "1a2b3c4d.css"], is_short)
+  end
   test "answers 304 to the current ETag and 200 once the file changes" do
     let root = static_dir("cond")
     let _ = File.write(root ++ "/a.txt", "one")

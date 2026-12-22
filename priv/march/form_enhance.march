@@ -72,6 +72,7 @@ mod FormEnhance do
     fn log_error(message : String, detail : String) : Unit = "error"
 
     fn is_loaded(name : String) : Bool = "hasGlobal"
+    fn global_member_type(name : String, member : String) : String = "globalMemberType"
     fn expose_init(name : String, work : () -> Unit) : Unit = "exposeInit"
     fn ready_state() : String = "readyState"
     fn new_listener(handler : Event -> Unit) : Listener = "listener"
@@ -256,7 +257,8 @@ mod FormEnhance do
   end
 
   fn main() : Unit do
-    -- Loaded twice, the script would send each form twice.
-    if is_loaded("BastionForms") do () else start_script() end
+    -- Loaded twice, the script would send each form twice.  An element with the
+    -- id BastionForms is a global of that name too, but has no init function.
+    if global_member_type("BastionForms", "init") == "function" do () else start_script() end
   end
 end

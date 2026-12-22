@@ -7,11 +7,11 @@ mod TestPwaRules do
   -- A page the server marked, unless a test changes a field.
   pfn marked() : Answer do
     { status: 200, kind: "basic", redirected: false, offline: "cache",
-      cache_control: "", content_type: "text/html; charset=utf-8" }
+      cache_control: "", content_type: "text/html; charset=utf-8", vary: "" }
   end
 
   pfn css() : Answer do
-    { marked() with offline: "", content_type: "text/css; charset=utf-8" }
+    { marked() with offline: "", content_type: "text/css; charset=utf-8", cache_control: "public" }
   end
 
   pfn numbered(from : Int, to : Int) : List(String) do
@@ -88,6 +88,42 @@ mod TestPwaRules do
     test "an immutable answer is saved whatever asked for it" do
       assert Bastion.PwaRules.saves_subresource({ css() with cache_control: "immutable" }, "")
       assert Bastion.PwaRules.saves_linked({ css() with cache_control: "immutable", content_type: "application/json" })
+    end
+    -- By every way an asset can be saved: precached, asked for by a page, or
+    -- fetched because the first page had loaded it.
+    test "an asset is saved only when Cache-Control says it may be shared" do
+      let shared = fn cache_control ->
+        let answer = { css() with cache_control: cache_control }
+        (Bastion.PwaRules.is_savable_asset(answer),
+          Bastion.PwaRules.saves_subresource(answer, "style"),
+          Bastion.PwaRules.saves_linked(answer))
+      let yes = (true, true, true)
+      let no = (false, false, false)
+      assert shared("") == no
+      assert shared("max-age=60") == no
+      assert shared("no-cache") == no
+      assert shared("public") == yes
+      assert shared("max-age=60 ,\tPublic") == yes
+      assert shared("immutable") == yes
+      assert shared("max-age=60, Immutable") == yes
+      assert shared("private, immutable") == no
+      assert shared("public, private=\"x-user\"") == no
+      assert shared("public, no-store") == no
+    end
+    test "public and immutable must be whole directives" do
+      let shared = fn cache_control ->
+        Bastion.PwaRules.is_savable_asset({ css() with cache_control: cache_control })
+      assert !List.any(["public2", "x-public", "not public", "public=1", "x-immutable", "immutable2"], shared)
+    end
+    test "an asset that varies by visitor is never saved" do
+      let shared = fn vary ->
+        let answer = { css() with cache_control: "public, immutable", vary: vary }
+        Bastion.PwaRules.is_savable_asset(answer)
+          || Bastion.PwaRules.saves_subresource(answer, "style")
+          || Bastion.PwaRules.saves_linked(answer)
+      assert !List.any(["Cookie", "cookie", "Accept-Encoding, COOKIE", "Accept-Encoding,\tcookie ,Origin",
+        "Authorization", "*", "Origin, *"], shared)
+      assert List.all(["", "Accept-Encoding", "Origin, Accept", "X-Cookie", "Cookie2"], shared)
     end
     test "private, no-store and answers that are not a plain 200 are never saved" do
       let refused = [

@@ -296,19 +296,48 @@ test('the offline page is saved as a signed-out visitor sees it', async ({ page,
   await expect(page.locator('#name')).toHaveText('nobody');
 });
 
-test('HTML is never saved as an asset', async ({ page, network }) => {
-  await savePublicPage(page, network);
-  // One answer is HTML and the other CSS. Once the CSS is saved, the HTML,
-  // requested before it, has been dealt with too.
-  await page.evaluate(async urls => {
-    for (const href of urls) {
+/** Load stylesheets into the page, one after another. */
+async function loadStyles(page: Page, urls: string[]) {
+  await page.evaluate(async hrefs => {
+    for (const href of hrefs) {
       const link = Object.assign(document.createElement('link'), { rel: 'stylesheet', href });
       await new Promise(resolve => {
         link.onload = link.onerror = resolve;
         document.head.append(link);
       });
     }
-  }, ['/pwa/unmarked?as=style', `${SHORT_STYLE}?after`]);
+  }, urls);
+}
+
+test('a file is saved only when its answer says it may be shared', async ({ page, network }) => {
+  const refused = async () => (await savedPaths(page, 'bastion-assets'))
+    .filter(path => path.startsWith('/pwa/visitor') || path.startsWith('/pwa/avatar'));
+  // The first visit, whose files the worker fetches on its own.
+  await page.goto(`${network.url}/pwa/visitor`);
+  await expect(page.locator('h1')).toHaveCSS('color', 'rgb(7, 8, 9)');
+  await workerReady(page);
+  await expect.poll(() => savedPaths(page, 'bastion-pages')).toContain('/pwa/visitor');
+  await expect.poll(() => savedPaths(page, 'bastion-assets')).toContain(SHORT_STYLE);
+
+  // The second, whose requests go through the worker.
+  await page.goto(`${network.url}/pwa/visitor`);
+  await expect(page.locator('h1')).toHaveCSS('color', 'rgb(7, 8, 9)');
+  // Once the last file is saved, those requested before it have been dealt with.
+  await loadStyles(page, ['/pwa/visitor.css?again', `${SHORT_STYLE}?after`]);
+  await expect.poll(() => savedPaths(page, 'bastion-assets')).toContain(`${SHORT_STYLE}?after`);
+  expect(await refused()).toEqual([]);
+
+  network.mode('down');
+  await page.goto(`${network.url}/pwa/visitor`);
+  await expect(page.locator('html')).toHaveAttribute('data-bastion-page', 'saved');
+  await expect(page.getByRole('heading', { name: 'Visitor' })).toBeVisible();
+});
+
+test('HTML is never saved as an asset', async ({ page, network }) => {
+  await savePublicPage(page, network);
+  // One answer is HTML and the other CSS. Once the CSS is saved, the HTML,
+  // requested before it, has been dealt with too.
+  await loadStyles(page, ['/pwa/unmarked?as=style', `${SHORT_STYLE}?after`]);
   await expect.poll(() => savedPaths(page, 'bastion-assets')).toContain(`${SHORT_STYLE}?after`);
 
   // /pwa/unmarked is also in the fixture's precache list.
@@ -449,6 +478,30 @@ test.describe('enhanced forms', () => {
     expect(post.headers()['x-bastion-enhance']).toBe('1');
     await expect(page.locator('#submitted')).toBeVisible();
     await expect(page).toHaveURL(`${network.url}/pwa/form`);
+    expect(await submits(request)).toBe('1');
+  });
+
+  test('an element with the id BastionForms does not stop the script', async ({ page, network, request }) => {
+    // The browser makes such an element window.BastionForms.
+    await page.route('**/pwa/form', async route => {
+      const response = await route.fetch();
+      const body = (await response.text()).replace('<form', '<div id="BastionForms"></div>\n<form');
+      await route.fulfill({ response, body });
+    });
+    await page.goto(`${network.url}/pwa/form`);
+    await expect(page.locator('#BastionForms')).toHaveCount(1);
+    await save(page).click();
+    await expect(page.locator('#submitted')).toBeVisible();
+    await expect(page).toHaveURL(`${network.url}/pwa/form`);
+    expect(await submits(request)).toBe('1');
+  });
+
+  test('loading the script twice sends a form once', async ({ page, network, request }) => {
+    await page.goto(`${network.url}/pwa/form`);
+    await page.addScriptTag({ url: '/_bastion/form-enhance.js' });
+    await save(page).click();
+    await expect(page.locator('#submitted')).toBeVisible();
+    await page.waitForTimeout(1_000); // a second submit would have arrived by now
     expect(await submits(request)).toBe('1');
   });
 

@@ -15,7 +15,8 @@ mod Bastion.PwaRules do
     redirected    : Bool,
     offline       : String,
     cache_control : String,
-    content_type  : String
+    content_type  : String,
+    vary          : String
   }
 
   -- A file a page has loaded.  `initiator` is the browser's
@@ -89,14 +90,29 @@ mod Bastion.PwaRules do
     char != "" && String.contains("abcdefghijklmnopqrstuvwxyz0123456789_", char)
   end
 
-  doc "Whether an answer may be saved as an asset.  HTML is saved only as a page, and only when marked."
+  doc """
+  Whether an answer may be saved as an asset, which whoever uses this browser
+  next can get.  Requests carry the visitor's cookies, so the server must say
+  that the answer is for everyone: "public" or "immutable" in Cache-Control,
+  and no Vary on who is asking.  HTML is saved only as a page, and only when
+  marked.
+  """
   fn is_savable_asset(answer : Answer) : Bool do
     let cache_control = String.to_lowercase(answer.cache_control)
     let content_type = skip_spaces(String.to_lowercase(answer.content_type))
     is_plain_200(answer)
+      && has_any(cache_control, ["public", "immutable"])
       && !String.contains(cache_control, "private")
       && !String.contains(cache_control, "no-store")
+      && !has_any(answer.vary, ["cookie", "authorization", "*"])
       && !String.starts_with(content_type, "text/html")
+  end
+
+  -- Whether a header's comma-separated values include one of `wanted`, which
+  -- are in lower case.
+  pfn has_any(values : String, wanted : List(String)) : Bool do
+    List.any(String.split(String.to_lowercase(values), ","), fn value ->
+      List.member(wanted, String.trim(value)))
   end
 
   doc "Whether to save the answer to a page's request, given the request's destination."

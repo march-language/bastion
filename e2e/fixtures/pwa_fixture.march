@@ -102,6 +102,18 @@ mod PwaFixture do
       css(conn, "public, max-age=31536000, immutable", "body { color: rgb(1, 2, 3); }")
     "/pwa/short.css"          ->
       css(conn, "public, max-age=1", "body { background-color: rgb(4, 5, 6); }")
+    "/pwa/visitor"            -> visitor_page(conn, head)
+    -- As an app route that forgets Cache-Control, and one that sends Vary.
+    "/pwa/visitor.css"        ->
+      conn
+      |> HttpServer.put_resp_header("content-type", "text/css; charset=utf-8")
+      |> HttpServer.send_resp(200, "h1 { color: rgb(7, 8, 9); }")
+    "/pwa/avatar.svg"         ->
+      conn
+      |> HttpServer.put_resp_header("content-type", "image/svg+xml")
+      |> HttpServer.put_resp_header("cache-control", "public, max-age=60")
+      |> HttpServer.put_resp_header("vary", "Cookie")
+      |> HttpServer.send_resp(200, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" height=\"9\"/>")
     "/pwa/signed-in"          -> signed_in_page(conn, head)
     "/pwa/offline"            -> own_offline_page(conn, head)
     "/pwa/unmarked"           -> html(conn, 200, page(head, "<h1>Unmarked</h1>"))
@@ -148,6 +160,15 @@ mod PwaFixture do
         if known do HttpServer.send_resp(marked, 304, "")
         else html(marked, 200, body) end
     end
+  end
+
+  -- A page that may be saved, with files that may not, and short.css, which may.
+  pfn visitor_page(conn : Conn, head : String) : Conn do
+    let styles = "\n<link rel=\"stylesheet\" href=\"/pwa/visitor.css\">"
+      ++ "\n<link rel=\"stylesheet\" href=\"/pwa/short.css\">"
+    conn
+    |> Bastion.Pwa.cacheable()
+    |> html(200, page(head ++ styles, "<h1>Visitor</h1>\n<img src=\"/pwa/avatar.svg\" alt=\"\">"))
   end
 
   -- bastion.sh runs the app as production, so the session cookie is Secure.

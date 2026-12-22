@@ -690,6 +690,25 @@ test.describe('Connection state and prompt reconnect', () => {
     await expectReplaced(page);
   });
 
+  test('a restored page asks the browser again whether it is offline', async ({ page }) => {
+    await openPage(page);
+    // The network came back while the page was in the cache, so it saw no "online" event.
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('offline'));
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    });
+    await expectReplaced(page);
+    expect(await states(page)).toEqual(['connected', 'offline', 'reconnecting', 'connected']);
+
+    // And here it went away meanwhile.
+    await page.evaluate(() => {
+      Object.defineProperty(Navigator.prototype, 'onLine', { configurable: true, get: () => false });
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    });
+    await expect.poll(() => states(page))
+      .toEqual(['connected', 'offline', 'reconnecting', 'connected', 'offline', 'connected']);
+  });
+
   test('offline wins over reconnecting until online', async ({ page }) => {
     await openPage(page);
     await page.evaluate(() => window.dispatchEvent(new Event('offline')));

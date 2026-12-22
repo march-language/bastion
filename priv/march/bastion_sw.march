@@ -163,7 +163,8 @@ mod BastionSw do
       redirected: redirected(response),
       offline: header(response, "Bastion-Offline"),
       cache_control: header(response, "Cache-Control"),
-      content_type: header(response, "Content-Type") }
+      content_type: header(response, "Content-Type"),
+      vary: header(response, "Vary") }
   end
 
   -- ── Pages ─────────────────────────────────────────────────────────
@@ -339,9 +340,10 @@ mod BastionSw do
 
   -- ── Fetching on our own ───────────────────────────────────────────
 
-  -- Without cookies: whoever uses this browser next will see this page.
+  -- Without cookies: whoever uses this browser next will see this page.  And
+  -- past the HTTP cache, which may hold a copy fetched with them.
   pfn save_offline_page() : Result(Unit, String) do
-    match fetch_url(offline_url(), "no-cache", "omit", "follow", "*/*") do
+    match fetch_url(offline_url(), "reload", "omit", "follow", "*/*") do
     Ok(response) ->
       if Rules.is_plain_200(answer_of(response)) do
         store(Rules.shell_cache(worker_version()), offline_url(), response)
@@ -363,7 +365,9 @@ mod BastionSw do
           store(Rules.assets_cache(), url, response)
         else
           Err("cannot save an answer with status " ++ int_to_string(status(response))
-            ++ " and type \"" ++ header(response, "Content-Type") ++ "\"")
+            ++ ", Content-Type \"" ++ header(response, "Content-Type")
+            ++ "\", Cache-Control \"" ++ header(response, "Cache-Control")
+            ++ "\" and Vary \"" ++ header(response, "Vary") ++ "\"")
         end
       Err(message) -> Err(message)
       end

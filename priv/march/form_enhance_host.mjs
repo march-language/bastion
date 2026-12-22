@@ -29,6 +29,7 @@ export const error = (message, detail) => console.error(message, detail);
 // ── The page ───────────────────────────────────────────────────────
 
 export const hasGlobal = (name) => Boolean(window[name]);
+export const globalMemberType = (name, member) => typeof window[name]?.[member];
 export const exposeInit = (name, init) => { window[name] = { init: () => { init._0(init); } }; };
 export const readyState = () => document.readyState;
 export const pagePath = () => window.location.pathname;

@@ -92,6 +92,7 @@ const rethrow = (error) => { throw error; };
 const warn = (message, error) => console.warn(message, error);
 const error = (message, detail) => console.error(message, detail);
 const hasGlobal = (name) => Boolean(window[name]);
+const globalMemberType = (name, member) => typeof window[name]?.[member];
 const exposeInit = (name, init) => { window[name] = { init: () => { init._0(init); } }; };
 const readyState = () => document.readyState;
 const pagePath = () => window.location.pathname;
@@ -136,11 +137,11 @@ const remove = (element) => element.remove();
 const morph = (element, replacement) =>
   window.Idiomorph.morph(element, replacement, { morphStyle: "outerHTML" });
 const swap = (element, replacement) => { element.outerHTML = replacement.outerHTML; };
-return { attempt, closest, dispatchFailure, error, exposeInit, fetchReply, firstChild, focus, formData, getAttribute, hasAttribute, hasGlobal, header, kind, listen, listener, morph, newElement, newHeaders, onPageShowOnce, originOf, pageOrigin, pagePath, prepend, preventDefault, query, queryAll, readyState, remove, removeAttribute, rethrow, setAttribute, setDisabled, setText, setTrimmedHtml, status, swap, tagName, target, text, urlEncoded, visit, warn };
+return { attempt, closest, dispatchFailure, error, exposeInit, fetchReply, firstChild, focus, formData, getAttribute, globalMemberType, hasAttribute, hasGlobal, header, kind, listen, listener, morph, newElement, newHeaders, onPageShowOnce, originOf, pageOrigin, pagePath, prepend, preventDefault, query, queryAll, readyState, remove, removeAttribute, rethrow, setAttribute, setDisabled, setText, setTrimmedHtml, status, swap, tagName, target, text, urlEncoded, visit, warn };
 })();
 (() => {
 const { march_deep_eq: march_deep_eq, march_panic_error: march_panic_error, march_string_concat3: march_string_concat3, march_string_to_uppercase: march_string_to_uppercase } = march_runtime;
-const { queryAll: all_matches, closest: closest_match, dispatchFailure: dispatch_failure, target: event_target, exposeInit: expose_init, fetchReply: fetch_reply, firstChild: first_child, query: first_match, focus: focus_on, formData: form_data, getAttribute: get_attribute, hasAttribute: has_attribute, hasGlobal: is_loaded, listen: listen, pageOrigin: location_origin, pagePath: location_path, error: log_error, warn: log_warning, morph: morph_into, newElement: new_element, newHeaders: new_headers, listener: new_listener, onPageShowOnce: on_page_show_once, originOf: origin_of, prepend: prepend_to, preventDefault: prevent_default, readyState: ready_state, removeAttribute: remove_attribute, remove: remove_element, header: response_header, kind: response_kind, status: response_status, text: response_text, setAttribute: set_attribute, setDisabled: set_disabled, setText: set_text, setTrimmedHtml: set_trimmed_html, swap: swap_for, tagName: tag_name, rethrow: throw_again, attempt: try_fetch, attempt: try_read, attempt: try_submit, attempt: try_visit, urlEncoded: url_encoded, visit: visit } = form_enhance_host;
+const { queryAll: all_matches, closest: closest_match, dispatchFailure: dispatch_failure, target: event_target, exposeInit: expose_init, fetchReply: fetch_reply, firstChild: first_child, query: first_match, focus: focus_on, formData: form_data, getAttribute: get_attribute, globalMemberType: global_member_type, hasAttribute: has_attribute, hasGlobal: is_loaded, listen: listen, pageOrigin: location_origin, pagePath: location_path, error: log_error, warn: log_warning, morph: morph_into, newElement: new_element, newHeaders: new_headers, listener: new_listener, onPageShowOnce: on_page_show_once, originOf: origin_of, prepend: prepend_to, preventDefault: prevent_default, readyState: ready_state, removeAttribute: remove_attribute, remove: remove_element, header: response_header, kind: response_kind, status: response_status, text: response_text, setAttribute: set_attribute, setDisabled: set_disabled, setText: set_text, setTrimmedHtml: set_trimmed_html, swap: swap_for, tagName: tag_name, rethrow: throw_again, attempt: try_fetch, attempt: try_read, attempt: try_submit, attempt: try_visit, urlEncoded: url_encoded, visit: visit } = form_enhance_host;
 const try_submit$clo = { _0: async ($_, p0) => (await try_submit(p0)) };
 const try_fetch$clo = { _0: async ($_, p0) => (await try_fetch(p0)) };
 const try_read$clo = { _0: async ($_, p0) => (await try_read(p0)) };
@@ -149,6 +150,7 @@ const throw_again$clo = { _0: ($_, p0) => throw_again(p0) };
 const log_warning$clo = { _0: ($_, p0, p1) => log_warning(p0, p1) };
 const log_error$clo = { _0: ($_, p0, p1) => log_error(p0, p1) };
 const is_loaded$clo = { _0: ($_, p0) => is_loaded(p0) };
+const global_member_type$clo = { _0: ($_, p0, p1) => global_member_type(p0, p1) };
 const expose_init$clo = { _0: ($_, p0, p1) => expose_init(p0, p1) };
 const new_listener$clo = { _0: ($_, p0) => new_listener(p0) };
 const listen$clo = { _0: ($_, p0, p1, p2) => listen(p0, p1, p2) };
@@ -819,8 +821,15 @@ function report_failure(form, failure) {
 }
 async function main() {
   {
-    const $t1 = is_loaded$clo._0(is_loaded$clo, "BastionForms");
-    if ($t1 === true) {
+    let $t2;
+    {
+      const $t1 = global_member_type$clo._0(global_member_type$clo, "BastionForms", "init");
+      {
+        const $rc_3133 = ($t1 === "function");
+        $t2 = $rc_3133;
+      }
+    }
+    if ($t2 === true) {
       return {  };
     } else {
       {
@@ -887,8 +896,8 @@ function Option$unwrap_or$Option_Element$Element(opt, _default) {
 }
 function $lam0_submit_form$apply$0_submit_form($clo, message) {
   {
-    const $rc_4061 = remove_element$clo._0(remove_element$clo, message);
-    return $rc_4061;
+    const $rc_4062 = remove_element$clo._0(remove_element$clo, message);
+    return $rc_4062;
   }
 }
 async function $lam1_submit_form$apply$1_submit_form($clo) {

@@ -209,7 +209,7 @@ const SAVED_PAGE = ['/x', {
   body: '<!doctype html>\n<html>old',
 }];
 const OFFLINE_PAGE = ['/off', { body: '<html>offline', headers: { 'Content-Type': HTML } }];
-const CSS = { headers: { 'Content-Type': 'text/css' } };
+const CSS = { headers: { 'Content-Type': 'text/css', 'Cache-Control': 'public' } };
 
 const install = ['install', {}];
 const activate = ['activate', {}];
@@ -311,7 +311,8 @@ for (const [name, body] of Object.entries(PAGES)) {
 }
 
 const CACHE_CONTROLS = ['', 'max-age=1', 'immutable', 'public, Immutable', 'immutable2', 'x-immutable', '_immutable',
-  'immutableimmutable', 'private, immutable', 'No-Store'];
+  'immutableimmutable', 'private, immutable', 'No-Store', 'public', 'max-age=1 ,\tPUBLIC', 'public2', 'x-public',
+  'public=1', 'public, no-store', 'public, private="x"'];
 const TYPES = ['', 'text/css', 'text/html', 'TEXT/HTML; charset=utf-8', 'application/json', 'font/woff2',
   'application/x-font-ttf', 'text/x-javascript', 'image/png'];
 for (const cacheControl of CACHE_CONTROLS) {
@@ -323,6 +324,25 @@ for (const cacheControl of CACHE_CONTROLS) {
       });
     }
     add(`first page: "${cacheControl}", "${type}"`, {
+      server,
+      anyOrder: true,
+      events: [message({ type: 'bastion-save', page: `${ORIGIN}/x`, assets: [`${ORIGIN}/s.css`, `${ORIGIN}/t.css`] })],
+    });
+  }
+}
+
+const VARIES = ['Cookie', 'cookie', 'Accept-Encoding,\tCOOKIE ', 'Authorization', '*', 'Origin, *',
+  'Accept-Encoding', 'Cookie2', 'X-Cookie, Origin'];
+for (const vary of VARIES) {
+  for (const cacheControl of ['', 'public', 'public, immutable']) {
+    // The same answer for the precached files, too.
+    const server = () => ({ headers: { 'Cache-Control': cacheControl, 'Content-Type': 'text/css', Vary: vary } });
+    for (const destination of ['style', 'image', '']) {
+      add(`asset: "${cacheControl}", varies by "${vary}", for "${destination}"`, {
+        server, events: [install, subresource('/s.css', destination)],
+      });
+    }
+    add(`first page: "${cacheControl}", varies by "${vary}"`, {
       server,
       anyOrder: true,
       events: [message({ type: 'bastion-save', page: `${ORIGIN}/x`, assets: [`${ORIGIN}/s.css`, `${ORIGIN}/t.css`] })],

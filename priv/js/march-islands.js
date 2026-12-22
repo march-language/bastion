@@ -912,6 +912,8 @@
         // Restored from the back/forward cache: the browser may have closed
         // the socket itself, so even a clean close is not final here.
         this._serverClosed = false;
+        // Nor did the page see "online" or "offline" while it was there.
+        this._offline = navigator.onLine === false;
         this._reconnectNow();
       });
 

@@ -305,7 +305,8 @@ mod Bastion.Pwa do
 
   doc """
   Ask that this page may be saved for offline use.  seal/1 still refuses if
-  the request has a query string or the session holds any data.
+  the request has a query string or an Authorization header, or the session
+  holds any data.
 
       conn |> Bastion.Pwa.cacheable()
   """
@@ -314,8 +315,9 @@ mod Bastion.Pwa do
   end
 
   doc """
-  Like cacheable/1, but also allow a query string and session data.  Use it
-  only for a page that is safe to show to whoever uses this browser next.
+  Like cacheable/1, but also allow a query string, an Authorization header and
+  session data.  Use it only for a page that is safe to show to whoever uses
+  this browser next.
 
       conn |> Bastion.Pwa.cacheable_trusted()
   """
@@ -328,7 +330,8 @@ mod Bastion.Pwa do
   return the conn unchanged.  The handler must have asked, the method be GET,
   the status 200 or 304, with no Set-Cookie header and no Cache-Control header
   containing "private" or "no-store".  Unless trusted, the session must also
-  be absent or empty and the request must have no query string.
+  be absent or empty and the request must have no query string and no
+  Authorization header.
   """
   fn seal(conn : Conn needs c) : (Conn needs c) needs c do
     match HttpServer.get_assign(conn, offline_assign) do
@@ -361,7 +364,9 @@ mod Bastion.Pwa do
   end
 
   pfn request_is_anonymous(conn : Conn) : Bool do
-    Bastion.Session.is_empty(conn) && String.is_empty(HttpServer.query_string(conn))
+    Bastion.Session.is_empty(conn)
+      && String.is_empty(HttpServer.query_string(conn))
+      && HttpServer.get_req_header(conn, "authorization") == None
   end
 
 end
