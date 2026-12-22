@@ -1748,6 +1748,139 @@ describe "Static.serve" do
   end
 end
 
+-- A directory of its own per test: contents are cached by path.
+pfn static_dir(name : String) : String do
+  let root = "/tmp/bastion_static_test_" ++ name
+  let _ = Dir.rm_rf(root)
+  let _ = Dir.mkdir_p(root)
+  root
+end
+
+pfn static_get(plug, path : String, headers) do
+  plug(HttpServer.test_conn(:get, path, headers, ""))
+end
+
+pfn accepts(codings : String) do
+  [Header("accept-encoding", codings)]
+end
+
+pfn static_header(conn, name : String) : String do
+  Option.unwrap_or(HttpServer.get_resp_header(conn, name), "")
+end
+
+-- Give `path` the modification time `stamp` ([[CC]YY]MMDDhhmm.SS).
+pfn set_mtime(path : String, stamp : String) do
+  let _ = Process.run("touch", ["-t", stamp, path])
+  ()
+end
+
+describe "Static precompressed files" do
+  test "sends the brotli copy to a client that accepts it" do
+    let root = static_dir("br")
+    let _ = File.write(root ++ "/app.js", "original")
+    let _ = File.write(root ++ "/app.js.br", "BR")
+    let _ = File.write(root ++ "/app.js.gz", "GZIP")
+    let out = static_get(Static.serve(root), "/app.js", accepts("br;q=1, gzip;q=0.8"))
+    assert (HttpServer.resp_body(out) == "BR")
+    assert (static_header(out, "content-encoding") == "br")
+    assert (static_header(out, "content-type") == "application/javascript")
+    assert (static_header(out, "vary") == "Accept-Encoding")
+  end
+  test "falls back to gzip, then to the original" do
+    let root = static_dir("gz")
+    let _ = File.write(root ++ "/app.js", "original")
+    let _ = File.write(root ++ "/app.js.br", "BR")
+    let _ = File.write(root ++ "/app.js.gz", "GZIP")
+    let plug = Static.serve(root)
+    let gz = static_get(plug, "/app.js", accepts("gzip"))
+    assert (HttpServer.resp_body(gz) == "GZIP")
+    assert (static_header(gz, "content-encoding") == "gzip")
+    let refused = static_get(plug, "/app.js", accepts("br;q=0"))
+    assert (HttpServer.resp_body(refused) == "original")
+    let plain = static_get(plug, "/app.js", [])
+    assert (HttpServer.resp_body(plain) == "original")
+    assert (static_header(plain, "content-encoding") == "")
+    assert (static_header(plain, "vary") == "Accept-Encoding")
+  end
+  test "each version has its own ETag" do
+    let root = static_dir("etags")
+    let _ = File.write(root ++ "/app.js", "same")
+    let _ = File.write(root ++ "/app.js.br", "size")
+    let _ = File.write(root ++ "/app.js.gz", "each")
+    let plug = Static.serve(root)
+    let a = static_header(static_get(plug, "/app.js", []), "etag")
+    let b = static_header(static_get(plug, "/app.js", accepts("br")), "etag")
+    let g = static_header(static_get(plug, "/app.js", accepts("gzip")), "etag")
+    assert (a != b)
+    assert (b != g)
+    assert (a != g)
+  end
+  test "ignores a copy older than the original" do
+    let root = static_dir("stale")
+    let _ = File.write(root ++ "/app.js.br", "OLD")
+    set_mtime(root ++ "/app.js.br", "202001010000.00")
+    let _ = File.write(root ++ "/app.js", "new")
+    let out = static_get(Static.serve(root), "/app.js", accepts("br"))
+    assert (HttpServer.resp_body(out) == "new")
+    assert (static_header(out, "vary") == "")
+  end
+  test "a copy without its original is not served in its place" do
+    let root = static_dir("orphan")
+    let _ = File.write(root ++ "/app.js.br", "BR")
+    assert (not (HttpServer.halted(static_get(Static.serve(root), "/app.js", accepts("br")))))
+  end
+end
+
+describe "Static caching" do
+  test "answers 304 to the current ETag and 200 once the file changes" do
+    let root = static_dir("cond")
+    let _ = File.write(root ++ "/a.txt", "one")
+    set_mtime(root ++ "/a.txt", "202001010000.00")
+    let plug = Static.serve(root)
+    let etag = static_header(static_get(plug, "/a.txt", []), "etag")
+    let again = static_get(plug, "/a.txt", [Header("if-none-match", etag)])
+    assert (HttpServer.status(again) == 304)
+    assert (HttpServer.resp_body(again) == "")
+    -- The same size: an ETag made from the length alone would still match.
+    let _ = File.write(root ++ "/a.txt", "two")
+    let changed = static_get(plug, "/a.txt", [Header("if-none-match", etag)])
+    assert (HttpServer.status(changed) == 200)
+    assert (HttpServer.resp_body(changed) == "two")
+  end
+  test "a file rewritten within the same second is served fresh" do
+    let root = static_dir("quick")
+    let _ = File.write(root ++ "/a.txt", "one")
+    let plug = Static.serve(root)
+    assert (HttpServer.resp_body(static_get(plug, "/a.txt", [])) == "one")
+    assert (HttpServer.resp_body(static_get(plug, "/a.txt", [])) == "one")
+    let _ = File.write(root ++ "/a.txt", "two")
+    assert (HttpServer.resp_body(static_get(plug, "/a.txt", [])) == "two")
+  end
+  test "serves a settled file from memory until it changes on disk" do
+    let root = static_dir("settled")
+    let file = root ++ "/a.txt"
+    let _ = File.write(file, "one")
+    set_mtime(file, "202001010000.00")
+    let plug = Static.serve(root)
+    assert (HttpServer.resp_body(static_get(plug, "/a.txt", [])) == "one")
+    sleep_ms(2100)
+    assert (HttpServer.resp_body(static_get(plug, "/a.txt", [])) == "one")
+    -- Same size and mtime: only memory still has the first contents.
+    let _ = File.write(file, "two")
+    set_mtime(file, "202001010000.00")
+    assert (HttpServer.resp_body(static_get(plug, "/a.txt", [])) == "one")
+    -- A new mtime, then a new size, are noticed at once.
+    set_mtime(file, "202001020000.00")
+    assert (HttpServer.resp_body(static_get(plug, "/a.txt", [])) == "two")
+    let _ = File.write(file, "three")
+    set_mtime(file, "202001020000.00")
+    assert (HttpServer.resp_body(static_get(plug, "/a.txt", [])) == "three")
+    -- And a deleted file is gone.
+    let _ = File.delete(file)
+    assert (not (HttpServer.halted(static_get(plug, "/a.txt", []))))
+  end
+end
+
 describe "ErrorView.render HTML escaping" do
   test "escapes angle brackets in the message" do
     let html = ErrorView.render(404, "<script>alert(1)</script>")
