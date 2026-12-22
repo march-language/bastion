@@ -65,7 +65,7 @@ def check_names(worker: str) -> None:
     function that mentions it for an async one if that function is, in whatever
     module the local is. Neither is an error, only wrong.
     """
-    functions = set(re.findall(r"\bfn (\w+)\(", WORKER.read_text(encoding="utf-8")))
+    functions = set(re.findall(r"\bp?fn (\w+)\(", WORKER.read_text(encoding="utf-8")))
     parameters = re.findall(r"^\s*(?:async )?function [\w$]+\((.*)\) \{$", worker, re.M)
     declared = re.findall(r"^\s+(?:const|let) ([\w$]+)", worker, re.M)
     for parameter_list in parameters:
@@ -106,7 +106,9 @@ def join(files: dict[str, str]) -> str:
     # import { a as b } becomes const { a: b }
     worker = IMPORT.sub(
         lambda m: f"const {{ {m[1].replace(' as ', ': ')} }} = {m[2]};\n", worker)
-    script = "".join(["(() => {\n\"use strict\";\n", *parts, worker, "})();\n"])
+    # In a function of its own, so that a worker function called fetch, say,
+    # does not take the browser's place in the other modules.
+    script = "".join(["(() => {\n\"use strict\";\n", *parts, "(() => {\n", worker, "})();\n})();\n"])
     left = MODULE_SYNTAX.search(script)
     if left:
         sys.exit(f"cannot turn this into a classic script: {left[0]}")
@@ -114,6 +116,8 @@ def join(files: dict[str, str]) -> str:
 
 
 def main() -> None:
+    if sys.argv[1:] not in ([], ["--check"]):
+        sys.exit("usage: python3 scripts/build_sw.py [--check]")
     with tempfile.TemporaryDirectory() as work:
         script = join(compile_worker(Path(work)))
     if sys.argv[1:] == ["--check"]:

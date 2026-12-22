@@ -4736,6 +4736,7 @@ const enablePreload = (scope) => scope.registration.navigationPreload.enable();
 
 return { cacheNames, claimClients, copy, deleteCache, enablePreload, fail, fetchRequest, fetchUrl, finish, finishWithin, hasPreload, header, kind, markStarted, match, messageAssets, messagePage, messageType, networkError, offlineUrl, onEvent, openCache, originOf, ownOrigin, precacheUrls, preloaded, put, readBody, redirected, remove, request, requestDestination, requestHasHeader, requestMethod, requestMode, requestUrl, respondWith, savedUrls, scope, skipWaiting, start, status, text, version, waitUntil, warn, withBody };
 })();
+(() => {
 const { march_bytes_from_list, march_cap_grant_text, march_cap_launch_fail, march_cap_set_launch, march_deep_eq, march_float_ceil, march_float_floor, march_float_round, march_float_to_int, march_float_to_string, march_float_truncate, march_int_and, march_int_div, march_int_div_euclid, march_int_div_floor, march_int_mod, march_int_mod_euclid, march_int_mod_floor, march_int_not, march_int_or, march_int_ovf, march_int_popcount, march_int_shl, march_int_shr, march_int_wrapping_add, march_int_wrapping_mul, march_int_wrapping_sub, march_int_xor, march_panic_error, march_panic_site, march_random_int, march_string_byte_length, march_string_concat3, march_string_concat_n, march_string_contains, march_string_ends_with, march_string_index_of, march_string_join, march_string_last_index_of, march_string_replace_all, march_string_slice, march_string_split, march_string_split_first, march_string_starts_with, march_string_to_int, march_string_to_lowercase, march_try_finally, march_unix_time, march_unix_time_ms } = march_runtime;
 
 const { enablePreload: enable_preload, hasPreload: has_preload, claimClients: claim_clients, skipWaiting: skip_waiting, scope: global_scope, savedUrls: cache_urls, remove: cache_remove, put: cache_put, match: cache_match, openCache: open_cache, deleteCache: delete_cache, cacheNames: cache_names, networkError: network_error, withBody: with_body, readBody: read_body, text: read_text, copy, header, redirected, kind, status, fetchUrl: fetch_url, fetchRequest: fetch_request, preloaded: preload_response, ownOrigin: own_origin, originOf: origin_of, requestHasHeader: request_has_header, requestDestination: request_destination, requestMode: request_mode, requestMethod: request_method, requestUrl: request_url, request: event_request, messageAssets: message_assets, messagePage: message_page, messageType: message_type, markStarted: mark_started, warn, fail, respondWith: respond_with, waitUntil: wait_until, onEvent: on_event, finishWithin: finish_asset_within, finish: finish_asset, start: start_asset, finishWithin: finish_page_within, finish: finish_page, start: start_page, finishWithin: finish_within, finish: finish_work, start: start_work, precacheUrls: precache_urls, offlineUrl: offline_url, version: worker_version } = bastion_sw_host;
@@ -18269,7 +18270,7 @@ async function try_store(cache_name, url, response) {
 }
 const try_store$clo = { _0: async ($_, cache_name, url, response) => try_store(cache_name, url, response) };
 
-function answer(response) {
+function answer_of(response) {
   {
     const $t1 = status$clo._0(status$clo, response);
     {
@@ -18294,7 +18295,7 @@ function answer(response) {
     }
   }
 }
-const answer$clo = { _0: ($_, response) => answer(response) };
+const answer_of$clo = { _0: ($_, response) => answer_of(response) };
 
 async function answer_page(event) {
   {
@@ -18465,7 +18466,7 @@ async function fetch_page(event, url) {
                 let change_i14879;
                 {
                   let $t1_i14877;
-                  $t1_i14877 = answer(response);
+                  $t1_i14877 = answer_of(response);
                   {
                     let $rc_3164_i14878;
                     {
@@ -18936,7 +18937,7 @@ async function show_asset(event, req, result) {
             let $t3;
             {
               let $t1;
-              $t1 = answer(response);
+              $t1 = answer_of(response);
               {
                 const $t2 = request_destination$clo._0(request_destination$clo, req);
                 {
@@ -19045,7 +19046,7 @@ async function update_asset_late(req, renewed, network) {
             let $t4;
             {
               let $t2;
-              $t2 = answer(response);
+              $t2 = answer_of(response);
               {
                 const $t3 = request_destination$clo._0(request_destination$clo, req);
                 {
@@ -19117,7 +19118,7 @@ async function save_offline_page() {
             let $t4;
             {
               let $t3;
-              $t3 = answer(response);
+              $t3 = answer_of(response);
               {
                 let $rc_3189;
                 {
@@ -19222,7 +19223,7 @@ async function precache(url) {
               let $t3;
               {
                 let $t2;
-                $t2 = answer(response);
+                $t2 = answer_of(response);
                 {
                   const $rc_3195 = Bastion$PwaRules$is_savable_asset($t2);
                   $t3 = $rc_3195;
@@ -19316,7 +19317,7 @@ async function save_page(url) {
             let $t3;
             {
               let $t2;
-              $t2 = answer(response);
+              $t2 = answer_of(response);
               {
                 let $rc_3197;
                 {
@@ -19411,7 +19412,7 @@ async function save_asset(url) {
             let $t3;
             {
               let $t2;
-              $t2 = answer(response);
+              $t2 = answer_of(response);
               {
                 let $rc_3198;
                 {
@@ -21294,6 +21295,7 @@ function $lam0_List_member$apply$0_List_member_List_String_String($clo, y) {
 const $lam0_List_member$apply$0_List_member_List_String_String$clo = { _0: ($_, $clo, y) => $lam0_List_member$apply$0_List_member_List_String_String($clo, y) };
 
 main();
+})();
 })();
 "
   end

@@ -19,9 +19,11 @@
 -- - A function that reaches a `blocking` extern is async, and a call of it is
 --   awaited only where the compiler knows the callee.  So never pass a
 --   function that waits to List.map and the like; recurse instead.
--- - The compiler takes a local for the extern of the same name, in every module
---   it compiles: an extern called `version` broke Rules.shell_cache.  So the
---   functions here need names that are used for no local.  build_sw.py checks.
+-- - The compiler confuses a local with a function of this file that has the
+--   same name, in every module it compiles.  An extern is used in the local's
+--   place: one called `version` broke Rules.shell_cache.  And where the function
+--   is async, private or not, mentioning the local makes that code async too.
+--   So the functions here need names that no local has.  build_sw.py checks.
 -- - Give an extern that does something an argument.  Without one, the call is
 --   dropped when its result is unused, and a `blocking raises` one compiles to
 --   a syntax error.
@@ -155,7 +157,7 @@ mod BastionSw do
     ()
   end
 
-  pfn answer(response : Response) : Answer do
+  pfn answer_of(response : Response) : Answer do
     { status: status(response),
       kind: kind(response),
       redirected: redirected(response),
@@ -200,7 +202,7 @@ mod BastionSw do
   -- Bring the saved copy of a page in line with the server's answer.  The
   -- body is copied here, before the browser gets the response and reads it.
   pfn start_update(url : String, response : Response) : Work do
-    let change = Rules.page_change(answer(response))
+    let change = Rules.page_change(answer_of(response))
     let body = if change == ReplaceCopy do copy(response) else response end
     start_work(fn () -> change_page(url, change, body))
   end
@@ -300,7 +302,7 @@ mod BastionSw do
   pfn show_asset(event : Event, req : Request, result : Result(Response, String)) : Response do
     match result do
     Ok(response) ->
-      if Rules.saves_subresource(answer(response), request_destination(req)) do
+      if Rules.saves_subresource(answer_of(response), request_destination(req)) do
         -- Copied before the browser gets the response and reads it.
         let body = copy(response)
         wait_until(event, start_work(fn () -> try_store(Rules.assets_cache(), request_url(req), body)))
@@ -322,7 +324,7 @@ mod BastionSw do
     finish_work(renewed)
     match finish_asset(network) do
     Ok(response) ->
-      if Rules.saves_subresource(answer(response), request_destination(req)) do
+      if Rules.saves_subresource(answer_of(response), request_destination(req)) do
         try_store(Rules.assets_cache(), request_url(req), response)
       else () end
     Err(_) -> ()
@@ -341,7 +343,7 @@ mod BastionSw do
   pfn save_offline_page() : Result(Unit, String) do
     match fetch_url(offline_url(), "no-cache", "omit", "follow", "*/*") do
     Ok(response) ->
-      if Rules.is_plain_200(answer(response)) do
+      if Rules.is_plain_200(answer_of(response)) do
         store(Rules.shell_cache(worker_version()), offline_url(), response)
       else Err(offline_url() ++ " answered " ++ int_to_string(status(response))) end
     Err(message) -> Err(message)
@@ -357,7 +359,7 @@ mod BastionSw do
   pfn precache(url : String) : Unit do
     let result = match fetch_url(url, "default", "omit", "follow", "*/*") do
       Ok(response) ->
-        if Rules.is_savable_asset(answer(response)) do
+        if Rules.is_savable_asset(answer_of(response)) do
           store(Rules.assets_cache(), url, response)
         else
           Err("cannot save an answer with status " ++ int_to_string(status(response))
@@ -373,7 +375,7 @@ mod BastionSw do
 
   pfn save_page(url : String) : Unit do
     match fetch_url(url, "default", "same-origin", "manual", "text/html") do
-    Ok(response) -> change_page(url, Rules.page_change(answer(response)), response)
+    Ok(response) -> change_page(url, Rules.page_change(answer_of(response)), response)
     Err(_) -> ()
     end
   end
@@ -381,7 +383,7 @@ mod BastionSw do
   pfn save_asset(url : String) : Unit do
     match fetch_url(url, "default", "same-origin", "follow", "*/*") do
     Ok(response) ->
-      if Rules.saves_linked(answer(response)) do
+      if Rules.saves_linked(answer_of(response)) do
         try_store(Rules.assets_cache(), url, response)
       else () end
     Err(_) -> ()
