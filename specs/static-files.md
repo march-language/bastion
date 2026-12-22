@@ -77,17 +77,26 @@ fn PageLayout(title: String, children: Fragment) do
   ~H"""
   <html>
     <head>
-      <link rel="stylesheet" href={Bastion.Static.path("css/app.css")} />
+      <link rel="stylesheet" href={Bastion.Static.path("app.css")} />
     </head>
     <body>
       {children}
-      <script src={Bastion.Static.path("bastion.js")}></script>
+      <script src={Bastion.Static.path("app.js")}></script>
     </body>
   </html>
   """
 end
-# Bastion.Static.path("css/app.css") → "/static/css/app-x9y8z7w6.css"
+# Bastion.Static.path("app.css") → "/assets/app-a1b2c3d4.css"
 ```
+
+`forge bastion.assets deploy` renames the bundled files and writes
+`priv/static/assets/manifest.json`, which maps each name to its digested name
+(`"app.css": "app-a1b2c3d4.css"`). `Static.path` turns that into a URL under
+`/assets/`, which `Static.serve("priv/static")` serves. When an app has both
+`assets/js/app.js` and `assets/css/app.css`, esbuild keeps the subdirectories,
+so the names are `js/app.js` and `css/app.css`. An app can also supply
+its own `priv/static/manifest.json` that maps names to whole URLs; it is read
+first. A name in neither gives `/static/<name>`.
 
 ---
 

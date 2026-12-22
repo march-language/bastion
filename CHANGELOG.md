@@ -38,6 +38,20 @@ old behavior until it removes the copy.
 A form with no `method` is still sent as a POST by the script. A cancelable
 `bastion:form-error` event lets an app show its own message.
 
+- Fixed: after `forge bastion.assets deploy`, `Static.path`, `css_tag` and
+  `js_tag` returned `/static/<name>`, where there is no file. They now read
+  the manifest deploy writes, `priv/static/assets/manifest.json`, and return
+  `/assets/<digested name>`, which `Static.serve("priv/static")` serves. A
+  `priv/static/manifest.json` of whole URLs still works and is read first.
+  `Static.path_in(root, name)` is new, for a static root other than
+  `priv/static`.
+- Fixed: `forge bastion.assets deploy` fingerprinted nothing in an app with
+  both `assets/js/app.js` and `assets/css/app.css`, because esbuild then writes
+  to `js/` and `css/` subdirectories. Those files are now digested too, and
+  listed as `js/app.js` and `css/app.css`: use `Static.path("css/app.css")`. A
+  link written by hand to `/assets/css/app.css` breaks at the next deploy, as
+  the file is renamed. Deploying again no longer renames files digested by an
+  earlier deploy.
 - **`Static` keeps file contents in memory and sends precompressed files.** A
   file that has been read is served from memory (up to 4 MiB each, 64 MiB in
   all) while its size and modification time on disk stay the same, so a
