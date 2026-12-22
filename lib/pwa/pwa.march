@@ -1,0 +1,82 @@
+-- lib/pwa/pwa.march — Bastion.Pwa: opt-in offline (PWA) support.
+--
+-- A handler asks for a page to be saved by the service worker with
+-- cacheable/1 or cacheable_trusted/1, which only record an assign.  The
+-- decision is made by seal/1 on the finished response (BastionServer calls it
+-- after the after-send hooks, so it sees the session cookie).  seal/1 is the
+-- only code that sends "Bastion-Offline: cache".
+
+mod Bastion.Pwa do
+  needs IO.Process
+  needs IO.Random
+
+  import Conn
+  needs IO.NetListen
+  import HttpServer
+  import Bastion.Session
+
+  let offline_assign = "_pwa_offline"
+  let offline_header = "bastion-offline"
+
+  doc """
+  Ask that this page may be saved for offline use.  seal/1 still refuses if
+  the request has a query string or the session holds any data.
+
+      conn |> Bastion.Pwa.cacheable()
+  """
+  fn cacheable(conn : Conn needs c) : (Conn needs c) needs c do
+    HttpServer.assign(conn, offline_assign, "strict")
+  end
+
+  doc """
+  Like cacheable/1, but also allow a query string and session data.  Use it
+  only for a page that is safe to show to whoever uses this browser next.
+
+      conn |> Bastion.Pwa.cacheable_trusted()
+  """
+  fn cacheable_trusted(conn : Conn needs c) : (Conn needs c) needs c do
+    HttpServer.assign(conn, offline_assign, "trusted")
+  end
+
+  doc """
+  Add "bastion-offline: cache" to a finished response that may be saved, or
+  return the conn unchanged.  The handler must have asked, the method be GET,
+  the status 200 or 304, with no Set-Cookie header and no Cache-Control header
+  containing "private" or "no-store".  Unless trusted, the session must also
+  be absent or empty and the request must have no query string.
+  """
+  fn seal(conn : Conn needs c) : (Conn needs c) needs c do
+    match HttpServer.get_assign(conn, offline_assign) do
+    None -> conn
+    Some(mode) ->
+      let allowed = response_allows(conn) && (mode == "trusted" || request_is_anonymous(conn))
+      if allowed do
+        HttpServer.put_resp_header(conn, offline_header, "cache")
+      else conn end
+    end
+  end
+
+  pfn response_allows(conn : Conn) : Bool do
+    let status = HttpServer.status(conn)
+    HttpServer.method(conn) == :get
+      && (status == 200 || status == 304)
+      && !(List.any(HttpServer.resp_headers(conn), fn h -> header_forbids(h)))
+  end
+
+  -- Looks at every header, not only the newest one get_resp_header returns.
+  pfn header_forbids(header : Header) : Bool do
+    match header do
+    Http.Header(name, value) ->
+      let lower_name = String.to_lowercase(name)
+      let lower_value = String.to_lowercase(value)
+      lower_name == "set-cookie"
+        || (lower_name == "cache-control"
+            && (String.contains(lower_value, "private") || String.contains(lower_value, "no-store")))
+    end
+  end
+
+  pfn request_is_anonymous(conn : Conn) : Bool do
+    Bastion.Session.is_empty(conn) && String.is_empty(HttpServer.query_string(conn))
+  end
+
+end

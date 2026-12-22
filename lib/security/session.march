@@ -102,6 +102,15 @@ mod Bastion.Session do
     find_session_key(String.split(data, ";"), key)
   end
 
+  doc """
+  True if no session was loaded or the session holds no data.
+
+      Session.is_empty(conn)   -- false once a user is signed in
+  """
+  fn is_empty(conn : Conn needs c) : Bool do
+    String.is_empty(session_data(conn))
+  end
+
   -- ── Writing ───────────────────────────────────────────────────────────────
 
   doc """

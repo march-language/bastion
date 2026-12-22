@@ -1,0 +1,152 @@
+-- Bastion.Pwa.seal is the only sender of "Bastion-Offline: cache", the header
+-- that lets a service worker save a page for offline use.
+mod TestPwa do
+
+  needs IO.NetListen, IO.Clock, IO.Mut, IO.Console, IO.FileRead, IO.FileWrite, IO.Process, IO.Random
+
+  import HttpServer
+  import Bastion.Pwa
+  import Bastion.Session
+  import Bastion.Test.Conn
+  import BastionServer
+
+  pfn secret() : String do
+    "test-secret-key-base-for-pwa-tests"
+  end
+
+  pfn get(path : String) : Conn do
+    Bastion.Test.Conn.build_conn("GET", path)
+  end
+
+  pfn respond(conn : Conn, status : Int) : Conn do
+    HttpServer.send_resp(conn, status, "body")
+  end
+
+  pfn offline_header(conn : Conn) : Option(String) do
+    HttpServer.get_resp_header(conn, "bastion-offline")
+  end
+
+  -- The header must be absent until seal runs.
+  pfn sealed(conn : Conn) : Option(String) do
+    assert offline_header(conn) == None
+    offline_header(Bastion.Pwa.seal(conn))
+  end
+
+  -- The "_session" cookie value a server would have set for a signed-in user.
+  pfn signed_cookie() : String do
+    let committed = get("/login")
+      |> Bastion.Session.load(secret())
+      |> Bastion.Session.put("user_id", "42")
+      |> Bastion.Session.commit(secret())
+    let set_cookie = match HttpServer.get_resp_header(committed, "set-cookie") do
+      Some(v) -> v
+      None    -> ""
+      end
+    let pair = match String.split_first(set_cookie, ";") do
+      Some((first, _)) -> first
+      None             -> set_cookie
+      end
+    match String.split_first(pair, "=") do
+    Some((_, value)) -> value
+    None             -> ""
+    end
+  end
+
+  -- A request that arrives with session data, which the handler leaves alone.
+  pfn signed_in(path : String) : Conn do
+    get(path)
+    |> Bastion.Test.Conn.put_req_cookie("_session", signed_cookie())
+    |> Bastion.Session.load(secret())
+  end
+
+  describe "Pwa.seal" do
+    test "a cacheable GET with status 200 is marked" do
+      assert sealed(get("/p") |> Bastion.Pwa.cacheable() |> respond(200)) == Some("cache")
+    end
+    test "a cacheable 304 is marked" do
+      assert sealed(get("/p") |> Bastion.Pwa.cacheable() |> respond(304)) == Some("cache")
+    end
+    test "a response that sets a cookie is not marked" do
+      let conn = get("/p")
+        |> Bastion.Pwa.cacheable()
+        |> HttpServer.put_resp_header("set-cookie", "a=1")
+        |> respond(200)
+      assert sealed(conn) == None
+    end
+    test "Cache-Control: no-store is not marked" do
+      let conn = get("/p")
+        |> Bastion.Pwa.cacheable()
+        |> HttpServer.put_resp_header("cache-control", "no-store")
+        |> respond(200)
+      assert sealed(conn) == None
+    end
+    test "an older private Cache-Control behind a newer one is not marked" do
+      let conn = get("/p")
+        |> Bastion.Pwa.cacheable()
+        |> HttpServer.put_resp_header("Cache-Control", "Private, max-age=60")
+        |> HttpServer.put_resp_header("cache-control", "max-age=60")
+        |> respond(200)
+      assert sealed(conn) == None
+    end
+    test "status 302, 404 and 500 are not marked" do
+      assert sealed(get("/p") |> Bastion.Pwa.cacheable() |> respond(302)) == None
+      assert sealed(get("/p") |> Bastion.Pwa.cacheable() |> respond(404)) == None
+      assert sealed(get("/p") |> Bastion.Pwa.cacheable() |> respond(500)) == None
+    end
+    test "a POST is not marked" do
+      let conn = Bastion.Test.Conn.build_conn("POST", "/p")
+        |> Bastion.Pwa.cacheable()
+        |> respond(200)
+      assert sealed(conn) == None
+    end
+    test "a request with a query string is not marked" do
+      assert sealed(get("/p?x=1") |> Bastion.Pwa.cacheable() |> respond(200)) == None
+    end
+    test "a loaded session with data is not marked, though no cookie is set" do
+      let conn = signed_in("/p") |> Bastion.Pwa.cacheable() |> respond(200)
+      assert Bastion.Session.get(conn, "user_id") == Some("42")
+      assert HttpServer.get_resp_header(run_after_send(conn), "set-cookie") == None
+      assert sealed(conn) == None
+    end
+    test "a loaded but empty session is marked" do
+      let conn = get("/p")
+        |> Bastion.Session.load(secret())
+        |> Bastion.Pwa.cacheable()
+        |> respond(200)
+      assert sealed(conn) == Some("cache")
+    end
+    test "cacheable_trusted allows session data and a query string" do
+      let conn = signed_in("/p?x=1") |> Bastion.Pwa.cacheable_trusted() |> respond(200)
+      assert Bastion.Session.get(conn, "user_id") == Some("42")
+      assert sealed(conn) == Some("cache")
+    end
+    test "cacheable_trusted with a cookie being set is not marked" do
+      let conn = get("/p")
+        |> Bastion.Pwa.cacheable_trusted()
+        |> HttpServer.put_resp_header("set-cookie", "a=1")
+        |> respond(200)
+      assert sealed(conn) == None
+    end
+    test "a response that never asked is not marked" do
+      assert sealed(get("/p") |> respond(200)) == None
+    end
+  end
+
+  describe "Pwa.seal after the after-send hooks" do
+    test "the server marks a cacheable response" do
+      let conn = get("/p") |> Bastion.Pwa.cacheable() |> respond(200)
+      assert offline_header(run_after_send(conn)) == Some("cache")
+    end
+    test "a session cookie written by the commit hook blocks the mark" do
+      let conn = get("/p")
+        |> Bastion.Session.load(secret())
+        |> Bastion.Session.put("user_id", "42")
+        |> Bastion.Pwa.cacheable_trusted()
+        |> respond(200)
+      let finished = run_after_send(conn)
+      assert HttpServer.get_resp_header(finished, "set-cookie") != None
+      assert offline_header(finished) == None
+    end
+  end
+
+end
