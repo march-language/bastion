@@ -128,10 +128,11 @@ mod Bastion.Crypto do
     let s2 = String.replace_all(s1, "_", "/")
     let len = string_byte_length(s2)
     let rem = len % 4
-    if rem == 0 do
-      s2
-    else
-      if rem == 2 do s2 ++ "==" else if rem == 3 do s2 ++ "=" else s2 end end
+    match do
+      rem == 0 -> s2
+      rem == 2 -> s2 ++ "=="
+      rem == 3 -> s2 ++ "="
+      _ -> s2
     end
   end
 

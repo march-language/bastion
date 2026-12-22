@@ -102,16 +102,15 @@ pfn scan_lines(lines, path, next_is_island, acc) do
   Nil -> List.reverse(acc)
   Cons(line, rest) -> do
     let trimmed = String.trim(line)
-    if trimmed == "@island" || trimmed == "-- @island" do
-      scan_lines(rest, path, true, acc)
-    else if next_is_island do
-      match extract_mod_name(trimmed) do
-      Some(name) -> scan_lines(rest, path, false, Cons((name, path), acc))
-      None       -> scan_lines(rest, path, true,  acc)  -- skip blank/comment lines
-      end
-    else
-      scan_lines(rest, path, false, acc)
-    end end
+    match do
+      trimmed == "@island" || trimmed == "-- @island" -> scan_lines(rest, path, true, acc)
+      next_is_island ->
+        match extract_mod_name(trimmed) do
+        Some(name) -> scan_lines(rest, path, false, Cons((name, path), acc))
+        None       -> scan_lines(rest, path, true,  acc)  -- skip blank/comment lines
+        end
+      _ -> scan_lines(rest, path, false, acc)
+    end
   end
   end
 end

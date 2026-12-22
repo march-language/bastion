@@ -80,11 +80,13 @@ mod PwaFixture do
     let disabled  = Bastion.Pwa.plug(Bastion.Pwa.with_enabled(cfg, false))
     let head      = Bastion.Pwa.head_tags(cfg)
     fn conn -> do
-      let c = if HttpServer.path(conn) != "/sw.js" do normal(conn)
-        else if is_on("disable") do disabled(conn)
-        else if is_on("version_2") do version_2(conn)
-        else if is_on("own_offline") do own_offline(conn)
-        else normal(conn) end end end end
+      let c = match do
+        HttpServer.path(conn) != "/sw.js" -> normal(conn)
+        is_on("disable") -> disabled(conn)
+        is_on("version_2") -> version_2(conn)
+        is_on("own_offline") -> own_offline(conn)
+        _ -> normal(conn)
+      end
       if HttpServer.halted(c) do c
       else
         let c = route(c, head)
@@ -122,30 +124,30 @@ mod PwaFixture do
   -- The count is in the body, so every request gets a new ETag and a 200.
   -- "freeze" holds the count, so that a conditional request gets a 304.
   pfn public_page(conn : Conn, head : String) : Conn do
-    if is_on("gone") do
-      html(conn, 404, page(head, "<h1>Gone</h1>"))
-    else if is_on("login_wall") do
-      conn
-      |> HttpServer.put_resp_header("location", "/pwa/unmarked")
-      |> HttpServer.send_resp(302, "")
-    else
-      let count = if is_on("freeze") do Vault.get_or(table(), "renders", 0)
-        else Vault.incr(table(), "renders", 1) end
-      let styles = "\n<link rel=\"stylesheet\" href=\"/pwa/style-aaaaaaaa.css\">"
-        ++ "\n<link rel=\"stylesheet\" href=\"/pwa/short.css\">"
-      let body = page(head ++ styles,
-        "<h1>Public</h1>\n<p id=\"count\">" ++ int_to_string(count) ++ "</p>")
-      let tag = "\"" ++ String.slice_bytes(Bastion.Crypto.sha256(body), 0, 16) ++ "\""
-      let marked = conn
-        |> Bastion.Pwa.cacheable()
-        |> HttpServer.put_resp_header("etag", tag)
-      let known = match HttpServer.get_req_header(conn, "if-none-match") do
-        Some(value) -> Bastion.Etag.matches(value, tag)
-        None        -> false
-        end
-      if known do HttpServer.send_resp(marked, 304, "")
-      else html(marked, 200, body) end
-    end end
+    match do
+      is_on("gone") -> html(conn, 404, page(head, "<h1>Gone</h1>"))
+      is_on("login_wall") ->
+        conn
+        |> HttpServer.put_resp_header("location", "/pwa/unmarked")
+        |> HttpServer.send_resp(302, "")
+      _ ->
+        let count = if is_on("freeze") do Vault.get_or(table(), "renders", 0)
+          else Vault.incr(table(), "renders", 1) end
+        let styles = "\n<link rel=\"stylesheet\" href=\"/pwa/style-aaaaaaaa.css\">"
+          ++ "\n<link rel=\"stylesheet\" href=\"/pwa/short.css\">"
+        let body = page(head ++ styles,
+          "<h1>Public</h1>\n<p id=\"count\">" ++ int_to_string(count) ++ "</p>")
+        let tag = "\"" ++ String.slice_bytes(Bastion.Crypto.sha256(body), 0, 16) ++ "\""
+        let marked = conn
+          |> Bastion.Pwa.cacheable()
+          |> HttpServer.put_resp_header("etag", tag)
+        let known = match HttpServer.get_req_header(conn, "if-none-match") do
+          Some(value) -> Bastion.Etag.matches(value, tag)
+          None        -> false
+          end
+        if known do HttpServer.send_resp(marked, 304, "")
+        else html(marked, 200, body) end
+    end
   end
 
   -- bastion.sh runs the app as production, so the session cookie is Secure.

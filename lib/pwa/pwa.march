@@ -262,21 +262,18 @@ mod Bastion.Pwa do
     let enabled  = f.enabled
     fn conn -> do
       let req_path = HttpServer.path(conn)
-      if HttpServer.method(conn) != :get do
-        conn
-      else if req_path == "/sw.js" do
-        serve_worker(conn, worker_tag, worker)
-      else if !enabled do
-        conn
-      else if req_path == "/manifest.webmanifest" do
-        serve(conn, "application/manifest+json", "public, max-age=3600", manifest)
-      else if req_path == "/_bastion/pwa.js" do
-        serve(conn, "application/javascript", "public, max-age=3600", register)
-      else if req_path == "/_bastion/offline" do
-        serve(conn, "text/html; charset=utf-8", "no-cache", offline)
-      else
-        conn
-      end end end end end end
+      match do
+        HttpServer.method(conn) != :get -> conn
+        req_path == "/sw.js" -> serve_worker(conn, worker_tag, worker)
+        (!enabled) -> conn
+        req_path == "/manifest.webmanifest" ->
+          serve(conn, "application/manifest+json", "public, max-age=3600", manifest)
+        req_path == "/_bastion/pwa.js" ->
+          serve(conn, "application/javascript", "public, max-age=3600", register)
+        req_path == "/_bastion/offline" ->
+          serve(conn, "text/html; charset=utf-8", "no-cache", offline)
+        _ -> conn
+      end
     end
   end
 

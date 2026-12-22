@@ -414,15 +414,15 @@ mod Static do
     let _ = if freed > 0 do Vault.drop(files, path) else () end
     let held = String.byte_size(contents)
     -- A length other than the stat's: the file changed in between.
-    if held != size || held > max_cached_file do
-      let _ = Vault.incr(used, "bytes", 0 - freed)
-      ()
-    else if Vault.incr(used, "bytes", held - freed) > max_cached_total do
-      let _ = Vault.incr(used, "bytes", 0 - held)
-      ()
-    else
-      Vault.set(files, path, (size, mtime, contents))
-    end end
+    match do
+      held != size || held > max_cached_file ->
+        let _ = Vault.incr(used, "bytes", 0 - freed)
+        ()
+      Vault.incr(used, "bytes", held - freed) > max_cached_total ->
+        let _ = Vault.incr(used, "bytes", 0 - held)
+        ()
+      _ -> Vault.set(files, path, (size, mtime, contents))
+    end
   end
 
   pfn is_dir(path : String) : Bool do

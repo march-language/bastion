@@ -87,23 +87,19 @@ mod IslandAssets do
     let wasm_prefix   = base ++ "/islands/"
     fn conn -> do
       let req_path = HttpServer.path(conn)
-      if req_path == js_path do
-        serve_js(conn)
-      else if req_path == ws_js_path do
-        serve_ws_js(conn)
-      else if req_path == form_js_path do
-        serve_form_enhance(conn)
-      else if req_path == manifest_path do
-        serve_manifest(conn)
-      else if String.starts_with(req_path, wasm_prefix) && String.ends_with(req_path, ".wasm") do
-        let prefix_len = String.byte_size(wasm_prefix)
-        let total_len  = String.byte_size(req_path)
-        -- filename without the leading prefix (e.g. "counter-a1b2c3d4.wasm")
-        let filename = String.slice_bytes(req_path, prefix_len, total_len - prefix_len)
-        serve_wasm_file(conn, filename)
-      else
-        conn
-      end end end end end
+      match do
+        req_path == js_path -> serve_js(conn)
+        req_path == ws_js_path -> serve_ws_js(conn)
+        req_path == form_js_path -> serve_form_enhance(conn)
+        req_path == manifest_path -> serve_manifest(conn)
+        String.starts_with(req_path, wasm_prefix) && String.ends_with(req_path, ".wasm") ->
+          let prefix_len = String.byte_size(wasm_prefix)
+          let total_len  = String.byte_size(req_path)
+          -- filename without the leading prefix (e.g. "counter-a1b2c3d4.wasm")
+          let filename = String.slice_bytes(req_path, prefix_len, total_len - prefix_len)
+          serve_wasm_file(conn, filename)
+        _ -> conn
+      end
     end
   end
 

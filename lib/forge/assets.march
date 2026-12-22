@@ -220,13 +220,14 @@ fn main() needs IO.Console, IO.FileRead, IO.FileWrite, IO.Process do
     Authority.must(println("  watch   — rebuild on file changes"))
   end
   Cons(cmd, _) ->
-    let _ = if cmd == "build" do build()
-            else if cmd == "deploy" do deploy()
-            else if cmd == "watch" do watch()
-            else do
-              println("Unknown assets command: " ++ cmd)
-              Err("unknown command: " ++ cmd)
-            end end end end
+    let _ = match do
+      cmd == "build" -> build()
+      cmd == "deploy" -> deploy()
+      cmd == "watch" -> watch()
+      _ ->
+        println("Unknown assets command: " ++ cmd)
+        Err("unknown command: " ++ cmd)
+    end
     ()
   end
 end

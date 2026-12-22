@@ -136,10 +136,11 @@ mod Forge.Release do
         let valid = !String.is_empty(project.name) &&
           List.all(String.split(project.name, ""), fn c ->
             String.contains("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-", c))
-        if cwd != project.root do Err("Run forge bastion.release from " ++ project.root)
-        else if !valid do Err("Invalid package name: " ++ project.name)
-        else build_release(project.name, args)
-        end end
+        match do
+          cwd != project.root -> Err("Run forge bastion.release from " ++ project.root)
+          (!valid) -> Err("Invalid package name: " ++ project.name)
+          _ -> build_release(project.name, args)
+        end
       else
         Err(msg) -> Err(msg)
       end
