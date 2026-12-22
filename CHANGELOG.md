@@ -4,6 +4,19 @@ All notable changes to Bastion are listed here, newest first.
 
 ## Unreleased
 
+- **`Static` keeps file contents in memory and sends precompressed files.** A
+  file that has been read is served from memory (up to 4 MiB each, 64 MiB in
+  all) while its size and modification time on disk stay the same, so a
+  replaced file is still sent from the next request on. When `app.css.br` or
+  `app.css.gz` sits beside `app.css` and the client accepts it, it is sent
+  instead, with `Vary: Accept-Encoding`; a copy older than the original is
+  ignored. A matching `If-None-Match` is answered without reading the file.
+  The plugs now also capture `IO.Mut`, so a module that builds one needs it
+  (generated apps already declare it).
+- Fixed: `Static`'s ETag was only the file's length, so replacing a file with
+  one of the same size answered `304` and left browsers on the old version. It
+  is now made from the size and the modification time.
+
 - **HTTPS and HTTP/2 from `Bastion.Opts`.** `Bastion.with_tls(opts, cert, key)`
   serves the port over TLS, `with_http2(opts)` adds HTTP/2 beside HTTP/1.1, and
   `with_https_redirect(opts, port)` adds a plain-HTTP port that redirects to
