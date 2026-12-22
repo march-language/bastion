@@ -42,6 +42,34 @@ mod TestStaticManifest do
       assert (HttpServer.resp_body(fetch(root, Static.path_in(root, "app.js"))) == "go()")
     end
 
+    -- esbuild keeps js/ and css/ apart when it is given both entry points.
+    test "digests files in subdirectories, listed by relative path" do
+      let project_root = project("nested")
+      let root = project_root ++ "/priv/static"
+      let _ = Dir.mkdir_p(root ++ "/assets/css")
+      let _ = Dir.mkdir_p(root ++ "/assets/js")
+      let _ = File.write(root ++ "/assets/css/app.css", "body{}")
+      let _ = File.write(root ++ "/assets/js/app.js", "go()")
+      Forge.Assets.digest_assets(project_root)
+      let css = Static.path_in(root, "css/app.css")
+      assert String.starts_with(css, "/assets/css/app-")
+      assert (HttpServer.resp_body(fetch(root, css)) == "body{}")
+      assert (HttpServer.resp_body(fetch(root, Static.path_in(root, "js/app.js"))) == "go()")
+    end
+
+    test "a second deploy leaves earlier digested files alone" do
+      let project_root = project("again")
+      let root = project_root ++ "/priv/static"
+      let _ = File.write(root ++ "/assets/app.css", "one{}")
+      Forge.Assets.digest_assets(project_root)
+      let first = Static.path_in(root, "app.css")
+      let _ = File.write(root ++ "/assets/app.css", "two{}")
+      Forge.Assets.digest_assets(project_root)
+      let second = Static.path_in(root, "app.css")
+      assert (HttpServer.resp_body(fetch(root, second)) == "two{}")
+      assert (HttpServer.resp_body(fetch(root, first)) == "one{}")
+    end
+
     test "a name the manifest does not list falls back to /static/" do
       assert (Static.path_in(deployed("unlisted"), "favicon.ico") == "/static/favicon.ico")
     end

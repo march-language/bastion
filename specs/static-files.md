@@ -92,7 +92,9 @@ end
 `forge bastion.assets deploy` renames the bundled files and writes
 `priv/static/assets/manifest.json`, which maps each name to its digested name
 (`"app.css": "app-a1b2c3d4.css"`). `Static.path` turns that into a URL under
-`/assets/`, which `Static.serve("priv/static")` serves. An app can also supply
+`/assets/`, which `Static.serve("priv/static")` serves. When an app has both
+`assets/js/app.js` and `assets/css/app.css`, esbuild keeps the subdirectories,
+so the names are `js/app.js` and `css/app.css`. An app can also supply
 its own `priv/static/manifest.json` that maps names to whole URLs; it is read
 first. A name in neither gives `/static/<name>`.
 

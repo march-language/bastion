@@ -642,9 +642,11 @@ mod Static do
      whole URLs, returned as they are:
        { "css/app.css": "/static/css/app-a1b2c3d4.css" }
   2. priv/static/assets/manifest.json, written by `forge bastion.assets
-     deploy`.  Its values are file names in priv/static/assets, so the URL is
+     deploy`.  Its values are paths under priv/static/assets, so the URL is
      /assets/{value}, which Static.serve("priv/static") serves:
        { "app.css": "app-a1b2c3d4.css" }
+     In an app with both assets/js/app.js and assets/css/app.css, the names
+     are "js/app.js" and "css/app.css".
 
   Otherwise the URL is /static/{filename}.
 
