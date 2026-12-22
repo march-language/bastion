@@ -93,11 +93,14 @@ end
 
 -- ── Digest (deploy only) ──────────────────────────────────────────────────────
 
--- Fingerprint all output files, rename them with a hash suffix, and write
--- priv/static/assets/manifest.json.
--- The manifest maps logical names (e.g. "app.js") to digested names
--- (e.g. "app-a1b2c3d4.js").
-pfn digest_assets(root) do
+doc """
+Fingerprint the files directly inside {root}/priv/static/assets, rename them
+with a hash suffix, and write {root}/priv/static/assets/manifest.json.
+
+The manifest maps logical names ("app.js") to digested names in the same
+directory ("app-a1b2c3d4.js").  `Static.path` reads it; keep the two in step.
+"""
+fn digest_assets(root) do
   let assets_dir = root ++ "/priv/static/assets"
   let files = readdir_files(assets_dir)
     |> List.filter(fn f -> f != "manifest.json")

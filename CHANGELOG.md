@@ -4,6 +4,13 @@ All notable changes to Bastion are listed here, newest first.
 
 ## Unreleased
 
+- Fixed: after `forge bastion.assets deploy`, `Static.path`, `css_tag` and
+  `js_tag` returned `/static/<name>`, where there is no file. They now read
+  the manifest deploy writes, `priv/static/assets/manifest.json`, and return
+  `/assets/<digested name>`, which `Static.serve("priv/static")` serves. A
+  `priv/static/manifest.json` of whole URLs still works and is read first.
+  `Static.path_in(root, name)` is new, for a static root other than
+  `priv/static`.
 - **`Static` keeps file contents in memory and sends precompressed files.** A
   file that has been read is served from memory (up to 4 MiB each, 64 MiB in
   all) while its size and modification time on disk stay the same, so a

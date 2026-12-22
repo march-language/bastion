@@ -36,9 +36,12 @@
 --   - With a URL prefix, requests outside the prefix pass through untouched.
 --
 -- Asset manifest:
---   Forge writes priv/static/manifest.json mapping logical asset names to
---   their fingerprinted URLs.  Static.path/1, Static.css_tag/1, and
---   Static.js_tag/1 consult this manifest to produce correct URLs.
+--   `forge bastion.assets deploy` writes priv/static/assets/manifest.json,
+--   mapping each bundled file to its fingerprinted name.  Static.path/1,
+--   Static.css_tag/1 and Static.js_tag/1 look names up there and give the URL
+--   Static.serve("priv/static") answers, under /assets/.  A manifest you write
+--   yourself at priv/static/manifest.json, mapping names to whole URLs, is
+--   consulted first.
 --
 -- Usage:
 --
@@ -632,33 +635,64 @@ mod Static do
   -- ── Asset tag helpers ─────────────────────────────────────────────
 
   doc """
-  Return the URL for a static asset, looking up the fingerprinted path from
-  the asset manifest at priv/static/manifest.json.  Falls back to
-  /static/{filename} when the manifest is absent or the key is not found.
+  Return the URL for a static asset under priv/static, using the first of
+  these that lists `filename`:
 
-  Manifest format (written by Forge at build time):
-    {
-      "css/app.css":  "/static/css/app-a1b2c3d4.css",
-      "bastion.js":   "/static/bastion-e5f6g7h8.js"
-    }
+  1. priv/static/manifest.json, for a manifest of your own.  Its values are
+     whole URLs, returned as they are:
+       { "css/app.css": "/static/css/app-a1b2c3d4.css" }
+  2. priv/static/assets/manifest.json, written by `forge bastion.assets
+     deploy`.  Its values are file names in priv/static/assets, so the URL is
+     /assets/{value}, which Static.serve("priv/static") serves:
+       { "app.css": "app-a1b2c3d4.css" }
+
+  Otherwise the URL is /static/{filename}.
+
+  The /assets/ URLs assume the files are served without a URL prefix.  Behind
+  Static.serve_with_prefix("priv/static", "/static") they are not reachable;
+  list the prefixed URLs in a priv/static/manifest.json instead.
 
   Example:
-    Static.path("css/app.css")  -- "/static/css/app-a1b2c3d4.css" (manifest hit)
-    Static.path("favicon.ico")  -- "/static/favicon.ico"           (fallback)
+    Static.path("app.css")      -- "/assets/app-a1b2c3d4.css" (after a deploy)
+    Static.path("favicon.ico")  -- "/static/favicon.ico"      (not listed)
   """
   fn path(filename : String) : String do
-    let manifest_file = "priv/static/manifest.json"
-    match Bastion.Fs.read(manifest_file) do
+    path_in("priv/static", filename)
+  end
+
+  doc """
+  Like `path`, for a static root other than priv/static.  `root` is the
+  directory passed to Static.serve.
+
+  Example:
+    Static.path_in("public", "app.css")
+    -- looks in public/manifest.json, then public/assets/manifest.json
+  """
+  fn path_in(root : String, filename : String) : String do
+    match manifest_entry(root ++ "/manifest.json", filename) do
+    Some(url) -> url
+    None ->
+      match manifest_entry(root ++ "/assets/manifest.json", filename) do
+      Some(digested) -> "/assets/" ++ digested
+      None           -> "/static/" ++ filename
+      end
+    end
+  end
+
+  -- The string `key` maps to in the JSON manifest at `file`.  None when the
+  -- file is missing or malformed, or does not list the key.
+  pfn manifest_entry(file : String, key : String) : Option(String) do
+    match Bastion.Fs.read(file) do
     Ok(content) ->
       match Json.parse(content) do
       Ok(json) ->
-        match Json.get(json, filename) do
-        Some(JsonValue.Str(url)) -> url
-        _                        -> "/static/" ++ filename
+        match Json.get(json, key) do
+        Some(JsonValue.Str(value)) -> Some(value)
+        _                          -> None
         end
-      Err(_) -> "/static/" ++ filename
+      Err(_) -> None
       end
-    Err(_) -> "/static/" ++ filename
+    Err(_) -> None
     end
   end
 
@@ -667,8 +701,8 @@ mod Static do
   URL for the given CSS asset.
 
   Example:
-    Static.css_tag("css/app.css")
-    -- "<link rel=\"stylesheet\" href=\"/static/css/app-a1b2c3d4.css\" />"
+    Static.css_tag("app.css")
+    -- "<link rel=\"stylesheet\" href=\"/assets/app-a1b2c3d4.css\" />"
   """
   fn css_tag(filename : String) : String do
     "<link rel=\"stylesheet\" href=\"" ++ path(filename) ++ "\" />"
@@ -679,8 +713,8 @@ mod Static do
   the given JS asset.
 
   Example:
-    Static.js_tag("bastion.js")
-    -- "<script src=\"/static/bastion.js\"></script>"
+    Static.js_tag("app.js")
+    -- "<script src=\"/assets/app-e5f6a7b8.js\"></script>"
   """
   fn js_tag(filename : String) : String do
     "<script src=\"" ++ path(filename) ++ "\"></script>"
