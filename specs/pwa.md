@@ -14,13 +14,15 @@ registration script and an offline page.
 |---|---|
 | A saved public page is opened offline | The saved copy, with `<html data-bastion-page="saved">` |
 | A page that was never saved is opened offline | The offline page |
-| The connection is up but slow | The saved copy after 3 seconds, if there is one; otherwise the browser keeps waiting |
+| The connection or the server is slow | The saved copy after 3 seconds, if there is one; otherwise the browser keeps waiting |
 | An enhanced form is submitted offline | The form stays as typed, with a message. Nothing is sent again on its own |
-| The network returns, or the visitor switches back to the tab | Islands reconnect at once |
+| The network returns | Islands reconnect at once |
+| The visitor returns to the tab after 30 seconds or more, or its socket is closed | Islands reconnect at once |
 
-No page is saved unless a handler asks. The last two rows apply to every
+No page is saved unless a handler asks. The last three rows apply to every
 Bastion app, with or without this feature (see [Forms](#forms) and
-[Island connection state](#island-connection-state)).
+[Island connection state](#island-connection-state)). Islands do not reconnect
+in either case after the server has closed the socket cleanly.
 
 Browsers run service workers only over HTTPS, or on `localhost`.
 
@@ -89,6 +91,15 @@ conn
 Mark the start URL (`/` unless you call `with_start_url`). If it is not
 saved, the installed app opens on the offline page when there is no network.
 
+**Route public pages outside the session pipeline.** `cacheable` saves nothing
+for a request that went through the usual `Session.load |> CSRF.ensure_token`:
+the first response sets a cookie, and every later request has a session with a
+CSRF token in it. `cacheable_trusted` is not the fix. It would save that
+visitor's CSRF token and signed-in layout for whoever uses the browser next.
+`seal` knows only `Bastion.Session`. If your app tells visitors apart in
+another way, such as a cookie of its own, do not call `cacheable` on a page
+that depends on it.
+
 ### Settings
 
 | Function | Default | Notes |
@@ -103,8 +114,10 @@ saved, the installed app opens on the offline page when there is no network.
 | `with_enabled(on)` | `true` | `false` removes an installed worker |
 
 The precache list is `/_bastion/pwa.js`, the URLs you give, and every file in
-`priv/static/assets/manifest.json` except source maps. An HTML URL in
-`with_precache` is not saved; the worker logs a console warning and goes on.
+`priv/static/assets/manifest.json` except source maps. A URL whose answer may
+not be saved, such as HTML or a file without `public` (see
+[Everything else](#everything-else)), is skipped; the worker logs a console
+warning and goes on.
 
 ### Routes
 
@@ -157,10 +170,13 @@ more.
 | No `Cache-Control` header contains `private` or `no-store` | |
 | No session was loaded, or it is empty | yes |
 | The request has no query string | yes |
+| The request has no `Authorization` header | yes |
 
 The server decides because a service worker cannot see `Set-Cookie`. A
 session cookie is sent only when the session changes, so `seal` also looks at
-the session itself. Anything in the session counts, a CSRF token included.
+the session itself. Anything in the session counts, a CSRF token included. It
+can look only at a session that was loaded on this request: a handler that
+never loads the session must not show anything that belongs to the visitor.
 
 ### `cacheable_trusted`
 
@@ -191,8 +207,10 @@ header. Everything else goes to the network as if there were no worker.
 
 1. It asks the network, with navigation preload where the browser has it.
 2. If there is a saved copy and no answer after 3000 ms, it shows the saved
-   copy. The answer, when it arrives, still updates the saved copy. If none
-   has arrived 3000 ms later, the worker sends a second `GET` for the page to
+   copy. The worker cannot tell a slow network from a slow server, so a page
+   that takes the server longer than that is shown from its saved copy too.
+   The answer, when it arrives, still updates the saved copy. If none has
+   arrived 3000 ms later, the worker sends a second `GET` for the page to
    update the copy.
 3. The visitor gets the server's response. The saved copy changes as follows:
 
@@ -211,7 +229,17 @@ whitespace, comments and a doctype comes before `<html`.
 
 The first page a visitor opens loads before the worker exists.
 `/_bastion/pwa.js` asks the worker to fetch and save that page and the
-stylesheets, scripts and images it loaded, under the same rules.
+stylesheets, scripts and images it loaded, and the fonts and other files its
+CSS loaded, under the same rules.
+
+**So a page that the worker does not control yet is requested twice**: once by
+the browser, and once more by the worker, with the visitor's cookies, after the
+page has loaded. Its assets are fetched again too, though a copy that is still
+fresh in the browser's HTTP cache is used instead of a request. This happens on
+every page with `head_tags`, marked or not, because the worker learns whether
+it may save a page from the second answer. It matters for a page that works
+once, such as one that uses up a token in its URL, and for view counters. Leave
+`head_tags` out of such a page.
 
 ### Everything else
 
@@ -221,20 +249,32 @@ stylesheets, scripts and images it loaded, under the same rules.
 | There is a saved copy that is not `immutable` | The network, raced against 3000 ms. No answer in time, or a failed request: the saved copy. A late answer still updates it |
 | There is no saved copy | The network |
 
-A response is saved when all of these hold: it is a 200 from the same origin,
-not redirected; `Cache-Control` has neither `private` nor `no-store`;
-`Content-Type` is not `text/html`; and it is `immutable` or the request is for
-a style, script, font or image. HTML is never stored as an asset.
+A response is saved when all of these hold:
+
+- It is a 200 from the same origin, not redirected.
+- `Cache-Control` has `public` or `immutable`, and neither `private` nor
+  `no-store`.
+- `Vary` names neither `Cookie` nor `Authorization`, and is not `*`.
+- `Content-Type` is not `text/html`. HTML is never stored as an asset.
+- It is `immutable`, or the request is for a style, script, font or image. When
+  the worker fetches the files of the first page itself, their `Content-Type`
+  decides instead.
+
+Precached URLs need the first four.
+
+**An app or proxy that serves its assets with a bare `max-age`, or with no
+`Cache-Control`, must add `public`**, or a saved page opens offline without
+them. `Static.serve` and Bastion's own scripts send it.
 
 On a stalled network a saved page with CSS that is not `immutable` can take
 about 6 seconds to paint: 3 for the page and 3 more for the stylesheet.
 Fingerprint your assets (`forge bastion.assets deploy`) to avoid the second
 wait.
 
-**Send `Cache-Control: private` or `no-store` on anything that belongs to one
-visitor**, such as an uploaded image or a generated script. The rules above do
-not look at cookies, so without that header the file is saved, and the next
-person to use the browser can get it.
+**Never send `public` or `immutable` on something that belongs to one
+visitor**, such as an uploaded image or a generated script. Assets are requested
+with the visitor's cookies, and the next person to use the browser can get what
+is saved. A file with no `Cache-Control` is not saved.
 
 ### Caches
 
@@ -245,8 +285,10 @@ person to use the browser can get it.
 | `bastion-pages` | Saved pages | 50 entries |
 
 The least recently written entry is dropped first. A file that is served from
-`bastion-assets` is written again, so files in daily use stay. A failed write
-(quota, `Vary: *`) is ignored. Lookups ignore `Vary`.
+`bastion-assets` is written again, so files in daily use stay. A failed write,
+such as one over the quota, is ignored, with one exception: when the offline
+page cannot be saved at installation, the worker does not install. Lookups
+ignore `Vary`.
 
 Assets are in one cache that outlives a deploy, because saved pages link the
 previous deploy's files.
@@ -267,7 +309,8 @@ own, call `with_offline_path` and serve the page yourself.
   only the page itself at install.
 
 The offline page is fetched again once each time the browser starts the
-worker, so a changed page reaches installed workers.
+worker, past the browser's HTTP cache, so a changed page reaches installed
+workers.
 
 ---
 
@@ -291,11 +334,18 @@ copy under `priv/static`, to get the new one.
 |---|---|
 | The request fails (offline, or the reply is lost) | A message; the input is kept; nothing is sent again |
 | Status 500 or above | A message; the response body is logged with `console.error` |
-| A redirect | Followed as a page load. The submit buttons stay disabled while it loads |
+| A redirect | The action's URL is loaded as a page, with `GET` (see below). The submit buttons stay disabled while it loads |
 | `method="get"` | Left to the browser: an ordinary navigation |
 | An action on another origin | Left to the browser |
 | No `method` attribute | Sent as a `POST` by the script |
 | Any other status, including 4xx validation errors | The reply replaces the form |
+
+**A redirect needs a `GET` route at the form's action.** The script sends the
+form with `redirect: "manual"`, and the browser then hides the redirect's
+`Location`. So the script loads the action's URL with `GET` instead of the
+redirect's target. Give that URL a `GET` route that leads where the redirect
+would, or that shows the result itself. This is as it was before offline
+support.
 
 A form is never queued or sent again. CSRF tokens expire, and replaying a
 login or an admin action later is wrong.
@@ -330,7 +380,8 @@ first child. It is removed at the next submit.
 `march-islands.js` puts the state of its socket on the root element,
 `<html data-bastion-connection="…">`, and fires `bastion:connection` on
 `document`, with `detail.state`, each time the state changes. This too applies
-to every app.
+to every app, except one with its own `priv/js/march-islands.js`, which is
+served in preference to the bundled file.
 
 | State | When |
 |---|---|
@@ -339,7 +390,8 @@ to every app.
 | `reconnecting` | The socket closed uncleanly and a retry is pending, or one is in progress |
 | `closed` | The server closed the socket cleanly. No retry |
 
-A page loaded while the browser is offline starts as `offline`.
+A page loaded while the browser is offline starts as `offline`. A page restored
+from the back/forward cache asks the browser again.
 
 The runtime reconnects at once, without waiting for the backoff timer:
 
@@ -390,8 +442,26 @@ development a worker can keep serving old files.
 **To remove it**, deploy with `with_enabled(cfg, false)` and keep the plug.
 `/sw.js` then serves a worker that deletes Bastion's caches and unregisters
 itself, `head_tags` returns `""`, and the other routes pass through. Leave it
-deployed long enough for returning visitors to pick it up. Removing the plug
-does not do this: the installed worker stays.
+deployed long enough for returning visitors to pick it up.
+
+Removing the plug without that deploy leaves the old worker installed in the
+browsers that have it. The site still works, as pages come from the network
+first. A saved copy is deleted when its page is visited and its handler no
+longer calls `cacheable`; `seal` sends the header with or without the plug. To
+clean up, add the plug again with `with_enabled(cfg, false)`.
+
+For an origin that stops using Bastion, serve this at `/sw.js`, with
+`Content-Type: application/javascript`. It is the worker that a disabled plug
+serves.
+
+```js
+self.addEventListener("install", () => self.skipWaiting());
+self.addEventListener("activate", (event) => {
+  event.waitUntil(caches.keys()
+    .then((names) => Promise.all(names.filter((n) => n.startsWith("bastion-")).map((n) => caches.delete(n))))
+    .then(() => self.registration.unregister()));
+});
+```
 
 **On iOS**, Safari can delete a site's saved data after about 7 days without a
 visit, unless the site is on the Home Screen. A Home Screen app keeps its own
@@ -401,8 +471,13 @@ saved data, separate from Safari's.
 
 ## Known limits
 
-- With `cacheable`, a page for a visitor with anything in the session is never
-  saved. Saving signed-in pages is not a feature.
+- With `cacheable`, a page is never saved when the session loaded on that
+  request has anything in it. Saving signed-in pages is not a feature.
+- Saved pages and files never expire by age. A new version of the worker does
+  not empty `bastion-pages` or `bastion-assets`; only the limits, a later answer
+  for the same URL, or a disabled plug removes an entry.
+- A saved file is replaced only by an answer that may be saved. If its URL later
+  answers 404 or `private`, the old copy stays.
 - A slow older reply can save a page again after a newer answer deleted it.
 - One precache URL that never answers delays the worker's installation.
 - After about 6 seconds without an answer, the worker sends a second `GET` for
@@ -416,8 +491,9 @@ saved data, separate from Safari's.
 
 Also not verified:
 
-- Safari's handling of a 304 for a saved page. The test is skipped in WebKit
-  under Playwright.
+- Three behaviours in Safari, whose tests are skipped in WebKit under
+  Playwright: a 304 keeps a page saved; a page rendered for a signed-in visitor
+  is never saved; and the offline page is saved as a signed-out visitor sees it.
 - That the generated scripts are byte for byte the same when built on Linux.
   Only macOS has been tried; the first CI run will show.
 
@@ -447,7 +523,8 @@ March and compiled to JavaScript.
 
 The rules modules are pure and are tested natively (`test/test_pwa_rules.march`,
 `test/test_form_rules.march`). The host modules are the only hand-written
-JavaScript.
+JavaScript in these three scripts. The worker that a disabled plug serves is
+JavaScript written by hand, as a string in `lib/pwa/pwa.march`.
 
 After editing any source:
 
@@ -477,9 +554,9 @@ change to a rule.
 
 | Script | Bytes | gzip -9 |
 |---|---|---|
-| `bastion-sw.js` | 142,779 | 20,154 |
-| `bastion-pwa.js` | 12,522 | 3,040 |
-| `form-enhance.js` | 38,558 | 7,528 |
+| `bastion-sw.js` | 146,220 | 20,654 |
+| `bastion-pwa.js` | 12,522 | 3,021 |
+| `form-enhance.js` | 38,911 | 7,602 |
 
 Without the stripping, the compiler's whole standard library is included: 415
 to 546 KB per script.
