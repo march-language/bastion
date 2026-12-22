@@ -141,25 +141,40 @@
   async function answerAsset(event) {
     const { request } = event;
     const saved = await lookup(ASSETS, request.url);
-    if (saved && isImmutable(saved)) return useSavedAsset(event, saved);
+    if (saved && isImmutable(saved)) {
+      event.waitUntil(renewAsset(request.url, saved));
+      return saved;
+    }
+    const network = fetch(request);
     try {
-      const response = await fetch(request);
-      const wanted = isImmutable(response) || ASSET_DESTINATIONS.includes(request.destination);
-      if (wanted && isPublic200(response)) {
-        event.waitUntil(tryStore(ASSETS, request.url, response.clone()));
+      const response = await (saved ? Promise.race([network, wait(SLOW_NETWORK_MS)]) : network);
+      if (response) {
+        event.waitUntil(updateAsset(request, response));
+        return response;
       }
-      return response;
+      // In this order, so that the late reply is what stays saved.
+      const renewed = renewAsset(request.url, saved);
+      event.waitUntil(renewed.then(() => network)
+        .then((late) => updateAsset(request, late)).catch(() => {}));
+      return saved;
     } catch (error) {
+      // Look again: another request may have saved it in the meantime.
       const latest = await lookup(ASSETS, request.url);
-      if (latest) return useSavedAsset(event, latest);
-      throw error;
+      if (!latest) throw error;
+      event.waitUntil(renewAsset(request.url, latest));
+      return latest;
     }
   }
 
+  /** Save the server's answer, if it may be saved. */
+  async function updateAsset(request, response) {
+    const wanted = isImmutable(response) || ASSET_DESTINATIONS.includes(request.destination);
+    if (wanted && isPublic200(response)) await tryStore(ASSETS, request.url, response.clone());
+  }
+
   /** Written again on every use, so files in daily use are dropped last. */
-  function useSavedAsset(event, saved) {
-    event.waitUntil(tryStore(ASSETS, event.request.url, saved.clone()));
-    return saved;
+  function renewAsset(url, saved) {
+    return tryStore(ASSETS, url, saved.clone());
   }
 
   // ── Fetching on our own ──────────────────────────────────────────

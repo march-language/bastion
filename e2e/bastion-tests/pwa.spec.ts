@@ -61,13 +61,13 @@ function savedPaths(page: Page, cacheName: string): Promise<string[]> {
   }, cacheName);
 }
 
-/** The body of a saved page, or null while it is not saved. */
-function savedBody(page: Page, path: string): Promise<string | null> {
-  return page.evaluate(async url => {
-    if (!(await caches.has('bastion-pages'))) return null;
-    const saved = await (await caches.open('bastion-pages')).match(url, { ignoreVary: true });
+/** The body saved for a path, or null while it is not saved. */
+function savedBody(page: Page, path: string, cacheName = 'bastion-pages'): Promise<string | null> {
+  return page.evaluate(async ([url, name]) => {
+    if (!(await caches.has(name))) return null;
+    const saved = await (await caches.open(name)).match(url, { ignoreVary: true });
     return saved ? saved.text() : null;
-  }, path);
+  }, [path, cacheName]);
 }
 
 function bastionCaches(page: Page): Promise<string[]> {
@@ -145,14 +145,18 @@ test('a page rendered for a signed-in visitor is never saved', async ({ page, ne
   await expectOfflinePage(page);
 });
 
-test('a stalled network shows the saved copy after 3 seconds, and its late reply is saved', async ({ page, network }) => {
+test('a stalled network shows the saved copy after 3 seconds, styled, and late replies are saved', async ({ page, network }) => {
   await savePublicPage(page, network);
   const before = await count(page);
+  // Mark the saved short.css, to see later that the server's reply replaced it.
+  await page.evaluate(async url => {
+    const css = 'body { background-color: rgb(4, 5, 6); } /* marked by the test */';
+    await (await caches.open('bastion-assets')).put(url, new Response(css, { headers: { 'Content-Type': 'text/css' } }));
+  }, SHORT_STYLE);
+  await page.waitForTimeout(2_000); // short.css is fresh in the HTTP cache for 1 s
 
   network.mode('hang');
   const start = Date.now();
-  // short.css stalls too. It is not immutable, so it waits for the network: the page
-  // is in the DOM, but the browser neither paints it nor fires `load` until then.
   await page.goto(`${network.url}/pwa/public`, { waitUntil: 'commit' });
   await expectSavedPublicPage(page);
   const elapsed = Date.now() - start;
@@ -161,11 +165,18 @@ test('a stalled network shows the saved copy after 3 seconds, and its late reply
   const shown = await count(page);
   expect(shown).toBeGreaterThanOrEqual(before);
 
+  // short.css is not immutable, so it gets 3 s of its own. It blocks painting until then.
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(4, 5, 6)', { timeout: 4_500 });
+  await expect.poll(() => page.evaluate(() => performance.getEntriesByName('first-contentful-paint').length),
+    { timeout: 1_000 }).toBe(1);
+
   network.mode('up');
   await expect.poll(async () => {
     const body = await savedBody(page, '/pwa/public');
     return Number(/id="count">(\d+)</.exec(body ?? '')?.[1]);
   }, { timeout: 10_000 }).toBeGreaterThan(shown);
+  await expect.poll(() => savedBody(page, SHORT_STYLE, 'bastion-assets')).not.toContain('marked by the test');
+  expect(await savedBody(page, SHORT_STYLE, 'bastion-assets')).toContain('rgb(4, 5, 6)');
 });
 
 test('the page comes from the server again when the network returns', async ({ page, network }) => {
