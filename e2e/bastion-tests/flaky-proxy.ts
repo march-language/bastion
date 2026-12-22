@@ -5,6 +5,8 @@ export type ProxyMode = 'up' | 'down' | 'hang';
 export interface FlakyProxy {
   url: string;
   mode(m: ProxyMode): void;
+  /** The status of every response the app has sent through the proxy, in order. */
+  statuses(): number[];
   close(): Promise<void>;
 }
 
@@ -21,12 +23,17 @@ export async function startProxy(targetPort: number): Promise<FlakyProxy> {
   let current: ProxyMode = 'up';
   // Each browser socket, and its socket to the app once there is one.
   const connections = new Map<Socket, Socket | undefined>();
+  const statuses: number[] = [];
 
   const forward = (client: Socket) => {
     let upstream = connections.get(client);
     if (!upstream) {
       const created = connect(targetPort, '127.0.0.1');
       created.on('error', () => client.destroy());
+      created.on('data', chunk => {
+        const status = /^HTTP\/1\.1 (\d{3})/.exec(chunk.toString('latin1'));
+        if (status) statuses.push(Number(status[1]));
+      });
       connections.set(client, created);
       upstream = created;
     }
@@ -76,6 +83,7 @@ export async function startProxy(targetPort: number): Promise<FlakyProxy> {
       else if (m === 'hang') connections.forEach((upstream, client) => stall(client, upstream));
       else for (const client of [...connections.keys()]) forward(client);
     },
+    statuses: () => [...statuses],
     close() {
       current = 'down';
       destroyAll();
