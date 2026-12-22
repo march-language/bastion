@@ -76,9 +76,10 @@ A saved copy is served with ` data-bastion-page="saved"` inserted into its `<htm
 | Request | Rule |
 |---|---|
 | A saved copy exists and is `immutable` | Serve it, no network |
-| Otherwise | Network. On failure: the saved copy, else the error |
+| A saved copy exists and is not `immutable` | Network, raced against 3000 ms. No answer in time, or a failure: the saved copy |
+| Otherwise | Network |
 
-A network response is saved when it is a 200 of type `basic`, its `Cache-Control` has no `private` or `no-store`, and either it is `immutable` or the request is for a style, script, font or image.
+A network response is saved when it is a 200 of type `basic`, its `Cache-Control` has no `private` or `no-store`, its `Content-Type` is not `text/html`, and either it is `immutable` or the request is for a style, script, font or image. HTML is never stored in `bastion-assets`; an HTML URL in the precache list is skipped with a console warning. The offline page and precache entries are fetched without credentials.
 
 **Caches**
 
@@ -312,7 +313,7 @@ The fixture config also precaches `/pwa/missing.css`, which is a 404.
 |---|---|---|
 | `fetch` rejects (offline, reply lost) | Full-page resubmit | Message; nothing resent |
 | Status 500 or above | Full-page resubmit | Message; nothing resent; the response body is logged with `console.error` |
-| `method="get"` form | Works only through the resubmit fallback, because `fetch` rejects a GET with a body | Fields go in the query string, no body |
+| `method="get"` form (explicit) | Works only through the resubmit fallback, because `fetch` rejects a GET with a body | Not enhanced: the browser submits it normally |
 | Action on another origin | Works only through the same fallback | Not enhanced: the browser submits it normally |
 
 - [ ] **Step 1: Write the failing tests.**
@@ -320,7 +321,7 @@ The fixture config also precaches `/pwa/missing.css`, which is a 404.
   - Browser, offline: load `/pwa/form`, fill it, switch to `down`, submit. The URL and field value are unchanged, the submit button is enabled, and one `[data-enhance-message][role=alert]` contains the network message. Submitting again still leaves one message. After `up`, one submit makes `/pwa/submits` read 1 and removes the message.
   - Browser, reply lost: a submit whose reply is dropped (Playwright's `route.fetch()` followed by `route.abort()`) leaves `/pwa/submits` at 1.
   - Browser, 502: a submit to `/pwa/submit?fail=1` leaves `/pwa/submits` at 1 and shows the server message.
-  - Browser, GET: submitting `/pwa/get-form` with a field `q=a b` shows `q=a+b` from `/pwa/echo` and no message.
+  - Browser, GET: submitting `/pwa/get-form` with a field `q=a b` navigates, by the browser's own submit, to `/pwa/echo`, which shows `q=a+b`; no message.
 - [ ] **Step 2: Run both suites.** Expected: FAIL.
 - [ ] **Step 3: Implement.** Treat only a rejected `fetch` or body read as a network failure, so that an error in `replaceTarget` is no longer mistaken for one. Add the message as the form's first child unless the event is cancelled, and remove any earlier message at the start of each submit. `form.submit()` is no longer called anywhere. Exact messages:
   - Network: "Couldn't reach the server, so this may not have been saved. Check your connection and try again."
@@ -388,9 +389,74 @@ The fixture config also precaches `/pwa/missing.css`, which is a 404.
 | Precached assets lived in the versioned cache | A deploy deleted them, leaving saved pages unstyled | Assets live in one unversioned cache |
 | Only `immutable` files were saved | Short-lived CSS and Bastion's own scripts were missing offline | Styles, scripts, fonts and images are saved too |
 | Saved pages were deleted on 404 and 410 | A page moved behind a login stayed available | Anything but a marked 200 or a 5xx deletes it |
-| Forms resubmitted on a network error or 5xx | A POST could be sent twice; removing only the first case would have broken GET forms | Never resubmitted; GET forms use the query string |
+| Forms resubmitted on a network error or 5xx | A POST could be sent twice; removing only the first case would have broken GET forms | Never resubmitted; GET forms are left to the browser |
 | The page asked the worker whether it was a saved copy | The worker forgets when the browser stops it | The worker writes the attribute into the saved HTML |
 | Eviction relied on `cache.keys()` order | Safari keeps the original position on rewrite | Entries are deleted before they are rewritten |
 | Tab return reconnected only if a retry was pending | iOS can leave a dead socket that looks open | Also after 30 s hidden, and on `pageshow` |
 | One test swapped the worker with `context.route` | No browser routes worker updates that way | A fixture switch serves a second config |
 | `--filter="IslandRuntime"` | Matched no test, so the step passed with nothing run | `--filter="bundled island runtime"` |
+| A saved subresource that was not `immutable` waited for the network | On a stalled network a saved page stayed unstyled | It is raced against 3000 ms |
+| The offline page and precache entries were fetched with cookies | The next user of the browser could see a signed-in visitor's page | Fetched without credentials |
+| Any saved response type could enter `bastion-assets` | A page could be stored without its mark | `text/html` is never an asset |
+| `data-enhance` GET forms were fetched with a query string | The reply replaced the form with a whole page and the address bar did not change | Explicit `method="get"` forms are left to the browser |
+| Browser scripts were hand-written JavaScript | The user asked for them to be written in March | Built from March by `scripts/build_march_js.py` (Tasks 8 and 9) |
+
+---
+
+### Task 8: Build the service worker from March
+
+Added after Task 6, at the user's request ("rewrite those js files as march code that gets built to js"). It runs before Task 7 so the docs describe the final build. Scope: the service worker only. `bastion-pwa.js` and `form-enhance.js` stay hand-written, because they load on every page and March's JS output for even a small module is about 430 KB.
+
+**What was measured first** (scratch spike, pinned toolchain `main-3e39526c`):
+- `march --target js -o out/x.mjs x.march` emits an ES module plus `march_runtime.mjs`. A 30-line module came to 347 KB + 81 KB (37 + 25 KB gzipped): the whole standard library is emitted.
+- `extern "./host.mjs" : Cap(IO.Foreign) do fn f(...) : T = "jsName" end` binds a JS module. A `blocking fn` extern is awaited, and every March function that reaches one becomes `async`.
+- A March closure passed to JS is an object, called as `f._0(f, arg)`.
+- The output ends with a top-level `await main();`. Chromium and Firefox refuse a service worker with top-level await; with that line changed to `main();` a module worker ran in Chromium, WebKit and Firefox.
+
+**Files:**
+- Create: `lib/pwa/pwa_rules.march` (`Bastion.PwaRules`: the pure decisions, compiled natively for tests and to JS for the worker), `test/test_pwa_rules.march`
+- Create: `priv/march/bastion_sw.march` (the worker's entry: registers handlers and drives each request), `priv/march/bastion_sw_host.mjs` (the only hand-written JavaScript: thin bindings to `caches`, `fetch`, timers, `clients`, `registration`, events)
+- Create: `scripts/build_sw.py` (compiles, post-processes, writes `priv/js/bastion-sw.js`; `--check` exits non-zero when the committed file is stale)
+- Modify: `priv/js/bastion-sw.js` becomes generated output with a "generated, do not edit" header; regenerate `lib/islands/island_runtime_js.march`; `.github/workflows/ci.yml` runs `scripts/build_sw.py --check`; `lib/pwa/pwa.march` only if `/sw.js` needs it (below)
+
+**Requirements:**
+- Every decision the worker makes is March: which requests it handles; what a server answer does to a saved page (save, keep, delete); whether an asset may be saved; whether a saved asset is served without the network; the marker inserted into a saved page; cache names, the 50 and 200 limits, the 3000 ms figure; what is precached. The host module makes no decisions: each export is one browser operation.
+- `/sw.js` stays one self-contained classic script if that can be done soundly (the build script joins the compiled module, the March runtime and the host module, removing `import`/`export` and the top-level `await`). If it cannot, serve a module worker whose imports are absolute `/_bastion/...` paths and register it with `type: "module"`; say which and why in the report.
+- `/sw.js` answers a conditional request with 304 (an `ETag` and `If-None-Match`), so a browser's update check does not download the file again. Test it in `test/test_pwa.march`.
+- The worker keeps no state in memory that a rule depends on.
+- The gate: every test in `e2e/bastion-tests/pwa.spec.ts` passes in Chromium and WebKit with no assertion changed or removed. The disabled worker stays the small hand-written string in `pwa.march`.
+- Report the size of `/sw.js`, raw and gzipped, before and after.
+
+- [ ] **Step 1:** Write `test/test_pwa_rules.march` (describes start with `Pwa`) for the pure rules, from the Worker rules section and the two later rulings (saved subresources get the 3000 ms limit; `text/html` is never an asset). Run: FAIL.
+- [ ] **Step 2:** Implement `Bastion.PwaRules`. Run: PASS.
+- [ ] **Step 3:** Write the worker entry, the host module and the build script; generate `priv/js/bastion-sw.js`; regenerate the embedded runtime.
+- [ ] **Step 4:** Run `forge check`, `forge test`, `npm run test:bastion`. Expected: PASS, same counts as before plus the new March tests.
+- [ ] **Step 5:** Commit `feat(pwa): build the service worker from March`.
+
+---
+
+### Task 9: Build the page script and the form script from March
+
+The user chose to port all three scripts. This task ports `bastion-pwa.js` and `form-enhance.js`, and makes the shared build remove code the scripts never reach, because these two load on every page.
+
+**Files:**
+- Create: `lib/view/form_rules.march` (`Bastion.FormRules`: the pure decisions of the form script), `test/test_form_rules.march`
+- Create: `priv/march/form_enhance.march`, `priv/march/form_enhance_host.mjs`, `priv/march/bastion_pwa.march`, `priv/march/bastion_pwa_host.mjs`
+- Rename: `scripts/build_sw.py` becomes `scripts/build_march_js.py`, building all three scripts; `--check` covers all three; update `.github/workflows/ci.yml`
+- Modify: `priv/js/form-enhance.js` and `priv/js/bastion-pwa.js` become generated output with a "generated, do not edit" header; regenerate `lib/islands/island_runtime_js.march`
+
+**Requirements:**
+- Behaviour is unchanged. The gate is every existing browser test, with no assertion changed or removed: `e2e/bastion-tests/pwa.spec.ts` in Chromium and WebKit, and any test in `e2e/tests` that loads either script.
+- Every decision is March: which forms are enhanced (explicit `method="get"` and cross-origin actions are left to the browser; no `method` is a POST), what counts as a redirect, a validation answer, a server failure or a network failure, the two exact messages, when the form is re-enabled, when the worker is registered and what the page asks it to save. Each host export is one browser operation.
+- Each output stays one self-contained classic script, loadable with a plain `<script src>` and allowed by the default CSP.
+- The build removes top-level declarations that the entry point cannot reach, for all three scripts, by following references from the entry point through the joined output. A wrongly removed declaration must fail the build or a test, not fail at run time in a browser: after stripping, the build checks that every identifier the kept code references at top level is still declared.
+- The name-clash guard, the argument check and the reproducibility rules of the worker build apply to all three.
+- No `else if` in new March; use the cond form of `match`.
+- Report, for each of the three scripts, the size raw and gzipped: hand-written, compiled before stripping, compiled after stripping. If a script loaded on every page is still above 20 KB gzipped, list what remains and why.
+
+- [ ] **Step 1:** Write `test/test_form_rules.march` (describes start with `Form rules`). Run: FAIL.
+- [ ] **Step 2:** Implement `Bastion.FormRules`. Run: PASS.
+- [ ] **Step 3:** Generalise the build script and add the stripping pass. Rebuild the worker with it: `npm run test:sw` and the worker browser tests still pass.
+- [ ] **Step 4:** Port the two scripts; regenerate.
+- [ ] **Step 5:** Run `forge check`, `forge test`, `npm test`, `npm run test:sw`, `npm run test:bastion`. Expected: PASS.
+- [ ] **Step 6:** Commit `feat(pwa): build the page and form scripts from March; strip unreached code`.

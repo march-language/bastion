@@ -4,6 +4,40 @@ All notable changes to Bastion are listed here, newest first.
 
 ## Unreleased
 
+- **Offline support (PWA), opt-in.** `Bastion.Pwa.plug` serves a web manifest,
+  a service worker, its registration script and an offline page. A page is
+  saved for offline use only when its handler calls `Bastion.Pwa.cacheable`
+  or `cacheable_trusted`, and `Bastion.Pwa.seal` (run by `BastionServer`)
+  agrees. An app that does not add the plug saves nothing. See
+  [specs/pwa.md](specs/pwa.md).
+- **Islands reconnect as soon as the network returns**, when the tab is shown
+  after 30 seconds or more hidden, and when the page comes back from the
+  back/forward cache. The state is on `<html data-bastion-connection>` and in
+  a `bastion:connection` event: `connected`, `offline`, `reconnecting` or
+  `closed`.
+- **`form-enhance.js` is served at `/_bastion/form-enhance.js`** by
+  `IslandAssets.plug`.
+- The service worker, the registration script and the form script are built
+  from March (`scripts/build_march_js.py`).
+
+### Behavior changes: enhanced forms
+
+These apply to every app that uses `data-enhance`, with or without
+`Bastion.Pwa`. An app that keeps its own `priv/js/form-enhance.js` keeps the
+old behavior until it removes the copy.
+
+| Case | Before | Now |
+|---|---|---|
+| The request fails (offline, reply lost) | Submitted again as a page load | A message; input kept; nothing sent again |
+| Status 500 or above | Submitted again as a page load | A message; nothing sent again; the body goes to the console, so the dev error overlay is not shown |
+| `method="get"` | Worked only through the resubmit | Left to the browser |
+| Action on another origin | Worked only through the resubmit | Left to the browser |
+| A redirect | Buttons enabled again at once | Buttons stay disabled while the next page loads |
+| Script loaded twice | Each form sent twice | Sent once |
+
+A form with no `method` is still sent as a POST by the script. A cancelable
+`bastion:form-error` event lets an app show its own message.
+
 - **`Static` keeps file contents in memory and sends precompressed files.** A
   file that has been read is served from memory (up to 4 MiB each, 64 MiB in
   all) while its size and modification time on disk stay the same, so a

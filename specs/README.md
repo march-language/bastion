@@ -42,6 +42,7 @@ Bastion occupies a similar space to Phoenix in the Elixir ecosystem — opiniona
 | [wasm-islands.md](wasm-islands.md) | Island architecture, declaring islands, SSR + hydration, island-to-island and island-to-server communication, WASM compilation pipeline |
 | [channels.md](channels.md) | WebSocket channel handlers, client-side channel usage in WASM islands, channel testing |
 | [js-interop.md](js-interop.md) | FFI layer (WASM → JS), built-in Cmd abstractions, JS dependencies and bundling, JS → WASM JSON messages |
+| [pwa.md](pwa.md) | Opt-in offline support: which pages are saved, the service worker's rules, forms and island reconnects when the network fails, how the browser scripts are built |
 
 ### Authentication and Security
 
