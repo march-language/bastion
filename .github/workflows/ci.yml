@@ -169,12 +169,12 @@ jobs:
           cache: npm
           cache-dependency-path: e2e/package-lock.json
 
-      - name: Test generated Bastion islands in Chromium
+      - name: Test a generated Bastion app in Chromium and WebKit
         if: runner.os == 'Linux'
         working-directory: e2e
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld
           npm ci
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps chromium webkit
           MARCH_WASM_CLANG=/usr/bin/clang npm run test:bastion
