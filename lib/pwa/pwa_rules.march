@@ -1,8 +1,9 @@
 -- lib/pwa/pwa_rules.march — Bastion.PwaRules: what the service worker decides.
 --
 -- Pure functions, compiled natively for test/test_pwa_rules.march and to
--- JavaScript for the worker, priv/march/bastion_sw.march.  Run
--- `python3 scripts/build_sw.py` after editing this file.
+-- JavaScript for the worker, priv/march/bastion_sw.march, and for the page
+-- script, priv/march/bastion_pwa.march.  Run `python3 scripts/build_march_js.py`
+-- after editing this file.
 
 mod Bastion.PwaRules do
 
@@ -15,6 +16,14 @@ mod Bastion.PwaRules do
     offline       : String,
     cache_control : String,
     content_type  : String
+  }
+
+  -- A file a page has loaded.  `initiator` is the browser's
+  -- PerformanceResourceTiming.initiatorType.
+  type LoadedFile = {
+    initiator : String,
+    origin    : String,
+    url       : String
   }
 
   type Handling = Untouched | AsPage | AsAsset
@@ -115,6 +124,20 @@ mod Bastion.PwaRules do
       "application/javascript", "application/x-javascript",
       "application/font", "application/x-font"
     ], fn prefix -> String.starts_with(mime, prefix))
+  end
+
+  doc """
+  The files the first page visited asks the worker to save, each once, given
+  what the page has loaded.  The worker was not there to see those requests.
+  """
+  fn first_page_assets(loaded : List(LoadedFile), page_origin : String) : List(String) do
+    List.reverse(List.fold_left(loaded, Nil, fn (urls, file) ->
+      if is_page_asset(file, page_origin) && !List.member(urls, file.url) do Cons(file.url, urls)
+      else urls end))
+  end
+
+  pfn is_page_asset(file : LoadedFile, page_origin : String) : Bool do
+    file.origin == page_origin && List.member(["link", "script", "css", "img"], file.initiator)
   end
 
   -- ── Caches ────────────────────────────────────────────────────────

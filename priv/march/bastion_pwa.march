@@ -1,0 +1,60 @@
+-- bastion_pwa.march — the page side of Bastion's offline support.
+--
+-- Registers the service worker, and asks it to save the first page visited,
+-- which loaded before there was a worker to see it.  bastion_sw.march receives
+-- the message.
+--
+-- scripts/build_march_js.py compiles this file to priv/js/bastion-pwa.js, which
+-- Bastion.Pwa serves at /_bastion/pwa.js.  Before editing, read the notes on the
+-- JavaScript target in bastion_sw.march.
+
+mod BastionPage do
+  needs IO.Foreign
+  needs IO.Foreign.Blocking
+
+  alias Bastion.PwaRules, as: Rules
+
+  resource Worker
+
+  -- What JavaScript code threw, kept whole to log it.
+  resource Thrown
+
+  extern "./bastion_pwa_host.mjs" : Cap(IO.Foreign) do
+    fn has_workers() : Bool = "hasWorkers"
+    fn has_controller() : Bool = "hasController"
+    fn ready_state() : String = "readyState"
+    fn run_now(work : () -> Unit) : Unit = "run"
+    fn run_on_load(work : () -> Unit) : Unit = "onLoad"
+    blocking fn try_register(work : () -> Unit) : Result(Unit, Thrown) = "attempt"
+    blocking fn register_worker(url : String) : Unit = "register"
+    fn log_warning(message : String, error : Thrown) : Unit = "warn"
+    blocking fn active_worker() : Worker = "activeWorker"
+    fn post_save(worker : Worker, kind : String, page : String, assets : List(String)) : Unit = "postSave"
+    fn page_url() : String = "pageUrl"
+    fn location_origin() : String = "pageOrigin"
+    fn loaded_files() : List(LoadedFile) = "loadedFiles"
+  end
+
+  -- `controlled` tells whether the worker already saw this page load.
+  pfn start_worker(controlled : Bool) : Unit do
+    match try_register(fn () -> register_worker("/sw.js")) do
+    Err(error) -> log_warning("[bastion] The service worker was not registered:", error)
+    Ok(_) -> if controlled do () else save_this_page() end
+    end
+  end
+
+  pfn save_this_page() : Unit do
+    let worker = active_worker()
+    let assets = Rules.first_page_assets(loaded_files(), location_origin())
+    post_save(worker, "bastion-save", page_url(), assets)
+  end
+
+  fn main() : Unit do
+    if has_workers() do
+      -- Asked now, because the worker may take control while the page loads.
+      let controlled = has_controller()
+      let work = fn () -> start_worker(controlled)
+      if ready_state() == "complete" do run_now(work) else run_on_load(work) end
+    else () end
+  end
+end

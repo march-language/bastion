@@ -1,6 +1,6 @@
 -- bastion_sw.march — Bastion's service worker for offline support.
 --
--- scripts/build_sw.py compiles this file to priv/js/bastion-sw.js, which
+-- scripts/build_march_js.py compiles this file to priv/js/bastion-sw.js, which
 -- Bastion.Pwa serves at /sw.js after one line that sets
 -- self.__BASTION_PWA = { version, offline, precache }.  What may be saved and
 -- shown is decided in lib/pwa/pwa_rules.march; this file carries it out.
@@ -23,7 +23,7 @@
 --   same name, in every module it compiles.  An extern is used in the local's
 --   place: one called `version` broke Rules.shell_cache.  And where the function
 --   is async, private or not, mentioning the local makes that code async too.
---   So the functions here need names that no local has.  build_sw.py checks.
+--   So the functions here need names that no local has.  build_march_js.py checks.
 -- - Give an extern that does something an argument.  Without one, the call is
 --   dropped when its result is unused, and a `blocking raises` one compiles to
 --   a syntax error.

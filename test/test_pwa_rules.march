@@ -183,4 +183,29 @@ mod TestPwaRules do
     end
   end
 
+  pfn loaded(initiator : String, origin : String, path : String) : LoadedFile do
+    { initiator: initiator, origin: origin, url: origin ++ path }
+  end
+
+  describe "Pwa rules: the first page's assets" do
+    test "are its styles, scripts, fonts and images from this origin, each once" do
+      let own = "https://a.test"
+      let files = [
+        loaded("link", own, "/a.css"),
+        loaded("script", own, "/a.js"),
+        loaded("css", own, "/a.woff2"),
+        loaded("img", own, "/a.png"),
+        loaded("fetch", own, "/data"),
+        loaded("xmlhttprequest", own, "/data"),
+        loaded("beacon", own, "/log"),
+        loaded("img", "https://b.test", "/b.png"),
+        loaded("css", own, "/a.css"),
+        loaded("link", own, "/b.css")
+      ]
+      assert Bastion.PwaRules.first_page_assets(files, own)
+        == [own ++ "/a.css", own ++ "/a.js", own ++ "/a.woff2", own ++ "/a.png", own ++ "/b.css"]
+      assert Bastion.PwaRules.first_page_assets(Nil, own) == Nil
+    end
+  end
+
 end

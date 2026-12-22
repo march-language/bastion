@@ -112,11 +112,12 @@ jobs:
       - name: Build
         run: forge build
 
-      # priv/js/bastion-sw.js is compiled from March and committed. The second
-      # command compares what it does with a reference worker; it needs only Node.
-      - name: Check the service worker against its March source and the reference
+      # priv/js/bastion-sw.js, bastion-pwa.js and form-enhance.js are compiled from
+      # March and committed. The second command compares what the service worker
+      # does with a reference worker; it needs only Node.
+      - name: Check the browser scripts against their March source and the reference
         run: |
-          python3 scripts/build_sw.py --check
+          python3 scripts/build_march_js.py --check
           npm --prefix e2e run test:sw
 
       - name: Check an app that configures logging

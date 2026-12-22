@@ -2,7 +2,7 @@
 //
 // Each export is one operation and decides nothing; what to do, and when, is in
 // bastion_sw.march and lib/pwa/pwa_rules.march. After editing, run
-// `python3 scripts/build_sw.py`.
+// `python3 scripts/build_march_js.py`.
 //
 // A March closure is called as f._0(f, ...args). It returns a promise when it
 // waits for something. March awaits the exports declared `blocking` in the
