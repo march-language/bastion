@@ -426,10 +426,10 @@ test.describe('enhanced forms', () => {
     expect(await submits(request)).toBe('1');
   });
 
-  for (const [kind, method] of [['a GET form', 'get'], ['a form with no method', null]]) {
-    test(`${kind} is submitted by the browser`, async ({ page, network }) => {
+  for (const method of ['get', 'GET']) {
+    test(`a form with method="${method}" is submitted by the browser`, async ({ page, network }) => {
       await page.goto(`${network.url}/pwa/get-form`);
-      if (method === null) await page.locator('form').evaluate(form => form.removeAttribute('method'));
+      await page.locator('form').evaluate((form, value) => form.setAttribute('method', value), method);
       await page.getByRole('textbox', { name: 'Query' }).fill('a b');
       await page.getByRole('button', { name: 'Search' }).click();
       await expect(page).toHaveURL(`${network.url}/pwa/echo?q=a+b`);
@@ -437,6 +437,20 @@ test.describe('enhanced forms', () => {
       await expect(message(page)).toHaveCount(0);
     });
   }
+
+  test('a form with no method is posted by the script', async ({ page, network, request }) => {
+    await page.goto(`${network.url}/pwa/form`);
+    await page.locator('form').evaluate(form => form.removeAttribute('method'));
+    await note(page).fill('private');
+    const sent = page.waitForRequest(r => r.url().includes('/pwa/submit'));
+    await save(page).click();
+    const post = await sent;
+    expect(post.method()).toBe('POST');
+    expect(post.headers()['x-bastion-enhance']).toBe('1');
+    await expect(page.locator('#submitted')).toBeVisible();
+    await expect(page).toHaveURL(`${network.url}/pwa/form`);
+    expect(await submits(request)).toBe('1');
+  });
 
   test('the form stays disabled while a redirect loads', async ({ page, network, request }) => {
     await page.goto(`${network.url}/pwa/form`);

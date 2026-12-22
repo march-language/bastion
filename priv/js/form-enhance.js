@@ -17,9 +17,8 @@
  * detail { reason: "network" | "server", status } (status is 0 for "network").
  * Call preventDefault() on it to show your own message instead.
  *
- * Only forms that send data are enhanced.  A method="get" form (or one with no
- * method, which means the same) and a form whose action is on another origin
- * are left to the browser.
+ * A form with method="get" and a form whose action is on another origin are
+ * left to the browser.  A form with no method attribute is sent as a POST.
  *
  * Bastion serves this file at /_bastion/form-enhance.js:
  *
@@ -77,8 +76,9 @@
     if (!form.hasAttribute(ENHANCE_ATTR)) return;
 
     // A GET form is a navigation: its reply is a whole page, and the address
-    // bar should show the query.  Leave it to the browser.
-    const method = (form.getAttribute("method") || "get").toUpperCase();
+    // bar should show the query.  Leave it to the browser.  No method means
+    // POST here, unlike plain HTML, so that fields never move into the URL.
+    const method = (form.getAttribute("method") || "post").toUpperCase();
     if (method === "GET") return;
 
     const action = form.getAttribute("action") || window.location.pathname;
