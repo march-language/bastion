@@ -45,6 +45,7 @@ mod PwaFixture do
     Vault.set(t, "login_wall", 0)
     Vault.set(t, "version_2", 0)
     Vault.set(t, "disable", 0)
+    Vault.set(t, "freeze", 0)
     Vault.set(t, "submits", 0)
   end
 
@@ -55,6 +56,7 @@ mod PwaFixture do
     ("login_wall", "1") -> turn_on("login_wall")
     ("version", "2")    -> turn_on("version_2")
     ("disable", "1")    -> turn_on("disable")
+    ("freeze", "1")     -> turn_on("freeze")
     _                   -> ()
     end
   end
@@ -111,8 +113,8 @@ mod PwaFixture do
   -- ── Pages ─────────────────────────────────────────────────────────
 
   -- Must not load a session: this is the page that may be saved.
-  -- The count is in the body, so every request gets a new ETag and a 200; the
-  -- 304 branch is only reached by "If-None-Match: *".
+  -- The count is in the body, so every request gets a new ETag and a 200.
+  -- "freeze" holds the count, so that a conditional request gets a 304.
   pfn public_page(conn : Conn, head : String) : Conn do
     if is_on("gone") do
       html(conn, 404, page(head, "<h1>Gone</h1>"))
@@ -121,7 +123,8 @@ mod PwaFixture do
       |> HttpServer.put_resp_header("location", "/pwa/unmarked")
       |> HttpServer.send_resp(302, "")
     else
-      let count = Vault.incr(table(), "renders", 1)
+      let count = if is_on("freeze") do Vault.get_or(table(), "renders", 0)
+        else Vault.incr(table(), "renders", 1) end
       let styles = "\n<link rel=\"stylesheet\" href=\"/pwa/style-aaaaaaaa.css\">"
         ++ "\n<link rel=\"stylesheet\" href=\"/pwa/short.css\">"
       let body = page(head ++ styles,

@@ -24,3 +24,21 @@ test('the proxy forwards when up and fails page loads when down', async ({ page,
   network.mode('down');
   await expect(page.goto(`${network.url}/pwa/public`)).rejects.toThrow();
 });
+
+test('a frozen page answers a conditional request with 304', async ({ request }) => {
+  await request.get('/pwa/state?freeze=1');
+  const first = await request.get('/pwa/public');
+  expect(first.status()).toBe(200);
+  expect(first.headers()['bastion-offline']).toBe('cache');
+  const etag = first.headers()['etag'];
+  expect(etag).toBeTruthy();
+
+  const second = await request.get('/pwa/public', { headers: { 'If-None-Match': etag } });
+  expect(second.status()).toBe(304);
+  expect(second.headers()['bastion-offline']).toBe('cache');
+
+  await request.get('/pwa/state?reset=1');
+  const third = await (await request.get('/pwa/public')).text();
+  const fourth = await (await request.get('/pwa/public')).text();
+  expect(fourth).not.toBe(third);
+});
