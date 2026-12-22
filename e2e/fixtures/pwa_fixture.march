@@ -46,6 +46,7 @@ mod PwaFixture do
     Vault.set(t, "version_2", 0)
     Vault.set(t, "disable", 0)
     Vault.set(t, "freeze", 0)
+    Vault.set(t, "own_offline", 0)
     Vault.set(t, "submits", 0)
   end
 
@@ -57,15 +58,17 @@ mod PwaFixture do
     ("version", "2")    -> turn_on("version_2")
     ("disable", "1")    -> turn_on("disable")
     ("freeze", "1")     -> turn_on("freeze")
+    ("own_offline", "1") -> turn_on("own_offline")
     _                   -> ()
     end
   end
 
   -- ── Plug ──────────────────────────────────────────────────────────
 
+  -- /pwa/missing.css is a 404 and /pwa/unmarked is HTML: neither may be saved.
   pfn config() : PwaConfig do
     Bastion.Pwa.config("PWA Fixture", "Fixture")
-    |> Bastion.Pwa.with_precache(["/pwa/style-aaaaaaaa.css", "/pwa/missing.css"])
+    |> Bastion.Pwa.with_precache(["/pwa/style-aaaaaaaa.css", "/pwa/missing.css", "/pwa/unmarked"])
   end
 
   doc "Serve the fixture and PWA routes; pass every other request to `handler`."
@@ -73,13 +76,15 @@ mod PwaFixture do
     let cfg       = config()
     let normal    = Bastion.Pwa.plug(cfg)
     let version_2 = Bastion.Pwa.plug(Bastion.Pwa.with_precache(cfg, ["/css/app.css"]))
+    let own_offline = Bastion.Pwa.plug(Bastion.Pwa.with_offline_path(cfg, "/pwa/offline"))
     let disabled  = Bastion.Pwa.plug(Bastion.Pwa.with_enabled(cfg, false))
     let head      = Bastion.Pwa.head_tags(cfg)
     fn conn -> do
       let c = if HttpServer.path(conn) != "/sw.js" do normal(conn)
         else if is_on("disable") do disabled(conn)
         else if is_on("version_2") do version_2(conn)
-        else normal(conn) end end end
+        else if is_on("own_offline") do own_offline(conn)
+        else normal(conn) end end end end
       if HttpServer.halted(c) do c
       else
         let c = route(c, head)
@@ -96,6 +101,7 @@ mod PwaFixture do
     "/pwa/short.css"          ->
       css(conn, "public, max-age=1", "body { background-color: rgb(4, 5, 6); }")
     "/pwa/signed-in"          -> signed_in_page(conn, head)
+    "/pwa/offline"            -> own_offline_page(conn, head)
     "/pwa/unmarked"           -> html(conn, 200, page(head, "<h1>Unmarked</h1>"))
     "/pwa/state"              ->
       let _ = List.map(Request.query_params(conn), fn param -> apply_switch(param))
@@ -150,13 +156,23 @@ mod PwaFixture do
       Some("1") -> Bastion.Session.put(loaded, "name", visitor_name)
       _         -> loaded
       end
-    let name = match Bastion.Session.get(c, "name") do
+    c
+    |> Bastion.Pwa.cacheable()
+    |> html(200, page(head, "<h1>Signed in</h1>\n" ++ name_line(c)))
+  end
+
+  -- An app's own offline page, in a layout that shows who is signed in.
+  pfn own_offline_page(conn : Conn, head : String) : Conn do
+    let c = Bastion.Session.load(conn, session_secret)
+    html(c, 200, page(head, "<h1>Own offline page</h1>\n" ++ name_line(c)))
+  end
+
+  pfn name_line(conn : Conn) : String do
+    let name = match Bastion.Session.get(conn, "name") do
       Some(n) -> n
       None    -> "nobody"
       end
-    c
-    |> Bastion.Pwa.cacheable()
-    |> html(200, page(head, "<h1>Signed in</h1>\n<p id=\"name\">" ++ Bastion.Html.escape(name) ++ "</p>"))
+    "<p id=\"name\">" ++ Bastion.Html.escape(name) ++ "</p>"
   end
 
   pfn form_head(head : String) : String do

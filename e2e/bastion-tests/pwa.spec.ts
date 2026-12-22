@@ -280,3 +280,37 @@ test('only the 50 most recently written pages are kept', async ({ page, network 
     return [paths.length, paths[0], paths[paths.length - 1]];
   }).toEqual([50, '/pwa/filler-1', '/pwa/public']);
 });
+
+test('the offline page is saved as a signed-out visitor sees it', async ({ page, network, request, browserName }) => {
+  test.skip(browserName === 'webkit', 'WebKit drops the Secure session cookie on http://localhost');
+  await request.get('/pwa/state?own_offline=1');
+  // Signed in before the worker is installed, which is when it saves the offline page.
+  await page.goto(`${network.url}/pwa/signed-in?login=1`);
+  await workerReady(page);
+  await page.goto(`${network.url}/pwa/offline`);
+  await expect(page.locator('#name')).toHaveText('Ada');
+
+  network.mode('down');
+  await page.goto(`${network.url}/pwa/never-saved`);
+  await expect(page.getByRole('heading', { name: 'Own offline page' })).toBeVisible();
+  await expect(page.locator('#name')).toHaveText('nobody');
+});
+
+test('HTML is never saved as an asset', async ({ page, network }) => {
+  await savePublicPage(page, network);
+  // One answer is HTML and the other CSS. Once the CSS is saved, the HTML,
+  // requested before it, has been dealt with too.
+  await page.evaluate(async urls => {
+    for (const href of urls) {
+      const link = Object.assign(document.createElement('link'), { rel: 'stylesheet', href });
+      await new Promise(resolve => {
+        link.onload = link.onerror = resolve;
+        document.head.append(link);
+      });
+    }
+  }, ['/pwa/unmarked?as=style', `${SHORT_STYLE}?after`]);
+  await expect.poll(() => savedPaths(page, 'bastion-assets')).toContain(`${SHORT_STYLE}?after`);
+
+  // /pwa/unmarked is also in the fixture's precache list.
+  expect((await savedPaths(page, 'bastion-assets')).filter(path => path.startsWith('/pwa/unmarked'))).toEqual([]);
+});

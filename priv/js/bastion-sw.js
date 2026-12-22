@@ -69,8 +69,11 @@
   const isPlain200 = (response) =>
     response.status === 200 && response.type === "basic" && !response.redirected;
 
-  const isPublic200 = (response) =>
-    isPlain200(response) && !/private|no-store/i.test(header(response, "Cache-Control"));
+  // HTML is saved only as a page, and only when the server marked it.
+  const isSavableAsset = (response) =>
+    isPlain200(response)
+    && !/private|no-store/i.test(header(response, "Cache-Control"))
+    && !/^\s*text\/html/i.test(header(response, "Content-Type"));
 
   // ── Pages ────────────────────────────────────────────────────────
 
@@ -169,7 +172,7 @@
   /** Save the server's answer, if it may be saved. */
   async function updateAsset(request, response) {
     const wanted = isImmutable(response) || ASSET_DESTINATIONS.includes(request.destination);
-    if (wanted && isPublic200(response)) await tryStore(ASSETS, request.url, response.clone());
+    if (wanted && isSavableAsset(response)) await tryStore(ASSETS, request.url, response.clone());
   }
 
   /** Written again on every use, so files in daily use are dropped last. */
@@ -179,15 +182,19 @@
 
   // ── Fetching on our own ──────────────────────────────────────────
 
+  // Without cookies: whoever uses this browser next will see this page.
   async function saveOfflinePage() {
-    const response = await fetch(offline, { cache: "no-cache" });
+    const response = await fetch(offline, { cache: "no-cache", credentials: "omit" });
     if (!isPlain200(response)) throw new Error(`${offline} answered ${response.status}`);
     await store(SHELL, offline, response);
   }
 
   async function precacheAsset(url) {
-    const response = await fetch(url);
-    if (!isPublic200(response)) throw new Error(`cannot save an answer with status ${response.status}`);
+    const response = await fetch(url, { credentials: "omit" });
+    if (!isSavableAsset(response)) {
+      const type = header(response, "Content-Type");
+      throw new Error(`cannot save an answer with status ${response.status} and type "${type}"`);
+    }
     await store(ASSETS, url, response);
   }
 
@@ -200,7 +207,7 @@
     // This request has no destination to go by. A <link> may also be a
     // prefetched page, which must not be saved here.
     const wanted = isImmutable(response) || ASSET_TYPES.test(header(response, "Content-Type"));
-    if (wanted && isPublic200(response)) await tryStore(ASSETS, url, response);
+    if (wanted && isSavableAsset(response)) await tryStore(ASSETS, url, response);
   }
 
   // ── Events ───────────────────────────────────────────────────────
