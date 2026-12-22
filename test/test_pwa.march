@@ -9,6 +9,7 @@ mod TestPwa do
   import Bastion.Session
   import Bastion.Test.Conn
   import BastionServer
+  import IslandRuntimeJs
 
   pfn secret() : String do
     "test-secret-key-base-for-pwa-tests"
@@ -146,6 +147,188 @@ mod TestPwa do
       let finished = run_after_send(conn)
       assert HttpServer.get_resp_header(finished, "set-cookie") != None
       assert offline_header(finished) == None
+    end
+  end
+
+  pfn base_cfg() : PwaConfig do
+    Bastion.Pwa.config("My App", "App")
+  end
+
+  pfn serve(cfg : PwaConfig, method : String, path : String) : Conn do
+    let pwa = Bastion.Pwa.plug(cfg)
+    pwa(Bastion.Test.Conn.build_conn(method, path))
+  end
+
+  pfn header(conn : Conn, name : String) : Option(String) do
+    HttpServer.get_resp_header(conn, name)
+  end
+
+  pfn assert_route(path : String, content_type : String, cache_control : String) do
+    let conn = serve(base_cfg(), "GET", path)
+    assert HttpServer.halted(conn)
+    assert HttpServer.status(conn) == 200
+    assert header(conn, "content-type") == Some(content_type)
+    assert header(conn, "cache-control") == Some(cache_control)
+  end
+
+  pfn parsed(text : String) : JsonValue do
+    match Json.parse(text) do
+    Ok(json) -> json
+    Err(_) -> Null
+    end
+  end
+
+  -- The settings object on the worker's first line.
+  pfn worker_settings(cfg : PwaConfig) : JsonValue do
+    let js = Bastion.Pwa.worker_js(cfg)
+    let first = match String.split_first(js, ";\n") do
+      Some((line, _)) -> line
+      None -> ""
+      end
+    parsed(String.replace(first, "self.__BASTION_PWA = ", ""))
+  end
+
+  pfn worker_version(cfg : PwaConfig) : String do
+    match Json.get(worker_settings(cfg), "version") do
+    Some(JsonValue.Str(v)) -> v
+    _ -> ""
+    end
+  end
+
+  pfn precache(cfg : PwaConfig) : List(JsonValue) do
+    match Json.get(worker_settings(cfg), "precache") do
+    Some(JsonValue.Array(urls)) -> urls
+    _ -> Nil
+    end
+  end
+
+  pfn precaches(cfg : PwaConfig, url : String) : Bool do
+    List.any(precache(cfg), fn u -> u == JsonValue.Str(url))
+  end
+
+  describe "Pwa routes" do
+    test "the manifest" do
+      assert_route("/manifest.webmanifest", "application/manifest+json", "public, max-age=3600")
+    end
+    test "the service worker" do
+      assert_route("/sw.js", "application/javascript", "no-cache")
+      assert HttpServer.resp_body(serve(base_cfg(), "GET", "/sw.js")) == Bastion.Pwa.worker_js(base_cfg())
+    end
+    test "the registration script" do
+      assert_route("/_bastion/pwa.js", "application/javascript", "public, max-age=3600")
+      assert HttpServer.resp_body(serve(base_cfg(), "GET", "/_bastion/pwa.js")) == IslandRuntimeJs.bastion_pwa()
+    end
+    test "the offline page" do
+      assert_route("/_bastion/offline", "text/html; charset=utf-8", "no-cache")
+      let body = HttpServer.resp_body(serve(Bastion.Pwa.with_start_url(base_cfg(), "/home?a=1&b=\"2\""), "GET", "/_bastion/offline"))
+      assert String.contains(body, "<title>You're offline</title>")
+      assert String.contains(body, "<h1>You're offline</h1>")
+      assert String.contains(body, "This page hasn't been saved on this device. Check your connection and try again.")
+      assert String.contains(body, "href=\"/home?a=1&amp;b=&quot;2&quot;\"")
+      assert !String.contains(body, "<style")
+      assert !String.contains(body, "<script")
+    end
+    test "other methods and paths pass through" do
+      assert !HttpServer.halted(serve(base_cfg(), "POST", "/sw.js"))
+      assert !HttpServer.halted(serve(base_cfg(), "GET", "/other"))
+    end
+  end
+
+  describe "Pwa manifest" do
+    test "has the defaults" do
+      let json = parsed(Bastion.Pwa.manifest_json(base_cfg()))
+      assert Json.get(json, "name") == Some(JsonValue.Str("My App"))
+      assert Json.get(json, "short_name") == Some(JsonValue.Str("App"))
+      assert Json.get(json, "start_url") == Some(JsonValue.Str("/"))
+      assert Json.get(json, "scope") == Some(JsonValue.Str("/"))
+      assert Json.get(json, "display") == Some(JsonValue.Str("standalone"))
+      assert Json.get(json, "theme_color") == Some(JsonValue.Str("#ffffff"))
+      assert Json.get(json, "background_color") == Some(JsonValue.Str("#ffffff"))
+      assert Json.get(json, "icons") == Some(JsonValue.Array(Nil))
+    end
+    test "carries colors, start URL and icons in order" do
+      let cfg = base_cfg()
+        |> Bastion.Pwa.with_colors("#111111", "#222222")
+        |> Bastion.Pwa.with_start_url("/home")
+        |> Bastion.Pwa.with_icon("/a.png", "192x192", "image/png")
+        |> Bastion.Pwa.with_icon("/b.svg", "any", "image/svg+xml")
+      let json = parsed(Bastion.Pwa.manifest_json(cfg))
+      assert Json.get(json, "start_url") == Some(JsonValue.Str("/home"))
+      assert Json.get(json, "theme_color") == Some(JsonValue.Str("#111111"))
+      assert Json.get(json, "background_color") == Some(JsonValue.Str("#222222"))
+      let icon_a = JsonValue.Object([("src", JsonValue.Str("/a.png")), ("sizes", JsonValue.Str("192x192")), ("type", JsonValue.Str("image/png"))])
+      let icon_b = JsonValue.Object([("src", JsonValue.Str("/b.svg")), ("sizes", JsonValue.Str("any")), ("type", JsonValue.Str("image/svg+xml"))])
+      assert Json.get(json, "icons") == Some(JsonValue.Array([icon_a, icon_b]))
+    end
+    test "a name with a quote and < survives the round trip" do
+      let name = "The \"best\" <app> ever made"
+      let json = parsed(Bastion.Pwa.manifest_json(Bastion.Pwa.config(name, "a\"<")))
+      assert Json.get(json, "name") == Some(JsonValue.Str(name))
+      assert Json.get(json, "short_name") == Some(JsonValue.Str("a\"<"))
+    end
+  end
+
+  describe "Pwa worker" do
+    test "starts with its settings and ends with the bundled worker" do
+      let js = Bastion.Pwa.worker_js(base_cfg())
+      assert String.starts_with(js, "self.__BASTION_PWA = {\"version\":")
+      assert String.ends_with(js, ";\n" ++ IslandRuntimeJs.bastion_sw())
+      assert Json.get(worker_settings(base_cfg()), "offline") == Some(JsonValue.Str("/_bastion/offline"))
+    end
+    test "the version is 8 hex digits, stable, and follows the precache list and offline path" do
+      let version = worker_version(base_cfg())
+      assert String.byte_size(version) == 8
+      assert worker_version(base_cfg()) == version
+      assert worker_version(Bastion.Pwa.with_precache(base_cfg(), ["/x.css"])) != version
+      assert worker_version(Bastion.Pwa.with_offline_path(base_cfg(), "/offline")) != version
+    end
+    test "precaches the registration script and configured URLs" do
+      assert precaches(base_cfg(), "/_bastion/pwa.js")
+      let cfg = base_cfg()
+        |> Bastion.Pwa.with_precache(["/x.css"])
+        |> Bastion.Pwa.with_precache(["/y.js"])
+      assert precaches(cfg, "/_bastion/pwa.js")
+      assert precaches(cfg, "/x.css")
+      assert precaches(cfg, "/y.js")
+    end
+    test "asset manifest values become URLs, without source maps" do
+      let text = "{\"app.js\":\"app-1a2b.js\",\"app.js.map\":\"app-1a2b.js.map\",\"app.css\":\"app-3c4d.css\"}"
+      assert Bastion.Pwa.asset_urls(text, "/static") == ["/static/app-1a2b.js", "/static/app-3c4d.css"]
+    end
+    test "unusable asset manifest text adds nothing" do
+      assert Bastion.Pwa.asset_urls("", "/assets") == Nil
+      assert Bastion.Pwa.asset_urls("not json", "/assets") == Nil
+      assert Bastion.Pwa.asset_urls("[\"a.js\"]", "/assets") == Nil
+      assert Bastion.Pwa.asset_urls("{\"a\":1}", "/assets") == Nil
+    end
+  end
+
+  describe "Pwa head tags" do
+    test "links the manifest, theme color and registration script" do
+      let tags = Bastion.Pwa.head_tags(Bastion.Pwa.with_colors(base_cfg(), "\"><x>", "#000000"))
+      assert String.contains(tags, "<link rel=\"manifest\" href=\"/manifest.webmanifest\">")
+      assert String.contains(tags, "<meta name=\"theme-color\" content=\"&quot;&gt;&lt;x&gt;\">")
+      assert String.contains(tags, "<script src=\"/_bastion/pwa.js\" defer></script>")
+    end
+  end
+
+  describe "Pwa disabled" do
+    test "/sw.js serves a worker that removes itself" do
+      let conn = serve(Bastion.Pwa.with_enabled(base_cfg(), false), "GET", "/sw.js")
+      assert HttpServer.status(conn) == 200
+      assert header(conn, "cache-control") == Some("no-cache")
+      let body = HttpServer.resp_body(conn)
+      assert String.contains(body, "skipWaiting()")
+      assert String.contains(body, "startsWith(\"bastion-\")")
+      assert String.contains(body, "self.registration.unregister()")
+      assert !String.contains(body, "fetch")
+    end
+    test "head tags are empty and the other routes pass through" do
+      let cfg = Bastion.Pwa.with_enabled(base_cfg(), false)
+      assert Bastion.Pwa.head_tags(cfg) == ""
+      assert !HttpServer.halted(serve(cfg, "GET", "/manifest.webmanifest"))
+      assert !HttpServer.halted(serve(cfg, "GET", "/_bastion/pwa.js"))
+      assert !HttpServer.halted(serve(cfg, "GET", "/_bastion/offline"))
     end
   end
 

@@ -5,8 +5,15 @@
 -- decision is made by seal/1 on the finished response (BastionServer calls it
 -- after the after-send hooks, so it sees the session cookie).  seal/1 is the
 -- only code that sends "Bastion-Offline: cache".
+--
+-- plug/1 serves the web manifest, the service worker, its registration script
+-- and the offline page:
+--
+--   HttpServer.new(4000)
+--   |> HttpServer.plug(Bastion.Pwa.plug(Bastion.Pwa.config("My App", "App")))
 
 mod Bastion.Pwa do
+  needs IO.FileRead
   needs IO.Process
   needs IO.Random
 
@@ -14,9 +21,271 @@ mod Bastion.Pwa do
   needs IO.NetListen
   import HttpServer
   import Bastion.Session
+  import IslandRuntimeJs
 
   let offline_assign = "_pwa_offline"
   let offline_header = "bastion-offline"
+
+  ptype PwaFields = {
+    name        : String,
+    short_name  : String,
+    theme       : String,
+    background  : String,
+    icons       : List((String, String, String)),
+    start_url   : String,
+    precache    : List(String),
+    assets_url  : String,
+    offline     : String,
+    enabled     : Bool
+  }
+
+  opaque type PwaConfig = PwaConfig(PwaFields)
+
+  -- ── Config ────────────────────────────────────────────────────────
+
+  doc """
+  The settings for an installable app with this name and short name.  The
+  other values have defaults; change them with the with_* functions.
+
+      Bastion.Pwa.config("My App", "App")
+      |> Bastion.Pwa.with_icon("/icon-192.png", "192x192", "image/png")
+  """
+  fn config(name : String, short_name : String) : PwaConfig do
+    PwaConfig({
+      name: name,
+      short_name: short_name,
+      theme: "#ffffff",
+      background: "#ffffff",
+      icons: Nil,
+      start_url: "/",
+      precache: Nil,
+      assets_url: "/assets",
+      offline: "/_bastion/offline",
+      enabled: true
+    })
+  end
+
+  pfn fields(cfg : PwaConfig) : PwaFields do
+    match cfg do
+    PwaConfig(f) -> f
+    end
+  end
+
+  doc "Set the theme and background colors (both default to \"#ffffff\")."
+  fn with_colors(cfg : PwaConfig, theme : String, background : String) : PwaConfig do
+    PwaConfig({ fields(cfg) with theme: theme, background: background })
+  end
+
+  doc "Add an icon to the manifest, after any added before."
+  fn with_icon(cfg : PwaConfig, src : String, sizes : String, mime : String) : PwaConfig do
+    let f = fields(cfg)
+    PwaConfig({ f with icons: List.append(f.icons, [(src, sizes, mime)]) })
+  end
+
+  doc "Set the URL the installed app opens at (default \"/\")."
+  fn with_start_url(cfg : PwaConfig, url : String) : PwaConfig do
+    PwaConfig({ fields(cfg) with start_url: url })
+  end
+
+  doc "Add URLs the service worker saves when it is installed."
+  fn with_precache(cfg : PwaConfig, urls : List(String)) : PwaConfig do
+    let f = fields(cfg)
+    PwaConfig({ f with precache: List.append(f.precache, urls) })
+  end
+
+  doc "Set the URL prefix of the app's built assets (default \"/assets\")."
+  fn with_assets_url(cfg : PwaConfig, prefix : String) : PwaConfig do
+    PwaConfig({ fields(cfg) with assets_url: prefix })
+  end
+
+  doc """
+  Set the page shown offline for a page that was never saved (default
+  "/_bastion/offline", the built-in page).  The app must serve any other path.
+  """
+  fn with_offline_path(cfg : PwaConfig, path : String) : PwaConfig do
+    PwaConfig({ fields(cfg) with offline: path })
+  end
+
+  doc """
+  Turn offline support off (default on).  An installed service worker outlives
+  the deploy that shipped it, so keep the plug and pass false: /sw.js then
+  serves a worker that deletes Bastion's caches and unregisters itself.
+  """
+  fn with_enabled(cfg : PwaConfig, on : Bool) : PwaConfig do
+    PwaConfig({ fields(cfg) with enabled: on })
+  end
+
+  -- ── Generated files ───────────────────────────────────────────────
+
+  doc "The web app manifest, served at /manifest.webmanifest."
+  fn manifest_json(cfg : PwaConfig) : String do
+    let f = fields(cfg)
+    let icons = List.map(f.icons, fn icon -> icon_json(icon))
+    "{" ++ member("name", f.name)
+      ++ "," ++ member("short_name", f.short_name)
+      ++ "," ++ member("start_url", f.start_url)
+      ++ "," ++ member("scope", "/")
+      ++ "," ++ member("display", "standalone")
+      ++ "," ++ member("theme_color", f.theme)
+      ++ "," ++ member("background_color", f.background)
+      ++ ",\"icons\":[" ++ String.join(icons, ",") ++ "]}"
+  end
+
+  pfn member(key : String, value : String) : String do
+    Bastion.JsonEscape.quote(key) ++ ":" ++ Bastion.JsonEscape.quote(value)
+  end
+
+  pfn icon_json(icon : (String, String, String)) : String do
+    let (src, sizes, mime) = icon
+    "{" ++ member("src", src) ++ "," ++ member("sizes", sizes) ++ "," ++ member("type", mime) ++ "}"
+  end
+
+  doc """
+  The URLs of the files listed in an asset manifest, the text of
+  priv/static/assets/manifest.json: a flat JSON object of logical name to
+  fingerprinted file name.  Source maps are left out, and text that is not
+  such an object gives no URLs.
+
+      Bastion.Pwa.asset_urls("{\\"app.js\\":\\"app-1a2b.js\\"}", "/assets")
+      -- ["/assets/app-1a2b.js"]
+  """
+  fn asset_urls(manifest_text : String, assets_url : String) : List(String) do
+    match Json.parse(manifest_text) do
+    Ok(JsonValue.Object(entries)) ->
+      List.filter_map(entries, fn entry -> asset_url(entry, assets_url))
+    _ -> Nil
+    end
+  end
+
+  pfn asset_url(entry : (String, JsonValue), assets_url : String) : Option(String) do
+    let (_, value) = entry
+    match value do
+    JsonValue.Str(file) ->
+      if String.ends_with(file, ".map") do None else Some(assets_url ++ "/" ++ file) end
+    _ -> None
+    end
+  end
+
+  pfn precache_urls(f : PwaFields) : List(String) do
+    let assets = match Bastion.Fs.read("priv/static/assets/manifest.json") do
+      Ok(text) -> asset_urls(text, f.assets_url)
+      Err(_) -> Nil
+      end
+    Cons("/_bastion/pwa.js", List.append(f.precache, assets))
+  end
+
+  doc """
+  The service worker served at /sw.js: a line setting self.__BASTION_PWA,
+  then the bundled worker.  "version" changes when the offline path, the
+  precache list or the worker changes, so a browser installs the new worker.
+  When disabled, the worker that removes itself.
+
+  Reads the asset manifest and hashes the worker on every call; plug/1 calls
+  it once.
+  """
+  fn worker_js(cfg : PwaConfig) : String do
+    let f = fields(cfg)
+    if f.enabled do
+      let urls = List.map(precache_urls(f), fn url -> Bastion.JsonEscape.quote(url))
+      let settings = member("offline", f.offline) ++ ",\"precache\":[" ++ String.join(urls, ",") ++ "]"
+      let source = IslandRuntimeJs.bastion_sw()
+      let version = String.slice_bytes(Bastion.Crypto.sha256(settings ++ source), 0, 8)
+      "self.__BASTION_PWA = {" ++ member("version", version) ++ "," ++ settings ++ "};\n" ++ source
+    else
+      disabled_worker()
+    end
+  end
+
+  -- Has no fetch handler, so every request goes to the network.
+  pfn disabled_worker() : String do
+    "self.addEventListener(\"install\", () => self.skipWaiting());\n"
+      ++ "self.addEventListener(\"activate\", (event) => {\n"
+      ++ "  event.waitUntil(caches.keys()\n"
+      ++ "    .then((names) => Promise.all(names.filter((n) => n.startsWith(\"bastion-\")).map((n) => caches.delete(n))))\n"
+      ++ "    .then(() => self.registration.unregister()));\n"
+      ++ "});\n"
+  end
+
+  doc """
+  The tags for the layout's <head>: the manifest link, the theme color and the
+  script that registers the service worker.  Empty when disabled.
+  """
+  fn head_tags(cfg : PwaConfig) : String do
+    let f = fields(cfg)
+    if f.enabled do
+      "<link rel=\"manifest\" href=\"/manifest.webmanifest\">\n"
+        ++ "<meta name=\"theme-color\" content=\"" ++ Bastion.Html.escape(f.theme) ++ "\">\n"
+        ++ "<script src=\"/_bastion/pwa.js\" defer></script>"
+    else
+      ""
+    end
+  end
+
+  -- No inline style or script: the default CSP forbids them.
+  pfn offline_page(start_url : String) : String do
+    "<!DOCTYPE html>\n"
+      ++ "<html lang=\"en\">\n"
+      ++ "<head>\n"
+      ++ "<meta charset=\"utf-8\">\n"
+      ++ "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+      ++ "<title>You're offline</title>\n"
+      ++ "</head>\n"
+      ++ "<body>\n"
+      ++ "<h1>You're offline</h1>\n"
+      ++ "<p>This page hasn't been saved on this device. Check your connection and try again.</p>\n"
+      ++ "<p><a href=\"" ++ Bastion.Html.escape(start_url) ++ "\">Go to the start page</a></p>\n"
+      ++ "</body>\n"
+      ++ "</html>\n"
+  end
+
+  -- ── Plug ──────────────────────────────────────────────────────────
+
+  doc """
+  Build a Conn -> Conn plug that serves, for GET requests:
+
+    /manifest.webmanifest — the web app manifest
+    /sw.js                — the service worker (never cached)
+    /_bastion/pwa.js      — the script that registers it
+    /_bastion/offline     — the built-in offline page
+
+  Other requests pass through unchanged.  When disabled, only /sw.js is
+  served.  The bodies are built once, here.  Put the plug before Static.serve.
+  """
+  fn plug(cfg : PwaConfig) : ((Conn needs c) -> (Conn needs c) needs (c, IO.FileRead, IO.Process)) do
+    let f        = fields(cfg)
+    let manifest = manifest_json(cfg)
+    let worker   = worker_js(cfg)
+    let register = IslandRuntimeJs.bastion_pwa()
+    let offline  = offline_page(f.start_url)
+    let enabled  = f.enabled
+    fn conn -> do
+      let req_path = HttpServer.path(conn)
+      if HttpServer.method(conn) != :get do
+        conn
+      else if req_path == "/sw.js" do
+        serve(conn, "application/javascript", "no-cache", worker)
+      else if !enabled do
+        conn
+      else if req_path == "/manifest.webmanifest" do
+        serve(conn, "application/manifest+json", "public, max-age=3600", manifest)
+      else if req_path == "/_bastion/pwa.js" do
+        serve(conn, "application/javascript", "public, max-age=3600", register)
+      else if req_path == "/_bastion/offline" do
+        serve(conn, "text/html; charset=utf-8", "no-cache", offline)
+      else
+        conn
+      end end end end end end
+    end
+  end
+
+  pfn serve(conn : Conn, content_type : String, cache_control : String, body : String) : Conn do
+    conn
+    |> HttpServer.put_resp_header("content-type", content_type)
+    |> HttpServer.put_resp_header("cache-control", cache_control)
+    |> HttpServer.send_resp(200, body)
+  end
+
+  -- ── Saving pages ──────────────────────────────────────────────────
 
   doc """
   Ask that this page may be saved for offline use.  seal/1 still refuses if
