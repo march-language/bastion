@@ -159,6 +159,12 @@ mod TestPwa do
     pwa(Bastion.Test.Conn.build_conn(method, path))
   end
 
+  -- A request for the worker from a browser that has the one with this ETag.
+  pfn serve_known(cfg : PwaConfig, tag : String) : Conn do
+    let pwa = Bastion.Pwa.plug(cfg)
+    pwa(get("/sw.js") |> Bastion.Test.Conn.put_req_header("if-none-match", tag))
+  end
+
   pfn header(conn : Conn, name : String) : Option(String) do
     HttpServer.get_resp_header(conn, name)
   end
@@ -213,6 +219,26 @@ mod TestPwa do
     test "the service worker" do
       assert_route("/sw.js", "application/javascript", "no-cache")
       assert HttpServer.resp_body(serve(base_cfg(), "GET", "/sw.js")) == Bastion.Pwa.worker_js(base_cfg())
+    end
+    test "a browser that has the service worker gets a 304" do
+      let first = serve(base_cfg(), "GET", "/sw.js")
+      let tag = Option.unwrap_or(header(first, "etag"), "")
+      assert tag != ""
+      -- The weak form is what comes back when a proxy compressed the script.
+      let again = serve_known(base_cfg(), "W/" ++ tag)
+      assert HttpServer.halted(again)
+      assert HttpServer.status(again) == 304
+      assert HttpServer.resp_body(again) == ""
+      assert header(again, "etag") == Some(tag)
+      assert header(again, "cache-control") == Some("no-cache")
+    end
+    test "a browser with another service worker gets the new one" do
+      let tag = Option.unwrap_or(header(serve(base_cfg(), "GET", "/sw.js"), "etag"), "")
+      let changed = Bastion.Pwa.with_precache(base_cfg(), ["/x.css"])
+      let off = Bastion.Pwa.with_enabled(base_cfg(), false)
+      assert HttpServer.status(serve_known(changed, tag)) == 200
+      assert HttpServer.status(serve_known(off, tag)) == 200
+      assert HttpServer.resp_body(serve_known(off, tag)) == Bastion.Pwa.worker_js(off)
     end
     test "the registration script" do
       assert_route("/_bastion/pwa.js", "application/javascript", "public, max-age=3600")

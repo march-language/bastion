@@ -1,0 +1,186 @@
+-- Bastion.PwaRules holds the service worker's decisions.  The worker itself
+-- (priv/march/bastion_sw.march) is tested in browsers: e2e/bastion-tests/pwa.spec.ts.
+mod TestPwaRules do
+
+  import Bastion.PwaRules
+
+  -- A page the server marked, unless a test changes a field.
+  pfn marked() : Answer do
+    { status: 200, kind: "basic", redirected: false, offline: "cache",
+      cache_control: "", content_type: "text/html; charset=utf-8" }
+  end
+
+  pfn css() : Answer do
+    { marked() with offline: "", content_type: "text/css; charset=utf-8" }
+  end
+
+  pfn numbered(from : Int, to : Int) : List(String) do
+    List.map(List.range(from, to), fn n -> "/" ++ int_to_string(n))
+  end
+
+  describe "Pwa rules: requests" do
+    test "same-origin GETs are handled, navigations as pages" do
+      assert Bastion.PwaRules.handling("GET", "navigate", false, true) == Bastion.PwaRules.AsPage
+      assert Bastion.PwaRules.handling("GET", "no-cors", false, true) == Bastion.PwaRules.AsAsset
+      assert Bastion.PwaRules.handling("GET", "cors", false, true) == Bastion.PwaRules.AsAsset
+    end
+    test "other methods, Range requests and other origins are left alone" do
+      assert Bastion.PwaRules.handling("POST", "navigate", false, true) == Bastion.PwaRules.Untouched
+      assert Bastion.PwaRules.handling("HEAD", "cors", false, true) == Bastion.PwaRules.Untouched
+      assert Bastion.PwaRules.handling("GET", "no-cors", true, true) == Bastion.PwaRules.Untouched
+      assert Bastion.PwaRules.handling("GET", "navigate", false, false) == Bastion.PwaRules.Untouched
+    end
+    test "a slow network gets 3000 ms" do
+      assert Bastion.PwaRules.slow_network_ms() == 3000
+    end
+  end
+
+  describe "Pwa rules: saved pages" do
+    test "a plain 200 marked exactly \"cache\" replaces the copy" do
+      assert Bastion.PwaRules.page_change(marked()) == Bastion.PwaRules.ReplaceCopy
+    end
+    test "a 200 without the exact mark deletes the copy" do
+      assert Bastion.PwaRules.page_change({ marked() with offline: "" }) == Bastion.PwaRules.DeleteCopy
+      assert Bastion.PwaRules.page_change({ marked() with offline: "Cache" }) == Bastion.PwaRules.DeleteCopy
+      assert Bastion.PwaRules.page_change({ marked() with offline: "cache, cache" }) == Bastion.PwaRules.DeleteCopy
+    end
+    test "a 5xx keeps the copy, marked or not" do
+      assert Bastion.PwaRules.page_change({ marked() with status: 500 }) == Bastion.PwaRules.KeepCopy
+      assert Bastion.PwaRules.page_change({ marked() with status: 503, offline: "" }) == Bastion.PwaRules.KeepCopy
+    end
+    test "401, 403, 404 and other 2xx delete the copy, marked or not" do
+      assert Bastion.PwaRules.page_change({ marked() with status: 401 }) == Bastion.PwaRules.DeleteCopy
+      assert Bastion.PwaRules.page_change({ marked() with status: 403 }) == Bastion.PwaRules.DeleteCopy
+      assert Bastion.PwaRules.page_change({ marked() with status: 404 }) == Bastion.PwaRules.DeleteCopy
+      assert Bastion.PwaRules.page_change({ marked() with status: 206 }) == Bastion.PwaRules.DeleteCopy
+      assert Bastion.PwaRules.page_change({ marked() with status: 499 }) == Bastion.PwaRules.DeleteCopy
+    end
+    test "a redirect deletes the copy, followed or not" do
+      -- What a browser reports for a redirect it did not follow.
+      assert Bastion.PwaRules.page_change({ marked() with status: 0, kind: "opaqueredirect", offline: "" }) == Bastion.PwaRules.DeleteCopy
+      assert Bastion.PwaRules.page_change({ marked() with redirected: true }) == Bastion.PwaRules.DeleteCopy
+    end
+    test "only a plain 200 may be the offline page" do
+      assert Bastion.PwaRules.is_plain_200({ marked() with offline: "" })
+      assert !Bastion.PwaRules.is_plain_200({ marked() with status: 404 })
+      assert !Bastion.PwaRules.is_plain_200({ marked() with kind: "cors" })
+      assert !Bastion.PwaRules.is_plain_200({ marked() with redirected: true })
+    end
+  end
+
+  describe "Pwa rules: saved assets" do
+    test "immutable is a whole word, in any case" do
+      assert Bastion.PwaRules.is_immutable("public, max-age=31536000, immutable")
+      assert Bastion.PwaRules.is_immutable("Immutable")
+      assert Bastion.PwaRules.is_immutable("x-immutable,max-age=1")
+      assert !Bastion.PwaRules.is_immutable("")
+      assert !Bastion.PwaRules.is_immutable("public, max-age=60")
+      assert !Bastion.PwaRules.is_immutable("immutable2")
+      assert !Bastion.PwaRules.is_immutable("not_immutable")
+      assert !Bastion.PwaRules.is_immutable("immutableimmutable")
+      assert Bastion.PwaRules.is_immutable("immutable2, immutable")
+    end
+    test "styles, scripts, fonts and images are saved" do
+      let wanted = fn dest -> Bastion.PwaRules.saves_subresource(css(), dest)
+      assert List.all(["style", "script", "font", "image"], wanted)
+      assert !List.any(["", "document", "manifest", "worker", "video", "Style"], wanted)
+    end
+    test "an immutable answer is saved whatever asked for it" do
+      assert Bastion.PwaRules.saves_subresource({ css() with cache_control: "immutable" }, "")
+      assert Bastion.PwaRules.saves_linked({ css() with cache_control: "immutable", content_type: "application/json" })
+    end
+    test "private, no-store and answers that are not a plain 200 are never saved" do
+      let refused = [
+        { css() with cache_control: "Private, immutable" },
+        { css() with cache_control: "immutable, No-Store" },
+        { css() with status: 404 },
+        { css() with status: 0, kind: "opaque" },
+        { css() with redirected: true }]
+      assert !List.any(refused, fn a -> Bastion.PwaRules.is_savable_asset(a))
+      assert !List.any(refused, fn a -> Bastion.PwaRules.saves_subresource(a, "style"))
+      assert !List.any(refused, fn a -> Bastion.PwaRules.saves_linked(a))
+      assert Bastion.PwaRules.is_savable_asset(css())
+    end
+    test "HTML is never an asset" do
+      let html = ["text/html", "TEXT/HTML; charset=utf-8", " \ttext/html"]
+      let saved = fn mime ->
+        let answer = { css() with cache_control: "immutable", content_type: mime }
+        Bastion.PwaRules.is_savable_asset(answer)
+          || Bastion.PwaRules.saves_subresource(answer, "style")
+          || Bastion.PwaRules.saves_linked(answer)
+      assert !List.any(html, saved)
+      assert saved("text/css")
+      assert saved("")
+    end
+    test "an asset with no destination is judged by its type" do
+      let wanted = fn mime -> Bastion.PwaRules.saves_linked({ css() with content_type: mime })
+      assert List.all(["text/css", "Text/CSS; charset=utf-8", "image/png", "font/woff2",
+        "text/javascript", "text/x-javascript", "application/javascript", "application/x-javascript",
+        "application/font-woff", "application/x-font-ttf"], wanted)
+      assert !List.any(["", "text/html", "text/plain", "application/json", "font", " text/css",
+        "application/manifest+json"], wanted)
+    end
+  end
+
+  describe "Pwa rules: caches" do
+    test "names" do
+      assert Bastion.PwaRules.shell_cache("1a2b") == "bastion-shell-1a2b"
+      assert Bastion.PwaRules.assets_cache() == "bastion-assets"
+      assert Bastion.PwaRules.pages_cache() == "bastion-pages"
+    end
+    test "a new version removes the other shells and nothing else" do
+      let names = ["bastion-shell-1", "bastion-shell-2", "bastion-assets", "bastion-pages", "app"]
+      assert Bastion.PwaRules.old_shells(names, "2") == ["bastion-shell-1"]
+    end
+    test "the entries over the limit go, least recently written first" do
+      let pages = Bastion.PwaRules.pages_cache()
+      let assets = Bastion.PwaRules.assets_cache()
+      assert Bastion.PwaRules.over_limit(pages, Nil) == Nil
+      assert Bastion.PwaRules.over_limit(pages, numbered(0, 50)) == Nil
+      assert Bastion.PwaRules.over_limit(pages, numbered(0, 52)) == ["/0", "/1"]
+      assert Bastion.PwaRules.over_limit(assets, numbered(0, 200)) == Nil
+      assert Bastion.PwaRules.over_limit(assets, numbered(0, 201)) == ["/0"]
+      assert Bastion.PwaRules.over_limit(Bastion.PwaRules.shell_cache("1"), ["/a", "/b"]) == ["/a"]
+    end
+  end
+
+  pfn unchanged(html : String) : Bool do
+    Bastion.PwaRules.mark_saved(html) == html
+  end
+
+  describe "Pwa rules: the marker" do
+    test "is inserted into the html tag" do
+      assert Bastion.PwaRules.mark_saved("<html><p>é</p>") == "<html data-bastion-page=\"saved\"><p>é</p>"
+      assert Bastion.PwaRules.mark_saved("<!DOCTYPE html>\n<HTML\nlang=\"en\">")
+        == "<!DOCTYPE html>\n<HTML data-bastion-page=\"saved\"\nlang=\"en\">"
+    end
+    test "goes past whitespace, comments and doctypes" do
+      let start = " \n<!-- <html> -- > é --><!doctype html SYSTEM \"x\">\t<!---->"
+      assert Bastion.PwaRules.mark_saved(start ++ "<html lang=en>x<html>")
+        == start ++ "<html data-bastion-page=\"saved\" lang=en>x<html>"
+    end
+    test "goes past the spaces a browser's \\s matches" do
+      let nbsp = Option.unwrap_or(String.from_codepoint(160), "")
+      assert Bastion.PwaRules.mark_saved(nbsp ++ "<html>") == nbsp ++ "<html data-bastion-page=\"saved\">"
+    end
+    test "is left out when anything else comes first, or there is no tag" do
+      assert unchanged("")
+      assert unchanged("plain text")
+      assert unchanged("text<html>")
+      assert unchanged("<p><html>")
+      assert unchanged("<htmlx>")
+      assert unchanged("<html")
+      assert unchanged("<html/>")
+      assert unchanged("<!-- <html>")
+      assert unchanged("<!doctype html")
+      assert unchanged("<!-->\n<html>")
+    end
+    test "needs a Content-Type that names UTF-8" do
+      let ok = ["text/html; charset=utf-8", "text/html;CHARSET = \"UTF8\"", "a; charset=x; charset=utf-8"]
+      assert List.all(ok, fn mime -> Bastion.PwaRules.is_utf8(mime))
+      let other = ["", "text/html", "text/html; charset=iso-8859-1", "utf-8", "text/html; charset utf-8", "charset='utf-8'"]
+      assert !List.any(other, fn mime -> Bastion.PwaRules.is_utf8(mime))
+    end
+  end
+
+end

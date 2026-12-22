@@ -20,6 +20,7 @@ mod Bastion.Pwa do
   import Conn
   needs IO.NetListen
   import HttpServer
+  import Bastion.Etag
   import Bastion.Session
   import IslandRuntimeJs
 
@@ -244,7 +245,7 @@ mod Bastion.Pwa do
   Build a Conn -> Conn plug that serves, for GET requests:
 
     /manifest.webmanifest — the web app manifest
-    /sw.js                — the service worker (never cached)
+    /sw.js                — the service worker (checked with the server on every use)
     /_bastion/pwa.js      — the script that registers it
     /_bastion/offline     — the built-in offline page
 
@@ -255,6 +256,7 @@ mod Bastion.Pwa do
     let f        = fields(cfg)
     let manifest = manifest_json(cfg)
     let worker   = worker_js(cfg)
+    let worker_tag = "\"" ++ String.slice_bytes(Bastion.Crypto.sha256(worker), 0, 16) ++ "\""
     let register = IslandRuntimeJs.bastion_pwa()
     let offline  = offline_page(f.start_url)
     let enabled  = f.enabled
@@ -263,7 +265,7 @@ mod Bastion.Pwa do
       if HttpServer.method(conn) != :get do
         conn
       else if req_path == "/sw.js" do
-        serve(conn, "application/javascript", "no-cache", worker)
+        serve_worker(conn, worker_tag, worker)
       else if !enabled do
         conn
       else if req_path == "/manifest.webmanifest" do
@@ -283,6 +285,23 @@ mod Bastion.Pwa do
     |> HttpServer.put_resp_header("content-type", content_type)
     |> HttpServer.put_resp_header("cache-control", cache_control)
     |> HttpServer.send_resp(200, body)
+  end
+
+  -- Browsers ask for the worker again and again, to look for a new version, so
+  -- answer one that has this version with a 304.
+  pfn serve_worker(conn : Conn, tag : String, worker : String) : Conn do
+    let tagged = HttpServer.put_resp_header(conn, "etag", tag)
+    let known = match HttpServer.get_req_header(conn, "if-none-match") do
+      Some(tags) -> Bastion.Etag.matches(tags, tag)
+      None -> false
+      end
+    if known do
+      tagged
+      |> HttpServer.put_resp_header("cache-control", "no-cache")
+      |> HttpServer.send_resp(304, "")
+    else
+      serve(tagged, "application/javascript", "no-cache", worker)
+    end
   end
 
   -- ── Saving pages ──────────────────────────────────────────────────
