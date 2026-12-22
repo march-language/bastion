@@ -1,0 +1,90 @@
+-- `forge bastion.assets deploy` writes the asset manifest and Static.path
+-- reads it. These tests run the real writer (Forge.Assets.digest_assets) over
+-- real files, so the two cannot drift apart unnoticed.
+mod TestStaticManifest do
+
+  needs IO.Console, IO.FileRead, IO.FileWrite, IO.Mut, IO.NetListen, IO.Process
+
+  import Forge.Assets
+  import Static
+
+  -- A project directory of its own per test: Static caches contents by path.
+  pfn project(name : String) : String do
+    let root = "/tmp/bastion_static_manifest_" ++ name
+    let _ = Dir.rm_rf(root)
+    let _ = Dir.mkdir_p(root ++ "/priv/static/assets")
+    root
+  end
+
+  -- A project whose app.css and app.js have been through a deploy's digest.
+  pfn deployed(name : String) : String do
+    let root = project(name)
+    let _ = File.write(root ++ "/priv/static/assets/app.css", "body{}")
+    let _ = File.write(root ++ "/priv/static/assets/app.js", "go()")
+    Forge.Assets.digest_assets(root)
+    root ++ "/priv/static"
+  end
+
+  -- What the scaffolded app's static plug sends for `url`.
+  pfn fetch(static_root : String, url : String) do
+    let plug = Static.serve(static_root)
+    plug(HttpServer.test_conn(:get, url, [], ""))
+  end
+
+  describe "Static.path_in after a deploy" do
+    test "gives fingerprinted URLs that Static.serve answers" do
+      let root = deployed("served")
+      let css = Static.path_in(root, "app.css")
+      assert String.starts_with(css, "/assets/app-")
+      let sent = fetch(root, css)
+      assert (HttpServer.resp_body(sent) == "body{}")
+      assert (Option.unwrap_or(HttpServer.get_resp_header(sent, "cache-control"), "") == "public, max-age=31536000, immutable")
+      assert (HttpServer.resp_body(fetch(root, Static.path_in(root, "app.js"))) == "go()")
+    end
+
+    -- esbuild keeps js/ and css/ apart when it is given both entry points.
+    test "digests files in subdirectories, listed by relative path" do
+      let project_root = project("nested")
+      let root = project_root ++ "/priv/static"
+      let _ = Dir.mkdir_p(root ++ "/assets/css")
+      let _ = Dir.mkdir_p(root ++ "/assets/js")
+      let _ = File.write(root ++ "/assets/css/app.css", "body{}")
+      let _ = File.write(root ++ "/assets/js/app.js", "go()")
+      Forge.Assets.digest_assets(project_root)
+      let css = Static.path_in(root, "css/app.css")
+      assert String.starts_with(css, "/assets/css/app-")
+      assert (HttpServer.resp_body(fetch(root, css)) == "body{}")
+      assert (HttpServer.resp_body(fetch(root, Static.path_in(root, "js/app.js"))) == "go()")
+    end
+
+    test "a second deploy leaves earlier digested files alone" do
+      let project_root = project("again")
+      let root = project_root ++ "/priv/static"
+      let _ = File.write(root ++ "/assets/app.css", "one{}")
+      Forge.Assets.digest_assets(project_root)
+      let first = Static.path_in(root, "app.css")
+      let _ = File.write(root ++ "/assets/app.css", "two{}")
+      Forge.Assets.digest_assets(project_root)
+      let second = Static.path_in(root, "app.css")
+      assert (HttpServer.resp_body(fetch(root, second)) == "two{}")
+      assert (HttpServer.resp_body(fetch(root, first)) == "one{}")
+    end
+
+    test "a name the manifest does not list falls back to /static/" do
+      assert (Static.path_in(deployed("unlisted"), "favicon.ico") == "/static/favicon.ico")
+    end
+
+    test "a manifest.json of whole URLs in the static root wins" do
+      let root = deployed("own")
+      let _ = File.write(root ++ "/manifest.json", "{\"app.css\": \"/static/css/app-a1b2c3d4.css\"}")
+      assert (Static.path_in(root, "app.css") == "/static/css/app-a1b2c3d4.css")
+      assert String.starts_with(Static.path_in(root, "app.js"), "/assets/app-")
+    end
+
+    test "a malformed manifest falls back to /static/" do
+      let root = project("malformed") ++ "/priv/static"
+      let _ = File.write(root ++ "/assets/manifest.json", "{ not json")
+      assert (Static.path_in(root, "app.css") == "/static/app.css")
+    end
+  end
+end

@@ -27,13 +27,18 @@ mod Forge.Assets do
 
 -- ── Helpers ──────────────────────────────────────────────────────────────────
 
--- List all regular files immediately inside dir (non-recursive).
-pfn readdir_files(dir) do
+-- List the files under dir, at any depth, as paths relative to it
+-- ("app.js", "css/app.css").  Pass "" as rel_prefix.
+pfn list_files(dir, rel_prefix) do
   match Authority.must(Dir.list(dir)) do
   Ok(entries) ->
-    List.filter(entries, fn name -> do
+    List.flat_map(entries, fn name -> do
       let p = dir ++ "/" ++ name
-      Authority.must(File.exists(p)) && !Authority.must(Dir.exists(p))
+      if Authority.must(Dir.exists(p)) do
+        list_files(p, rel_prefix ++ name ++ "/")
+      else
+        if Authority.must(File.exists(p)) do [rel_prefix ++ name] else [] end
+      end
     end)
   Err(_) -> []
   end
@@ -93,13 +98,20 @@ end
 
 -- ── Digest (deploy only) ──────────────────────────────────────────────────────
 
--- Fingerprint all output files, rename them with a hash suffix, and write
--- priv/static/assets/manifest.json.
--- The manifest maps logical names (e.g. "app.js") to digested names
--- (e.g. "app-a1b2c3d4.js").
-pfn digest_assets(root) do
+doc """
+Fingerprint the files under {root}/priv/static/assets, rename them with a hash
+suffix, and write {root}/priv/static/assets/manifest.json.
+
+The manifest maps each file to its digested name, both relative to that
+directory: "app.js" to "app-a1b2c3d4.js", "css/app.css" to
+"css/app-a1b2c3d4.css".  (esbuild writes js/ and css/ subdirectories when an
+app has both entry points.)  `Static.path` reads it; keep the two in step.
+
+Files digested by an earlier deploy are left alone and not listed.
+"""
+fn digest_assets(root) do
   let assets_dir = root ++ "/priv/static/assets"
-  let files = readdir_files(assets_dir)
+  let files = list_files(assets_dir, "")
     |> List.filter(fn f -> f != "manifest.json")
   let manifest_entries = List.filter_map(files, fn filename -> do
     let filepath = assets_dir ++ "/" ++ filename
@@ -109,11 +121,16 @@ pfn digest_assets(root) do
     let ext_str  = if String.is_empty(ext) do "" else "." ++ ext end
     let hashed   = stem ++ "-" ++ hash ++ ext_str
     let hashed_p = assets_dir ++ "/" ++ hashed
-    match Authority.must(File.rename(filepath, hashed_p)) do
-    Ok(_)  -> Some((filename, hashed))
-    Err(e) ->
-      println("warning: could not rename " ++ filename ++ ": " ++ to_string(e))
-      Some((filename, hashed))
+    -- Named after its own contents already: an earlier deploy's output.
+    if String.ends_with(filename, "-" ++ hash ++ ext_str) do
+      None
+    else
+      match Authority.must(File.rename(filepath, hashed_p)) do
+      Ok(_)  -> Some((filename, hashed))
+      Err(e) ->
+        println("warning: could not rename " ++ filename ++ ": " ++ to_string(e))
+        Some((filename, hashed))
+      end
     end
   end)
   -- Write manifest.json
