@@ -1,4 +1,4 @@
--- IslandAssets — serves the island client runtime and compiled WASM bundles.
+-- IslandAssets — serves Bastion's client scripts and compiled WASM bundles.
 --
 -- Reads compiled WASM files and a Forge-generated manifest from disk.
 -- The manifest (priv/static/islands/manifest.json) maps island module names
@@ -15,6 +15,7 @@
 --                                       (immutable when requested as ?v=<version>;
 --                                       see IslandAssets.script_tag)
 --   /_bastion/islands-ws.js           — WebSocket connection script
+--   /_bastion/form-enhance.js         — progressive enhancement for forms
 --   /_bastion/islands/manifest.json   — WASM manifest (served with short cache)
 --   /_bastion/islands/{file}.wasm     — compiled island WASM (immutable if hashed)
 --
@@ -71,6 +72,7 @@ mod IslandAssets do
   Routes handled (relative to base_path):
     /islands.js            — main island client runtime (JS + WASM bridge)
     /islands-ws.js         — WebSocket connection script
+    /form-enhance.js       — submits <form data-enhance> with fetch
     /islands/manifest.json — WASM manifest (module name → hashed filename)
     /islands/{file}.wasm   — compiled island WASM bundle
 
@@ -80,6 +82,7 @@ mod IslandAssets do
     let base          = config_base_path(cfg)
     let js_path       = base ++ "/islands.js"
     let ws_js_path    = base ++ "/islands-ws.js"
+    let form_js_path  = base ++ "/form-enhance.js"
     let manifest_path = base ++ "/islands/manifest.json"
     let wasm_prefix   = base ++ "/islands/"
     fn conn -> do
@@ -88,6 +91,8 @@ mod IslandAssets do
         serve_js(conn)
       else if req_path == ws_js_path do
         serve_ws_js(conn)
+      else if req_path == form_js_path do
+        serve_form_enhance(conn)
       else if req_path == manifest_path do
         serve_manifest(conn)
       else if String.starts_with(req_path, wasm_prefix) && String.ends_with(req_path, ".wasm") do
@@ -98,7 +103,7 @@ mod IslandAssets do
         serve_wasm_file(conn, filename)
       else
         conn
-      end end end end
+      end end end end end
     end
   end
 
@@ -181,6 +186,18 @@ mod IslandAssets do
     |> HttpServer.put_resp_header("content-type", "application/javascript")
     |> HttpServer.put_resp_header("cache-control", "public, max-age=3600")
     |> HttpServer.send_resp(200, client_ws_js())
+  end
+
+  doc """
+  Serve the form enhancement script: the app's priv/js/form-enhance.js if the
+  file is there, and otherwise the copy compiled into Bastion.
+  """
+  fn serve_form_enhance(conn : Conn needs c) : (Conn needs c) do
+    let js = read_js_file("priv/js/form-enhance.js", IslandRuntimeJs.form_enhance())
+    conn
+    |> HttpServer.put_resp_header("content-type", "application/javascript")
+    |> HttpServer.put_resp_header("cache-control", "public, max-age=3600")
+    |> HttpServer.send_resp(200, js)
   end
 
   doc """

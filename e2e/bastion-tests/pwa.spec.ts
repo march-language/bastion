@@ -1,4 +1,4 @@
-import { expect, type Page, test as base } from '@playwright/test';
+import { type APIRequestContext, expect, type Page, test as base } from '@playwright/test';
 import { type FlakyProxy, startProxy } from './flaky-proxy';
 
 // Pages are opened through the proxy. `request` goes straight to the app
@@ -313,4 +313,138 @@ test('HTML is never saved as an asset', async ({ page, network }) => {
 
   // /pwa/unmarked is also in the fixture's precache list.
   expect((await savedPaths(page, 'bastion-assets')).filter(path => path.startsWith('/pwa/unmarked'))).toEqual([]);
+});
+
+// ── Enhanced forms ──────────────────────────────────────────────────
+
+const NETWORK_MESSAGE =
+  "Couldn't reach the server, so this may not have been saved. Check your connection and try again.";
+const SERVER_MESSAGE = 'The server had a problem, so this may not have been saved. Try again in a moment.';
+
+test.describe('enhanced forms', () => {
+  // So that page.route sees every request.
+  test.use({ serviceWorkers: 'block' });
+
+  const message = (page: Page) => page.locator('[data-enhance-message][role=alert]');
+  const note = (page: Page) => page.getByRole('textbox', { name: 'Note' });
+  const save = (page: Page) => page.getByRole('button', { name: 'Save' });
+
+  async function submits(request: APIRequestContext): Promise<string> {
+    return (await request.get('/pwa/submits')).text();
+  }
+
+  /** Point the fixture's form elsewhere before submitting it. */
+  async function setAction(page: Page, action: string) {
+    await page.locator('form').evaluate((form, value) => form.setAttribute('action', value), action);
+  }
+
+  test('a lost connection keeps the input, and only a new submit sends it', async ({ page, network, request }) => {
+    await page.goto(`${network.url}/pwa/form`);
+    await note(page).fill('buy milk');
+
+    network.mode('down');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const failed = page.waitForEvent('requestfailed', r => r.method() === 'POST');
+      await save(page).click();
+      await failed;
+      await expect(save(page)).toBeEnabled();
+      await expect(message(page)).toHaveCount(1);
+      await expect(message(page)).toHaveText(NETWORK_MESSAGE);
+    }
+    await expect(page).toHaveURL(`${network.url}/pwa/form`);
+    await expect(note(page)).toHaveValue('buy milk');
+    await expect(page.locator('form > :first-child')).toHaveAttribute('data-enhance-message');
+    expect(await submits(request)).toBe('0');
+
+    network.mode('up');
+    await save(page).click();
+    await expect(page.locator('#submitted')).toBeVisible();
+    await expect(message(page)).toHaveCount(0);
+    expect(await submits(request)).toBe('1');
+  });
+
+  test('a submit whose reply is lost is not sent again', async ({ page, network, request }) => {
+    await page.goto(`${network.url}/pwa/form`);
+    await page.route('**/pwa/submit', async route => {
+      await route.fetch();
+      await route.abort();
+    });
+    await note(page).fill('once');
+    await save(page).click();
+    await expect(message(page)).toHaveText(NETWORK_MESSAGE);
+    await expect(note(page)).toHaveValue('once');
+    await page.waitForTimeout(1_000); // a resubmit would have arrived by now
+    expect(await submits(request)).toBe('1');
+  });
+
+  test('a server error shows a message, logs the reply and sends nothing again', async ({ page, network, request }) => {
+    const errors: string[] = [];
+    page.on('console', entry => { if (entry.type() === 'error') errors.push(entry.text()); });
+    await page.goto(`${network.url}/pwa/form`);
+    await setAction(page, '/pwa/submit?fail=1');
+    await note(page).fill('keep me');
+    await save(page).click();
+    await expect(message(page)).toHaveText(SERVER_MESSAGE);
+    await expect(note(page)).toHaveValue('keep me');
+    await expect(save(page)).toBeEnabled();
+    await page.waitForTimeout(1_000); // a resubmit would have arrived by now
+    expect(await submits(request)).toBe('1');
+    expect(errors.join('\n')).toContain('Bad gateway');
+  });
+
+  test('cancelling bastion:form-error suppresses the message', async ({ page, network }) => {
+    await page.goto(`${network.url}/pwa/form`);
+    await page.evaluate(() => {
+      document.addEventListener('bastion:form-error', event => {
+        event.preventDefault();
+        const { reason, status } = (event as CustomEvent).detail;
+        document.body.dataset.formError = `${(event.target as Element).tagName} ${reason} ${status}`;
+      });
+    });
+    await setAction(page, '/pwa/submit?fail=1');
+    await save(page).click();
+    await expect(page.locator('body')).toHaveAttribute('data-form-error', 'FORM server 502');
+    await expect(save(page)).toBeEnabled();
+    await expect(message(page)).toHaveCount(0);
+
+    network.mode('down');
+    await save(page).click();
+    await expect(page.locator('body')).toHaveAttribute('data-form-error', 'FORM network 0');
+    await expect(message(page)).toHaveCount(0);
+  });
+
+  test('a failure while showing the reply is not reported as a network failure', async ({ page, network, request }) => {
+    await page.goto(`${network.url}/pwa/form`);
+    await page.evaluate(() => {
+      Object.assign(window, { Idiomorph: { morph() { throw new Error('morph broke'); } } });
+    });
+    const thrown = page.waitForEvent('pageerror');
+    await save(page).click();
+    expect((await thrown).message).toContain('morph broke');
+    await expect(save(page)).toBeEnabled();
+    await expect(message(page)).toHaveCount(0);
+    expect(await submits(request)).toBe('1');
+  });
+
+  test('a GET form puts its fields in the query string', async ({ page, network }) => {
+    await page.goto(`${network.url}/pwa/get-form`);
+    await page.getByRole('textbox', { name: 'Query' }).fill('a b');
+    await page.getByRole('button', { name: 'Search' }).click();
+    await expect(page.locator('#echo')).toHaveText('q=a+b');
+    await expect(message(page)).toHaveCount(0);
+    // Swapped in place, not a full-page navigation.
+    await expect(page).toHaveURL(`${network.url}/pwa/get-form`);
+  });
+
+  test('a form whose action is on another origin is submitted by the browser', async ({ page, network, baseURL }) => {
+    await page.goto(`${network.url}/pwa/form`);
+    await setAction(page, `${baseURL}/pwa/submit`);
+    const sent = page.waitForRequest(r => r.method() === 'POST');
+    await save(page).click();
+    const post = await sent;
+    expect(post.isNavigationRequest()).toBe(true);
+    expect(post.headers()['x-bastion-enhance']).toBeUndefined();
+    await expect(page.locator('#submitted')).toBeVisible();
+    await expect(page).toHaveURL(`${baseURL}/pwa/submit`);
+  });
 });

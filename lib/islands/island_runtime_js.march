@@ -2877,6 +2877,20 @@ var Idiomorph = (function () {
  * Redirect responses (3xx) are followed as a full-page navigation so
  * flash messages and session state work exactly as in the plain tier.
  *
+ * A form is never sent a second time on its own.  If the server cannot be
+ * reached, or answers with status 500 or above, the form keeps its input and
+ * gets a <p data-enhance-message role=\"alert\"> as its first child.  Before
+ * that, a cancelable \"bastion:form-error\" event is dispatched on the form with
+ * detail { reason: \"network\" | \"server\", status } (status is 0 for \"network\").
+ * Call preventDefault() on it to show your own message instead.
+ *
+ * A method=\"get\" form puts its fields in the query string.  A form whose
+ * action is on another origin is left to the browser.
+ *
+ * Bastion serves this file at /_bastion/form-enhance.js:
+ *
+ *   <script src=\"/_bastion/form-enhance.js\" defer></script>
+ *
  * Usage in templates (.march.html):
  *
  *   <form method=\"post\" action=\"/register\" data-enhance>
@@ -2905,6 +2919,12 @@ var Idiomorph = (function () {
   const ENHANCE_ATTR = \"data-enhance\";
   const TARGET_ATTR = \"data-enhance-target\";
   const ENHANCE_HEADER = \"X-Bastion-Enhance\";
+  const MESSAGE_ATTR = \"data-enhance-message\";
+  const ERROR_EVENT = \"bastion:form-error\";
+  const MESSAGES = {
+    network: \"Couldn't reach the server, so this may not have been saved. Check your connection and try again.\",
+    server: \"The server had a problem, so this may not have been saved. Try again in a moment.\",
+  };
 
   /**
    * Initialise enhanced form handling.
@@ -2922,37 +2942,60 @@ var Idiomorph = (function () {
     if (!form || form.tagName !== \"FORM\") return;
     if (!form.hasAttribute(ENHANCE_ATTR)) return;
 
+    const action = form.getAttribute(\"action\") || window.location.pathname;
+    const url = new URL(action, document.baseURI);
+    // fetch cannot post across origins without CORS; let the browser do it.
+    if (url.origin !== window.location.origin) return;
+
     event.preventDefault();
 
-    const action = form.getAttribute(\"action\") || window.location.pathname;
     const method = (form.getAttribute(\"method\") || \"post\").toUpperCase();
     const target = findTarget(form);
 
+    removeMessage(form);
     setSubmitting(form, true);
 
     try {
-      const body = buildBody(form);
-      const response = await fetch(action, {
+      // A GET request cannot have a body: the fields replace the query string.
+      let body;
+      if (method === \"GET\") {
+        url.search = new URLSearchParams(new FormData(form)).toString();
+      } else {
+        body = buildBody(form);
+      }
+      const request = {
         method,
-        headers: buildHeaders(form),
+        headers: buildHeaders(form, body),
         body,
         redirect: \"manual\",  // handle 3xx ourselves
-      });
+      };
 
-      if (isRedirect(response)) {
-        // Follow redirect as a full-page navigation — flash + session work normally.
-        window.location.href = response.headers.get(\"location\") || action;
+      let response;
+      let html;
+      try {
+        response = await fetch(method === \"GET\" ? url.href : action, request);
+
+        if (isRedirect(response)) {
+          // Follow redirect as a full-page navigation — flash + session work normally.
+          window.location.href = response.headers.get(\"location\") ||
+            (method === \"GET\" ? url.href : action);
+          return;
+        }
+
+        if (response.status >= 500) {
+          const reply = await response.text().catch(function () { return \"\"; });
+          console.error(\"[form-enhance] server error \" + response.status + \":\", reply);
+          reportError(form, \"server\", response.status);
+          return;
+        }
+
+        html = await response.text();
+      } catch (err) {
+        console.warn(\"[form-enhance] request failed:\", err);
+        reportError(form, \"network\", 0);
         return;
       }
 
-      if (!response.ok && response.status >= 500) {
-        // Server error — fall back to full-page submit so the dev error overlay shows.
-        form.removeAttribute(ENHANCE_ATTR);
-        form.submit();
-        return;
-      }
-
-      const html = await response.text();
       replaceTarget(target, html, form);
 
       // Re-attach enhance listeners on the newly rendered form fragment.
@@ -2962,27 +3005,48 @@ var Idiomorph = (function () {
         const firstError = newForm.querySelector(\"[aria-invalid='true']\");
         if (firstError) firstError.focus();
       }
-    } catch (err) {
-      // Network error — fall back to full-page.
-      console.warn(\"[form-enhance] fetch failed, falling back to full-page submit:\", err);
-      form.removeAttribute(ENHANCE_ATTR);
-      form.submit();
     } finally {
       setSubmitting(form, false);
     }
   }
 
   /**
+   * Announce a failed submit on the form and, unless a listener cancels the
+   * event, show the built-in message.
+   */
+  function reportError(form, reason, status) {
+    const event = new CustomEvent(ERROR_EVENT, {
+      bubbles: true,
+      cancelable: true,
+      detail: { reason, status },
+    });
+    if (!form.dispatchEvent(event)) return;
+
+    const message = document.createElement(\"p\");
+    message.setAttribute(MESSAGE_ATTR, \"\");
+    message.setAttribute(\"role\", \"alert\");
+    message.textContent = MESSAGES[reason];
+    form.prepend(message);
+  }
+
+  /** Remove the message left by an earlier submit of this form. */
+  function removeMessage(form) {
+    form.querySelectorAll(\"[\" + MESSAGE_ATTR + \"]\").forEach(function (el) {
+      el.remove();
+    });
+  }
+
+  /**
    * Build fetch headers for an enhanced form request.
    */
-  function buildHeaders(form) {
+  function buildHeaders(form, body) {
     const headers = new Headers();
     headers.set(ENHANCE_HEADER, \"1\");
 
     const contentType = form.getAttribute(\"enctype\") || \"application/x-www-form-urlencoded\";
     // For multipart/form-data, do NOT set Content-Type — the browser sets it
     // with the correct boundary when using FormData.
-    if (contentType !== \"multipart/form-data\") {
+    if (body !== undefined && contentType !== \"multipart/form-data\") {
       headers.set(\"Content-Type\", contentType);
     }
 
