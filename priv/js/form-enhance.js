@@ -17,8 +17,9 @@
  * detail { reason: "network" | "server", status } (status is 0 for "network").
  * Call preventDefault() on it to show your own message instead.
  *
- * A method="get" form puts its fields in the query string.  A form whose
- * action is on another origin is left to the browser.
+ * Only forms that send data are enhanced.  A method="get" form (or one with no
+ * method, which means the same) and a form whose action is on another origin
+ * are left to the browser.
  *
  * Bastion serves this file at /_bastion/form-enhance.js:
  *
@@ -75,43 +76,46 @@
     if (!form || form.tagName !== "FORM") return;
     if (!form.hasAttribute(ENHANCE_ATTR)) return;
 
+    // A GET form is a navigation: its reply is a whole page, and the address
+    // bar should show the query.  Leave it to the browser.
+    const method = (form.getAttribute("method") || "get").toUpperCase();
+    if (method === "GET") return;
+
     const action = form.getAttribute("action") || window.location.pathname;
-    const url = new URL(action, document.baseURI);
     // fetch cannot post across origins without CORS; let the browser do it.
-    if (url.origin !== window.location.origin) return;
+    if (new URL(action, document.baseURI).origin !== window.location.origin) return;
 
     event.preventDefault();
 
-    const method = (form.getAttribute("method") || "post").toUpperCase();
     const target = findTarget(form);
 
     removeMessage(form);
     setSubmitting(form, true);
+    let navigating = false;
 
     try {
-      // A GET request cannot have a body: the fields replace the query string.
-      let body;
-      if (method === "GET") {
-        url.search = new URLSearchParams(new FormData(form)).toString();
-      } else {
-        body = buildBody(form);
-      }
       const request = {
         method,
-        headers: buildHeaders(form, body),
-        body,
+        headers: buildHeaders(form),
+        body: buildBody(form),
         redirect: "manual",  // handle 3xx ourselves
       };
 
       let response;
       let html;
       try {
-        response = await fetch(method === "GET" ? url.href : action, request);
+        response = await fetch(action, request);
 
         if (isRedirect(response)) {
           // Follow redirect as a full-page navigation — flash + session work normally.
-          window.location.href = response.headers.get("location") ||
-            (method === "GET" ? url.href : action);
+          // The form stays disabled until the next page replaces this one, so
+          // that it cannot be sent again while that page loads.
+          navigating = true;
+          // Coming back with the Back button can restore this page as it was.
+          window.addEventListener("pageshow", function () {
+            setSubmitting(form, false);
+          }, { once: true });
+          window.location.href = response.headers.get("location") || action;
           return;
         }
 
@@ -139,7 +143,7 @@
         if (firstError) firstError.focus();
       }
     } finally {
-      setSubmitting(form, false);
+      if (!navigating) setSubmitting(form, false);
     }
   }
 
@@ -172,14 +176,14 @@
   /**
    * Build fetch headers for an enhanced form request.
    */
-  function buildHeaders(form, body) {
+  function buildHeaders(form) {
     const headers = new Headers();
     headers.set(ENHANCE_HEADER, "1");
 
     const contentType = form.getAttribute("enctype") || "application/x-www-form-urlencoded";
     // For multipart/form-data, do NOT set Content-Type — the browser sets it
     // with the correct boundary when using FormData.
-    if (body !== undefined && contentType !== "multipart/form-data") {
+    if (contentType !== "multipart/form-data") {
       headers.set("Content-Type", contentType);
     }
 

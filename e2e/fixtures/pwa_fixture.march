@@ -198,7 +198,14 @@ mod PwaFixture do
       let _ = Vault.incr(table(), "submits", 1)
       match Request.get_query_param(conn, "fail") do
       Some("1") -> html(conn, 502, "<p>Bad gateway</p>")
-      _         -> html(conn, 200, "<p id=\"submitted\">Submitted</p>")
+      _         ->
+        match Request.get_query_param(conn, "redirect") do
+        Some("1") ->
+          conn
+          |> HttpServer.put_resp_header("location", "/pwa/unmarked")
+          |> HttpServer.send_resp(303, "")
+        _ -> html(conn, 200, "<p id=\"submitted\">Submitted</p>")
+        end
       end
     end
   end

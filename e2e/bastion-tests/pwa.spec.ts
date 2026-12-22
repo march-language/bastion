@@ -426,14 +426,38 @@ test.describe('enhanced forms', () => {
     expect(await submits(request)).toBe('1');
   });
 
-  test('a GET form puts its fields in the query string', async ({ page, network }) => {
-    await page.goto(`${network.url}/pwa/get-form`);
-    await page.getByRole('textbox', { name: 'Query' }).fill('a b');
-    await page.getByRole('button', { name: 'Search' }).click();
-    await expect(page.locator('#echo')).toHaveText('q=a+b');
-    await expect(message(page)).toHaveCount(0);
-    // Swapped in place, not a full-page navigation.
-    await expect(page).toHaveURL(`${network.url}/pwa/get-form`);
+  for (const [kind, method] of [['a GET form', 'get'], ['a form with no method', null]]) {
+    test(`${kind} is submitted by the browser`, async ({ page, network }) => {
+      await page.goto(`${network.url}/pwa/get-form`);
+      if (method === null) await page.locator('form').evaluate(form => form.removeAttribute('method'));
+      await page.getByRole('textbox', { name: 'Query' }).fill('a b');
+      await page.getByRole('button', { name: 'Search' }).click();
+      await expect(page).toHaveURL(`${network.url}/pwa/echo?q=a+b`);
+      await expect(page.locator('#echo')).toHaveText('q=a+b');
+      await expect(message(page)).toHaveCount(0);
+    });
+  }
+
+  test('the form stays disabled while a redirect loads', async ({ page, network, request }) => {
+    await page.goto(`${network.url}/pwa/form`);
+    await setAction(page, '/pwa/submit?redirect=1');
+    // The page cannot be queried while the next one loads, so note the button's
+    // state as this one goes away.
+    await page.evaluate(() => {
+      addEventListener('pagehide', () => {
+        sessionStorage.setItem('disabled', String(document.querySelector('button')!.disabled));
+      });
+    });
+    // The script cannot read Location, so it loads the action URL. Delay that,
+    // as a slow connection would.
+    await page.route('**/pwa/submit?redirect=1', async route => {
+      if (route.request().method() === 'GET') await new Promise(resolve => setTimeout(resolve, 1_000));
+      await route.continue();
+    });
+    await save(page).click();
+    await expect(page.getByText('POST only')).toBeVisible();
+    expect(await page.evaluate(() => sessionStorage.getItem('disabled'))).toBe('true');
+    expect(await submits(request)).toBe('1');
   });
 
   test('a form whose action is on another origin is submitted by the browser', async ({ page, network, baseURL }) => {
