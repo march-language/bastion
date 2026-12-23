@@ -74,6 +74,9 @@ forge bastion.depot.reset       # roll back all migrations, re-apply (dev only)
 > The `bastion.*` tasks are the commands registered in `forge.toml` (see
 > `[archive.task.*]`). There is no bare `forge dev` / `forge gen.*`.
 
+**When you change a public API, update the guide that covers it in `guides/` and its
+example, then run `sh ci/check_guides.sh`.**
+
 **After editing any `.march` file, run `forge check` to typecheck the whole project quickly before proceeding.**
 
 ---
@@ -105,6 +108,7 @@ bastion/
 │   ├── runtime/              # registry, cmd, fs, dev
 │   ├── testing/              # test, test_conn/_auth/_channel/_depot/_island
 │   └── forge/                # forge CLI tasks, one file per `bastion.*` command
+├── guides/                    # user guides; every sample compiles (guides/examples/)
 ├── priv/
 │   └── static/                # static assets (JS runtime, WASM bundles)
 ├── specs/                     # design specs (source of truth for unimplemented features)

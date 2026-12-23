@@ -7,6 +7,8 @@ of the page that need to be interactive, pattern-matched routing, typed
 middleware pipelines, and real-time WebSocket channels — all written in
 [March](https://github.com/march-language/march), typed end to end.
 
+**New here? Start with the [guides](guides/README.md).** They assume no March experience.
+
 ---
 
 ## Design philosophy

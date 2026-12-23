@@ -1,0 +1,20 @@
+mod GreetingTest do
+  needs IO.NetListen
+  needs IO.Clock
+
+  import Bastion.Test.Conn
+  import Controller
+  import PageController
+
+  describe "GET /greet" do
+    test "greet page contains the greeting" do
+      match PageController.greet(build_conn("GET", "/greet")) do
+      Controller.ActionOk(conn) ->
+        let _ = assert_status(conn, 200)
+        let _ = assert_html_contains(conn, "Hello from March")
+        ()
+      Controller.ActionError(_, message) -> panic(message)
+      end
+    end
+  end
+end

@@ -1,0 +1,36 @@
+mod NoteController do
+  needs IO.NetListen
+
+  import HttpServer
+  import Controller
+  import FallbackController
+  import Request
+  import Response
+
+  fn page(conn : Conn) : Conn do
+    Response.html(conn, 200, "<h1>Notes</h1>")
+  end
+
+  fn status(conn : Conn) : Conn do
+    Response.json(conn, 200, "{\"status\":\"ok\"}")
+  end
+
+  fn old_page(conn : Conn) : Conn do
+    Response.redirect(conn, "/notes")
+  end
+
+  fn create(conn : Conn) : Controller.ActionResult do
+    match Request.json_body(conn) do
+    Err(_)   -> Controller.ActionError(400, "Body must be JSON")
+    Ok(json) ->
+      match Json.get(json, "title") do
+      Some(Json.Str(title)) -> Controller.ActionOk(Response.text(conn, 201, "Saved " ++ title))
+      _                     -> Controller.ActionError(422, "title is required")
+      end
+    end
+  end
+
+  fn create_api(conn : Conn) : Conn do
+    FallbackController.call_json(conn, create(conn))
+  end
+end

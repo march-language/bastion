@@ -162,6 +162,12 @@ jobs:
       - name: Run every generator on a new app and check the output
         run: ci/check_generators.sh
 
+      - name: Test the guide sample checker
+        run: python3 scripts/test_check_guide_samples.py
+
+      - name: Check the guides' code samples
+        run: sh ci/check_guides.sh
+
       - uses: actions/setup-node@v4
         if: runner.os == 'Linux'
         with:
