@@ -202,20 +202,20 @@ async function on_submit(event) {
     {
       let $t1;
       {
-        const form_i14720 = form;
+        const form_i15130 = form;
         {
-          let $t2_i14724;
+          let $t2_i15134;
           {
-            const $t1_i14721 = tag_name$clo._0(tag_name$clo, form);
+            const $t1_i15131 = tag_name$clo._0(tag_name$clo, form);
             {
-              const $rc_3109_i14723 = ($t1_i14721 === "FORM");
-              $t2_i14724 = $rc_3109_i14723;
+              const $rc_3172_i15133 = ($t1_i15131 === "FORM");
+              $t2_i15134 = $rc_3172_i15133;
             }
           }
-          if ($t2_i14724 === true) {
+          if ($t2_i15134 === true) {
             {
-              const $rc_3108_i14725 = has_attribute$clo._0(has_attribute$clo, form, "data-enhance");
-              $t1 = $rc_3108_i14725;
+              const $rc_3171_i15135 = has_attribute$clo._0(has_attribute$clo, form, "data-enhance");
+              $t1 = $rc_3171_i15135;
             }
           } else {
             $t1 = false;
@@ -228,10 +228,10 @@ async function on_submit(event) {
           {
             const $t2 = get_attribute$clo._0(get_attribute$clo, form, "method");
             {
-              const $t1_i14717 = Bastion$FormRules$or_else($t2, "post");
+              const $t1_i15127 = Bastion$FormRules$or_else($t2, "post");
               {
-                const $rc_3104_i14719 = march_string_to_uppercase($t1_i14717);
-                method = $rc_3104_i14719;
+                const $rc_3167_i15129 = march_string_to_uppercase($t1_i15127);
+                method = $rc_3167_i15129;
               }
             }
           }
@@ -256,8 +256,8 @@ async function on_submit(event) {
                     {
                       const $t7 = location_origin();
                       {
-                        const $rc_3107 = ($t6 !== $t7);
-                        $t8 = $rc_3107;
+                        const $rc_3170 = ($t6 !== $t7);
+                        $t8 = $rc_3170;
                       }
                     }
                   }
@@ -267,8 +267,8 @@ async function on_submit(event) {
                     {
                       let $eff;
                       {
-                        const $rc_3106 = prevent_default$clo._0(prevent_default$clo, event);
-                        $eff = $rc_3106;
+                        const $rc_3169 = prevent_default$clo._0(prevent_default$clo, event);
+                        $eff = $rc_3169;
                       }
                     }
                     return (await submit_form(form, method, action));
@@ -298,10 +298,10 @@ async function submit_form(form, method, action) {
         {
           const $t3 = { $: "$Clo_$lam0_submit_form$0_submit_form", _0: $lam0_submit_form$apply$0_submit_form };
           {
-            const f_i6591 = $t3;
+            const f_i6839 = $t3;
             {
-              const go_i6592 = { $: "$Clo_go$0_List_each_List_Element_Fn_Element_T_", _0: go$apply$0_List_each_List_Element_Fn_Element_T_, _1: f_i6591 };
-              $eff = go$apply$0_List_each_List_Element_Fn_Element_T_(go_i6592, $t2);
+              const go_i6840 = { $: "$Clo_go$0_List_each_List_Element_Fn_Element_T_", _0: go$apply$0_List_each_List_Element_Fn_Element_T_, _1: f_i6839 };
+              $eff = go$apply$0_List_each_List_Element_Fn_Element_T_(go_i6840, $t2);
             }
           }
         }
@@ -326,15 +326,15 @@ async function submit_form(form, method, action) {
             {
               let $t6;
               {
-                let $rc_3110;
+                let $rc_3173;
                 {
-                  const $t1_i14727 = { $: "LeavePage" };
+                  const $t1_i15137 = { $: "LeavePage" };
                   {
-                    const $rc_3105_i14728 = (!march_deep_eq(reply, $t1_i14727));
-                    $rc_3110 = $rc_3105_i14728;
+                    const $rc_3168_i15138 = (!march_deep_eq(reply, $t1_i15137));
+                    $rc_3173 = $rc_3168_i15138;
                   }
                 }
-                $t6 = $rc_3110;
+                $t6 = $rc_3173;
               }
               if ($t6 === true) {
                 return set_submitting(form, false);
@@ -351,8 +351,8 @@ async function submit_form(form, method, action) {
             const error = $f8;
             set_submitting(form, false);
             {
-              const $rc_3111 = throw_again$clo._0(throw_again$clo, error);
-              return $rc_3111;
+              const $rc_3174 = throw_again$clo._0(throw_again$clo, error);
+              return $rc_3174;
             }
           }
           break;
@@ -368,16 +368,16 @@ function set_submitting(form, submitting) {
   {
     let $t1;
     {
-      const $rc_3112 = all_matches$clo._0(all_matches$clo, form, "[type='submit']");
-      $t1 = $rc_3112;
+      const $rc_3175 = all_matches$clo._0(all_matches$clo, form, "[type='submit']");
+      $t1 = $rc_3175;
     }
     {
       const $t2 = { $: "$Clo_$lam0_set_submitting$0_set_submitting", _0: $lam0_set_submitting$apply$0_set_submitting, _1: submitting };
       {
-        const f_i6594 = $t2;
+        const f_i6842 = $t2;
         {
-          const go_i6595 = { $: "$Clo_go$0_List_each_List_Element_Fn_Element_T_", _0: go$apply$0_List_each_List_Element_Fn_Element_T_, _1: f_i6594 };
-          return go$apply$0_List_each_List_Element_Fn_Element_T_(go_i6595, $t1);
+          const go_i6843 = { $: "$Clo_go$0_List_each_List_Element_Fn_Element_T_", _0: go$apply$0_List_each_List_Element_Fn_Element_T_, _1: f_i6842 };
+          return go$apply$0_List_each_List_Element_Fn_Element_T_(go_i6843, $t1);
         }
       }
     }
@@ -395,41 +395,41 @@ async function send_form(form, target, method, action) {
       {
         let $t2;
         {
-          const enctype_i14746 = enctype;
+          const enctype_i15156 = enctype;
           {
-            const accept_i14747 = { _0: "Accept", _1: "text/html, text/fragment" };
+            const accept_i15157 = { _0: "Accept", _1: "text/html, text/fragment" };
             {
-              const $t1_i14749 = (enctype === "multipart/form-data");
+              const $t1_i15159 = (enctype === "multipart/form-data");
               {
-                let rest_i14754;
-                if ($t1_i14749 === true) {
+                let rest_i15164;
+                if ($t1_i15159 === true) {
                   {
-                    const $t2_i14750 = { $: "Nil" };
-                    rest_i14754 = { $: "Cons", _0: accept_i14747, _1: $t2_i14750 };
+                    const $t2_i15160 = { $: "Nil" };
+                    rest_i15164 = { $: "Cons", _0: accept_i15157, _1: $t2_i15160 };
                   }
                 } else {
                   {
-                    const $t3_i14751 = { _0: "Content-Type", _1: enctype };
+                    const $t3_i15161 = { _0: "Content-Type", _1: enctype };
                     {
-                      const $t4_i14752 = { $: "Nil" };
+                      const $t4_i15162 = { $: "Nil" };
                       {
-                        const $t5_i14753 = { $: "Cons", _0: accept_i14747, _1: $t4_i14752 };
-                        rest_i14754 = { $: "Cons", _0: $t3_i14751, _1: $t5_i14753 };
+                        const $t5_i15163 = { $: "Cons", _0: accept_i15157, _1: $t4_i15162 };
+                        rest_i15164 = { $: "Cons", _0: $t3_i15161, _1: $t5_i15163 };
                       }
                     }
                   }
                 }
                 {
-                  const $t6_i14755 = { _0: "X-Bastion-Enhance", _1: "1" };
-                  $t2 = { $: "Cons", _0: $t6_i14755, _1: rest_i14754 };
+                  const $t6_i15165 = { _0: "X-Bastion-Enhance", _1: "1" };
+                  $t2 = { $: "Cons", _0: $t6_i15165, _1: rest_i15164 };
                 }
               }
             }
           }
         }
         {
-          const $rc_3121 = new_headers$clo._0(new_headers$clo, $t2);
-          headers = $rc_3121;
+          const $rc_3184 = new_headers$clo._0(new_headers$clo, $t2);
+          headers = $rc_3184;
         }
       }
       {
@@ -439,15 +439,15 @@ async function send_form(form, target, method, action) {
           {
             let $t3;
             {
-              const $rc_3120 = (enctype === "multipart/form-data");
-              $t3 = $rc_3120;
+              const $rc_3183 = (enctype === "multipart/form-data");
+              $t3 = $rc_3183;
             }
             if ($t3 === true) {
               body = fields;
             } else {
               {
-                const $rc_3119 = url_encoded$clo._0(url_encoded$clo, fields);
-                body = $rc_3119;
+                const $rc_3182 = url_encoded$clo._0(url_encoded$clo, fields);
+                body = $rc_3182;
               }
             }
           }
@@ -478,37 +478,37 @@ async function send_form(form, target, method, action) {
                       {
                         const $t6 = response_kind$clo._0(response_kind$clo, response);
                         {
-                          let $rc_3118;
+                          let $rc_3181;
                           {
-                            let $t5_i14744;
+                            let $t5_i15154;
                             {
-                              const $t1_i14740 = ($t6 === "opaqueredirect");
+                              const $t1_i15150 = ($t6 === "opaqueredirect");
                               {
-                                let $t4_i14743;
+                                let $t4_i15153;
                                 {
-                                  const $t2_i14741 = (status >= 300);
+                                  const $t2_i15151 = (status >= 300);
                                   {
-                                    const $t3_i14742 = (status < 400);
-                                    $t4_i14743 = ($t2_i14741 && $t3_i14742);
+                                    const $t3_i15152 = (status < 400);
+                                    $t4_i15153 = ($t2_i15151 && $t3_i15152);
                                   }
                                 }
-                                $t5_i14744 = ($t1_i14740 || $t4_i14743);
+                                $t5_i15154 = ($t1_i15150 || $t4_i15153);
                               }
                             }
-                            if ($t5_i14744 === true) {
-                              $rc_3118 = { $: "LeavePage" };
+                            if ($t5_i15154 === true) {
+                              $rc_3181 = { $: "LeavePage" };
                             } else {
                               {
-                                const $t6_i14745 = (status >= 500);
-                                if ($t6_i14745 === true) {
-                                  $rc_3118 = { $: "ReportProblem" };
+                                const $t6_i15155 = (status >= 500);
+                                if ($t6_i15155 === true) {
+                                  $rc_3181 = { $: "ReportProblem" };
                                 } else {
-                                  $rc_3118 = { $: "ShowReply" };
+                                  $rc_3181 = { $: "ShowReply" };
                                 }
                               }
                             }
                           }
-                          $t7 = $rc_3118;
+                          $t7 = $rc_3181;
                         }
                       }
                       switch ($t7.$) {
@@ -518,41 +518,41 @@ async function send_form(form, target, method, action) {
                             {
                               let $t8;
                               {
-                                const $rc_3114 = response_header$clo._0(response_header$clo, response, "location");
-                                $t8 = $rc_3114;
+                                const $rc_3177 = response_header$clo._0(response_header$clo, response, "location");
+                                $t8 = $rc_3177;
                               }
                               $t9 = Bastion$FormRules$or_else($t8, action);
                             }
                             {
-                              const form_i14729 = form;
+                              const form_i15139 = form;
                               {
                                 let $eff;
                                 {
-                                  let $t1_i14731;
-                                  $t1_i14731 = { $: "$Clo_$lam0_leave_page$0_leave_page", _0: $lam0_leave_page$apply$0_leave_page, _1: form };
-                                  $eff = on_page_show_once$clo._0(on_page_show_once$clo, $t1_i14731);
+                                  let $t1_i15141;
+                                  $t1_i15141 = { $: "$Clo_$lam0_leave_page$0_leave_page", _0: $lam0_leave_page$apply$0_leave_page, _1: form };
+                                  $eff = on_page_show_once$clo._0(on_page_show_once$clo, $t1_i15141);
                                 }
                               }
                               {
                                 let $eff;
                                 {
-                                  let $t3_i14733;
+                                  let $t3_i15143;
                                   {
-                                    const $t2_i14732 = { $: "$Clo_$lam1_leave_page$1_leave_page", _0: $lam1_leave_page$apply$1_leave_page, _1: $t9 };
-                                    $t3_i14733 = (await try_visit$clo._0(try_visit$clo, $t2_i14732));
+                                    const $t2_i15142 = { $: "$Clo_$lam1_leave_page$1_leave_page", _0: $lam1_leave_page$apply$1_leave_page, _1: $t9 };
+                                    $t3_i15143 = (await try_visit$clo._0(try_visit$clo, $t2_i15142));
                                   }
-                                  switch ($t3_i14733.$) {
+                                  switch ($t3_i15143.$) {
                                     case "Ok": {
-                                      const $f5_i14734 = $t3_i14733._0;
+                                      const $f5_i15144 = $t3_i15143._0;
                                       $eff = {  };
                                       break;
                                     }
                                     case "Err": {
-                                      const $f6_i14735 = $t3_i14733._0;
+                                      const $f6_i15145 = $t3_i15143._0;
                                       {
-                                        const error_i14736 = $f6_i14735;
+                                        const error_i15146 = $f6_i15145;
                                         {
-                                          const $p4_i14737 = report_lost(form, error_i14736);
+                                          const $p4_i15147 = report_lost(form, error_i15146);
                                           $eff = {  };
                                         }
                                       }
@@ -606,13 +606,13 @@ async function send_form(form, target, method, action) {
                                 {
                                   const $t14 = String(status);
                                   {
-                                    const $rc_3117 = march_string_concat3("[form-enhance] server error ", $t14, ":");
-                                    $t15 = $rc_3117;
+                                    const $rc_3180 = march_string_concat3("[form-enhance] server error ", $t14, ":");
+                                    $t15 = $rc_3180;
                                   }
                                 }
                                 {
-                                  const $rc_3116 = log_error$clo._0(log_error$clo, $t15, text);
-                                  $eff = $rc_3116;
+                                  const $rc_3179 = log_error$clo._0(log_error$clo, $t15, text);
+                                  $eff = $rc_3179;
                                 }
                               }
                             }
@@ -621,8 +621,8 @@ async function send_form(form, target, method, action) {
                               {
                                 const $t16 = ({ reason: "server", status: status, message: "The server had a problem, so this may not have been saved. Try again in a moment." });
                                 {
-                                  const $rc_3115 = report_failure(form, $t16);
-                                  $eff = $rc_3115;
+                                  const $rc_3178 = report_failure(form, $t16);
+                                  $eff = $rc_3178;
                                 }
                               }
                             }
@@ -687,8 +687,8 @@ function show_reply(target, html) {
     {
       let $eff;
       {
-        const $rc_3127 = set_trimmed_html$clo._0(set_trimmed_html$clo, holder, html);
-        $eff = $rc_3127;
+        const $rc_3190 = set_trimmed_html$clo._0(set_trimmed_html$clo, holder, html);
+        $eff = $rc_3190;
       }
     }
     {
@@ -703,13 +703,13 @@ function show_reply(target, html) {
           const $t2 = is_loaded$clo._0(is_loaded$clo, "Idiomorph");
           if ($t2 === true) {
             {
-              const $rc_3125 = morph_into$clo._0(morph_into$clo, target, fragment);
-              $eff = $rc_3125;
+              const $rc_3188 = morph_into$clo._0(morph_into$clo, target, fragment);
+              $eff = $rc_3188;
             }
           } else {
             {
-              const $rc_3126 = swap_for$clo._0(swap_for$clo, target, fragment);
-              $eff = $rc_3126;
+              const $rc_3189 = swap_for$clo._0(swap_for$clo, target, fragment);
+              $eff = $rc_3189;
             }
           }
         }
@@ -717,8 +717,8 @@ function show_reply(target, html) {
       {
         let $t3;
         {
-          const $rc_3124 = first_match$clo._0(first_match$clo, target, "form[data-enhance]");
-          $t3 = $rc_3124;
+          const $rc_3187 = first_match$clo._0(first_match$clo, target, "form[data-enhance]");
+          $t3 = $rc_3187;
         }
         switch ($t3.$) {
           case "Some": {
@@ -728,8 +728,8 @@ function show_reply(target, html) {
               {
                 let $t4;
                 {
-                  const $rc_3123 = first_match$clo._0(first_match$clo, form, "[aria-invalid='true']");
-                  $t4 = $rc_3123;
+                  const $rc_3186 = first_match$clo._0(first_match$clo, form, "[aria-invalid='true']");
+                  $t4 = $rc_3186;
                 }
                 switch ($t4.$) {
                   case "Some": {
@@ -737,8 +737,8 @@ function show_reply(target, html) {
                     {
                       const field = $f5;
                       {
-                        const $rc_3122 = focus_on$clo._0(focus_on$clo, field);
-                        return $rc_3122;
+                        const $rc_3185 = focus_on$clo._0(focus_on$clo, field);
+                        return $rc_3185;
                       }
                     }
                     break;
@@ -771,8 +771,8 @@ function report_lost(form, error) {
   {
     let $eff;
     {
-      const $rc_3129 = log_warning$clo._0(log_warning$clo, "[form-enhance] request failed:", error);
-      $eff = $rc_3129;
+      const $rc_3192 = log_warning$clo._0(log_warning$clo, "[form-enhance] request failed:", error);
+      $eff = $rc_3192;
     }
   }
   {
@@ -780,8 +780,8 @@ function report_lost(form, error) {
     {
       const $t1 = ({ reason: "network", status: 0, message: "Couldn't reach the server, so this may not have been saved. Check your connection and try again." });
       {
-        const $rc_3128 = report_failure(form, $t1);
-        $eff = $rc_3128;
+        const $rc_3191 = report_failure(form, $t1);
+        $eff = $rc_3191;
       }
     }
   }
@@ -810,8 +810,8 @@ function report_failure(form, failure) {
           }
         }
         {
-          const $rc_3130 = prepend_to$clo._0(prepend_to$clo, form, message);
-          return $rc_3130;
+          const $rc_3193 = prepend_to$clo._0(prepend_to$clo, form, message);
+          return $rc_3193;
         }
       }
     } else {
@@ -825,51 +825,51 @@ async function main() {
     {
       const $t1 = global_member_type$clo._0(global_member_type$clo, "BastionForms", "init");
       {
-        const $rc_3133 = ($t1 === "function");
-        $t2 = $rc_3133;
+        const $rc_3196 = ($t1 === "function");
+        $t2 = $rc_3196;
       }
     }
     if ($t2 === true) {
       return {  };
     } else {
       {
-        let submits_i14757;
+        let submits_i15167;
         {
-          const $t1_i14756 = { $: "$Clo_$lam0_start_script$0_start_script", _0: $lam0_start_script$apply$0_start_script };
-          submits_i14757 = new_listener$clo._0(new_listener$clo, $t1_i14756);
+          const $t1_i15166 = { $: "$Clo_$lam0_start_script$0_start_script", _0: $lam0_start_script$apply$0_start_script };
+          submits_i15167 = new_listener$clo._0(new_listener$clo, $t1_i15166);
         }
         {
-          const watch_forms_i14758 = { $: "$Clo_$lam1_start_script$1_start_script", _0: $lam1_start_script$apply$1_start_script, _1: submits_i14757 };
+          const watch_forms_i15168 = { $: "$Clo_$lam1_start_script$1_start_script", _0: $lam1_start_script$apply$1_start_script, _1: submits_i15167 };
           {
             let $eff;
             {
-              let $t3_i14761;
+              let $t3_i15171;
               {
-                const $t2_i14759 = ready_state();
+                const $t2_i15169 = ready_state();
                 {
-                  const $rc_3132_i14760 = ($t2_i14759 === "loading");
-                  $t3_i14761 = $rc_3132_i14760;
+                  const $rc_3195_i15170 = ($t2_i15169 === "loading");
+                  $t3_i15171 = $rc_3195_i15170;
                 }
               }
-              if ($t3_i14761 === true) {
+              if ($t3_i15171 === true) {
                 {
-                  let $t5_i14763;
+                  let $t5_i15173;
                   {
-                    let $t4_i14762;
-                    $t4_i14762 = { $: "$Clo_$lam2_start_script$2_start_script", _0: $lam2_start_script$apply$2_start_script, _1: watch_forms_i14758 };
-                    $t5_i14763 = new_listener$clo._0(new_listener$clo, $t4_i14762);
+                    let $t4_i15172;
+                    $t4_i15172 = { $: "$Clo_$lam2_start_script$2_start_script", _0: $lam2_start_script$apply$2_start_script, _1: watch_forms_i15168 };
+                    $t5_i15173 = new_listener$clo._0(new_listener$clo, $t4_i15172);
                   }
                   {
-                    const $rc_3131_i14764 = listen$clo._0(listen$clo, "DOMContentLoaded", $t5_i14763, false);
-                    $eff = $rc_3131_i14764;
+                    const $rc_3194_i15174 = listen$clo._0(listen$clo, "DOMContentLoaded", $t5_i15173, false);
+                    $eff = $rc_3194_i15174;
                   }
                 }
               } else {
-                $eff = $lam1_start_script$apply$1_start_script(watch_forms_i14758);
+                $eff = $lam1_start_script$apply$1_start_script(watch_forms_i15168);
               }
             }
           }
-          return expose_init$clo._0(expose_init$clo, "BastionForms", watch_forms_i14758);
+          return expose_init$clo._0(expose_init$clo, "BastionForms", watch_forms_i15168);
         }
       }
     }
@@ -896,8 +896,8 @@ function Option$unwrap_or$Option_Element$Element(opt, _default) {
 }
 function $lam0_submit_form$apply$0_submit_form($clo, message) {
   {
-    const $rc_4062 = remove_element$clo._0(remove_element$clo, message);
-    return $rc_4062;
+    const $rc_4150 = remove_element$clo._0(remove_element$clo, message);
+    return $rc_4150;
   }
 }
 async function $lam1_submit_form$apply$1_submit_form($clo) {
@@ -919,7 +919,7 @@ function $lam0_set_submitting$apply$0_set_submitting($clo, button) {
   {
     const submitting = $clo._1;
     {
-      const button_i15877 = button;
+      const button_i16310 = button;
       {
         let $eff;
         if (submitting === true) {
@@ -929,8 +929,8 @@ function $lam0_set_submitting$apply$0_set_submitting($clo, button) {
         }
       }
       {
-        const $rc_3113_i15879 = set_disabled$clo._0(set_disabled$clo, button, submitting);
-        return $rc_3113_i15879;
+        const $rc_3176_i16312 = set_disabled$clo._0(set_disabled$clo, button, submitting);
+        return $rc_3176_i16312;
       }
     }
   }
@@ -1011,13 +1011,13 @@ function go$apply$0_List_each_List_Element_Fn_Element_T_($tco_a0, $tco_a1) {
               {
                 const h = $f2;
                 {
-                  let $p1;
-                  $p1 = f._0(f, h);
-                  {
-                    $tco_a0 = go;
-                    $tco_a1 = t;
-                    continue __tco;
-                  }
+                  let $eff;
+                  $eff = f._0(f, h);
+                }
+                {
+                  $tco_a0 = go;
+                  $tco_a1 = t;
+                  continue __tco;
                 }
               }
             }

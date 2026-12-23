@@ -29,6 +29,14 @@ All notable changes to Bastion are listed here, newest first.
   `IslandAssets.plug`.
 - The service worker, the registration script and the form script are built
   from March (`scripts/build_march_js.py`).
+- Build against March main `552d344e`. HTTP/2 requests cost about half the CPU
+  on a busy connection (repeated request and response headers are reused), and
+  many concurrent `Actor.call`s no longer slow each other down.
+- Fixed: in the code `forge bastion.gen.auth` writes, `Accounts.confirm_user`
+  returned a `String` error on two paths and a `Gate` on a third, which the new
+  March rejects; it now always returns a `String`. It also stored the `Result`
+  of `DateTime.now()` as `confirmed_at`, not the timestamp, as did the
+  generated `user_fixture`. Apps generated earlier need the same edits.
 - Fixed: after `forge bastion.assets deploy`, `Static.path`, `css_tag` and
   `js_tag` returned `/static/<name>`, where there is no file. They now read
   the manifest deploy writes, `priv/static/assets/manifest.json`, and return

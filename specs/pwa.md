@@ -772,9 +772,9 @@ change to a rule.
 
 | Script | Bytes | gzip -9 |
 |---|---|---|
-| `bastion-sw.js` | 156,365 | 21,963 |
-| `bastion-pwa.js` | 17,614 | 4,191 |
-| `form-enhance.js` | 38,911 | 7,602 |
+| `bastion-sw.js` | 156,365 | 21,926 |
+| `bastion-pwa.js` | 17,614 | 4,198 |
+| `form-enhance.js` | 38,903 | 7,622 |
 
 Without the stripping, the compiler's whole standard library is included: 415
 to 546 KB per script.
