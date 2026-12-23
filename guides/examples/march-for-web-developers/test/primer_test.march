@@ -1,0 +1,54 @@
+mod PrimerTest do
+  import Primer
+
+  pfn messages() do
+    [{ author: "Ada", body: "Hi" }, { author: "Grace", body: "A message longer than twenty" }]
+  end
+
+  describe "March primer" do
+    test "functions and strings" do
+      assert (Primer.greeting("Ada") == "Hello, ADA!")
+    end
+
+    test "let, if and records" do
+      assert (Primer.summary({ author: "Ada", body: "Hi" }) == "Ada wrote a short message")
+    end
+
+    test "types and match" do
+      assert (Primer.label(Primer.Scheduled("Friday")) == "Goes live on Friday")
+    end
+
+    test "Option" do
+      match Primer.find_by(messages(), "Grace") do
+      Some(m) -> assert (m.author == "Grace")
+      None    -> assert false
+      end
+      match Primer.find_by(messages(), "Linus") do
+      Some(_) -> assert false
+      None    -> assert true
+      end
+    end
+
+    test "Result" do
+      match Primer.page_number("2") do
+      Ok(n)  -> assert (n == 2)
+      Err(_) -> assert false
+      end
+      match Primer.page_number("two") do
+      Ok(_)  -> assert false
+      Err(e) -> assert (e == "page must be a number")
+      end
+    end
+
+    test "lists, lambdas and pipes" do
+      assert (Primer.authors(messages()) == "Ada, Grace")
+    end
+
+    test "record update leaves the original alone" do
+      let first = { author: "Ada", body: "Hi" }
+      let second = Primer.edit(first, "Bye")
+      assert (first.body == "Hi")
+      assert (second.body == "Bye")
+    end
+  end
+end

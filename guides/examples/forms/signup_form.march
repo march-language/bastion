@@ -1,0 +1,69 @@
+mod SignupForm do
+  needs IO.NetListen
+  needs IO.Process
+  needs IO.Random
+
+  import HttpServer
+  import Middleware
+  import Bastion.Session
+  import CSRF
+  import Flash
+  import Form
+  import Gate
+  import Request
+  import Response
+  import Router
+
+  fn signup_gate(params : List((String, String))) : Gate.Gate do
+    Gate.cast(params, ["name", "email"])
+    |> Gate.validate_required(["name", "email"])
+    |> Gate.validate_length("name", [Gate.LenMax(40)])
+    |> Gate.validate_format("email", ".+@.+")
+  end
+
+  fn page(conn : Conn, gate : Option(Gate.Gate)) : IOList do
+    let flashes = Flash.FlashGroup.render(conn)
+    let name    = Form.Input.render("name", "text", "Name", gate)
+    let email   = Form.Input.render("email", "email", "Email", gate)
+    ~H"""
+    ${flashes}
+    <form method="post" action="/signup">
+      ${name}
+      ${email}
+      <button type="submit">Sign up</button>
+    </form>
+    """
+  end
+
+  fn new(conn : Conn) : Conn do
+    let html = IOList.to_string(page(conn, None))
+    Response.html(Flash.clear(conn), 200, html)
+  end
+
+  fn create(conn : Conn) : Conn do
+    let gate = signup_gate(Request.body_params(conn))
+    if Gate.valid(gate) do
+      conn
+      |> Flash.put("info", "Thanks for signing up!")
+      |> Response.redirect("/signup")
+    else
+      Response.html(conn, 422, IOList.to_string(page(conn, Some(gate))))
+    end
+  end
+
+  fn router() : Router do
+    Router.new()
+    |> Router.get("/signup", fn conn -> new(conn))
+    |> Router.post("/signup", fn conn -> create(conn))
+  end
+
+  fn guard(conn : Conn, secret : String) : Conn do
+    let conn = Bastion.Session.load(conn, secret)
+    let conn = CSRF.ensure_token(conn)
+    CSRF.protect(conn)
+  end
+
+  fn call(conn : Conn, secret : String) : Conn do
+    Middleware.pipeline([fn c -> guard(c, secret), Router.to_plug(router())], conn)
+  end
+end

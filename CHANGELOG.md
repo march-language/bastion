@@ -14,6 +14,9 @@ All notable changes to Bastion are listed here, newest first.
   key can't be read with a new one.
 - Fixed: a flash message containing the characters Flash uses as separators was
   read back as several messages. They are now removed.
+- Fixed: a component template (`.march.html`) built by `forge build` was named
+  after its full path on disk, so it couldn't be imported.
+  `src/ui/card.march.html` is now `Ui.Card`.
 - **Offline support (PWA), opt-in.** `Bastion.Pwa.plug` serves a web manifest,
   a service worker, its registration script and an offline page. A page is
   saved for offline use only when its handler calls `Bastion.Pwa.cacheable`

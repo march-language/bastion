@@ -1,0 +1,31 @@
+mod RequestSteps do
+  needs IO.NetListen
+
+  import HttpServer
+  import Middleware
+  import Response
+
+  fn powered_by(conn : Conn) : Conn do
+    HttpServer.put_resp_header(conn, "x-powered-by", "bastion")
+  end
+
+  fn maintenance(conn : Conn) : Conn do
+    match HttpServer.path(conn) do
+    "/admin" -> Response.text(conn, 503, "Back soon")
+    _        -> conn
+    end
+  end
+
+  fn hello(conn : Conn) : Conn do
+    Response.text(conn, 200, "Hello")
+  end
+
+  fn call(conn : Conn) : Conn do
+    Middleware.pipeline([powered_by, maintenance, hello], conn)
+  end
+
+  fn call_composed(conn : Conn) : Conn do
+    let steps = Middleware.compose(powered_by, hello)
+    steps(conn)
+  end
+end

@@ -65,6 +65,25 @@ describe "Forge.Lower.lower: module name derivation" do
   end
 end
 
+-- ── Project-relative paths ───────────────────────────────────────────────────
+
+describe "Forge.Lower.project_relative" do
+  test "strips the project root forge passes" do
+    let rel = Forge.Lower.project_relative("/home/me/app/src/ui/card.march.html", "/home/me/app/.forge/generated/src/ui/card.march")
+    assert (rel == "src/ui/card.march.html")
+  end
+
+  test "leaves a relative path alone" do
+    let rel = Forge.Lower.project_relative("src/ui/card.march.html", "out/card.march")
+    assert (rel == "src/ui/card.march.html")
+  end
+
+  test "leaves a file outside the project alone" do
+    let rel = Forge.Lower.project_relative("/elsewhere/card.march.html", "/home/me/app/.forge/generated/card.march")
+    assert (rel == "/elsewhere/card.march.html")
+  end
+end
+
 -- ── Expression interpolation ─────────────────────────────────────────────────
 
 describe "Forge.Lower.lower: expressions" do

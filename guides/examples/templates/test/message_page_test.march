@@ -1,0 +1,34 @@
+mod MessagePageTest do
+  needs IO.NetListen
+  needs IO.Clock
+
+  import Bastion.Test.Conn
+  import MessagePage
+
+  describe "message page" do
+    test "a String is escaped" do
+      let html = IOList.to_string(MessagePage.greeting("<b>Ada</b>"))
+      assert (html == "<h1>Hello, &lt;b&gt;Ada&lt;/b&gt;</h1>")
+    end
+
+    test "an IOList is not escaped" do
+      let html = IOList.to_string(MessagePage.layout("Hi", MessagePage.greeting("Ada")))
+      assert (String.contains(html, "<main><h1>Hello, Ada</h1></main>"))
+    end
+
+    test "a list renders in order" do
+      let messages = [{ author: "Ada", body: "First" }, { author: "Grace", body: "Second" }]
+      let html = IOList.to_string(MessagePage.message_list(messages))
+      match (String.index_of(html, "First"), String.index_of(html, "Second")) do
+      (Some(a), Some(b)) -> assert (a < b)
+      _                  -> assert false
+      end
+    end
+
+    test "an empty list shows a message" do
+      let conn = MessagePage.index(build_conn("GET", "/"), [])
+      let _ = assert_html_contains(conn, "No messages yet.")
+      ()
+    end
+  end
+end

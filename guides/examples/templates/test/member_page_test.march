@@ -1,0 +1,29 @@
+mod MemberPageTest do
+  needs IO.NetListen
+  needs IO.Clock
+
+  import Bastion.Test.Conn
+  import MemberPage
+  import Ui.MemberCard
+
+  describe "component templates" do
+    test "props, children and slots land in the card" do
+      let conn = MemberPage.index(build_conn("GET", "/members"))
+      let _ = assert_status(conn, 200)
+      let _ = assert_html_contains(conn, "<h2>Members</h2>")
+      let _ = assert_html_contains(conn, "<ul><li>Ada</li><li>Grace</li></ul>")
+      let _ = assert_html_contains(conn, "<footer><a href=\"/signup\">Join</a></footer>")
+      ()
+    end
+
+    test "an empty list shows the other branch" do
+      let html = IOList.to_string(Ui.MemberCard.render([]))
+      assert (String.contains(html, "No members yet."))
+    end
+
+    test "values are escaped" do
+      let html = IOList.to_string(Ui.MemberCard.render(["<b>Ada</b>"]))
+      assert (String.contains(html, "<li>&lt;b&gt;Ada&lt;/b&gt;</li>"))
+    end
+  end
+end
