@@ -59,17 +59,14 @@ mod Bastion.TopicSubs do
       else
         let sl = Array.get(slots, mid)
         let x = slot_id(sl)
-        if x == id do
-          match sl do
-          Live(_, _) -> mid
-          Dead(_) -> -1
-          end
-        else
-          if x < id do
-            find_pos(slots, id, mid + 1, hi)
-          else
-            find_pos(slots, id, lo, mid)
-          end
+        match do
+          x == id ->
+            match sl do
+            Live(_, _) -> mid
+            Dead(_) -> -1
+            end
+          x < id -> find_pos(slots, id, mid + 1, hi)
+          _ -> find_pos(slots, id, lo, mid)
         end
       end
     else
