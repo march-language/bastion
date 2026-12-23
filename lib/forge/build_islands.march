@@ -16,7 +16,7 @@
 --   {
 --     "Counter":   { "file": "counter-a1b2c3d4.wasm",   "hash": "a1b2c3d4",
 --                    "source": "lib/islands/counter.march" },
---     "SearchBar": { "file": "search_bar-e5f6g7h8.wasm", "hash": "e5f6g7h8",
+--     "SearchBar": { "file": "search_bar-e5f6a7b8.wasm", "hash": "e5f6a7b8",
 --                    "source": "lib/islands/search_bar.march" }
 --   }
 

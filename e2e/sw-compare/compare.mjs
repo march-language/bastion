@@ -465,6 +465,17 @@ for (const [name, event] of Object.entries({ navigation: navigate('/y'), asset: 
     server: () => ({ fail: true }),
   });
 }
+// Expired when the 3000 ms are over, and then not replaced by the answer.
+for (const answer of [{ status: 503 }, { status: 404 }, { fail: true }]) {
+  add(`expiry: during the wait, then ${JSON.stringify(answer)}`, {
+    saved: {
+      'bastion-shell-v2': [OFFLINE_PAGE],
+      'bastion-pages': [page('/x', savedAgo(MAX_AGE - 2)), page('/kept', savedAgo(0))],
+    },
+    events: [install, navigate('/x')],
+    server: (url) => (url.endsWith('/x') ? { ...MARKED, ...answer, delay: 4000 } : MARKED),
+  });
+}
 add('expiry: sweep only once', {
   saved: { 'bastion-pages': [page('/a', savedAgo(MAX_AGE - 2)), page('/b', savedAgo(MAX_AGE))] },
   events: [navigate('/y'), navigate('/z')],

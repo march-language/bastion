@@ -153,8 +153,21 @@ mod Bastion.Session do
   """
   fn clear(conn : Conn needs c) : (Conn needs c) needs c do
     conn
-    |> HttpServer.assign(data_assign, "")
+    |> rotate()
     |> HttpServer.assign(cleared_assign, "1")
+  end
+
+  doc """
+  Start a new, empty session for a visitor who stays signed in.
+
+  Like clear/1, but was_cleared/1 stays false, so nothing takes it for a
+  sign-out.
+
+      conn |> Session.rotate() |> Session.put("user_id", user_id)
+  """
+  fn rotate(conn : Conn needs c) : (Conn needs c) needs c do
+    conn
+    |> HttpServer.assign(data_assign, "")
     |> mark_dirty()
   end
 

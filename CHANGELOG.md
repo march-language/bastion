@@ -17,8 +17,8 @@ All notable changes to Bastion are listed here, newest first.
   `Bastion.Session.clear` makes the response send the cookie
   `bastion_pwa_clear`, and the next page deletes the saved pages.
   `Bastion.Pwa.clear_saved(conn)` does the same for an app that signs visitors
-  out in another way. `Bastion.Session.was_cleared` and
-  `Bastion.Session.secure_attribute` are new.
+  out in another way. `Bastion.Session.was_cleared`, `rotate` (a new
+  session without a sign-out) and `secure_attribute` are new.
 - **Islands reconnect as soon as the network returns**, when the tab is shown
   after 30 seconds or more hidden or with its socket closed, and when the page
   comes back from the back/forward cache. The state is on

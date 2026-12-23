@@ -4555,16 +4555,16 @@ async function answer_page(event) {
               break;
             }
             case \"Some\": {
-              const $f16 = $t4._0;
+              const $f17 = $t4._0;
               {
-                const saved = $f16;
+                const saved = $f17;
                 {
                   const $t7 = (await finish_page_within$clo._0(finish_page_within$clo, network, 3000));
                   switch ($t7.$) {
                     case \"Some\": {
-                      const $f15 = $t7._0;
+                      const $f16 = $t7._0;
                       {
-                        const reply = $f15;
+                        const reply = $f16;
                         return (await show_reply(event, url, reply));
                       }
                       break;
@@ -4575,42 +4575,46 @@ async function answer_page(event) {
                         $t8 = has_expired(saved);
                         if ($t8 === true) {
                           {
-                            let $t9;
+                            let $p10;
+                            $p10 = (await lookup_page(url));
                             {
-                              const $rc_3159 = (await finish_page$clo._0(finish_page$clo, network));
-                              $t9 = $rc_3159;
+                              let $t9;
+                              {
+                                const $rc_3159 = (await finish_page$clo._0(finish_page$clo, network));
+                                $t9 = $rc_3159;
+                              }
+                              return (await show_reply(event, url, $t9));
                             }
-                            return (await show_reply(event, url, $t9));
                           }
                         } else {
                           {
                             let $eff;
                             {
-                              let $t11;
+                              let $t12;
                               {
-                                let $t10;
-                                $t10 = { $: \"$Clo_$lam2_answer_page$2_answer_page\", _0: $lam2_answer_page$apply$2_answer_page, _1: network, _2: url };
-                                $t11 = start_work$clo._0(start_work$clo, $t10);
+                                let $t11;
+                                $t11 = { $: \"$Clo_$lam2_answer_page$2_answer_page\", _0: $lam2_answer_page$apply$2_answer_page, _1: network, _2: url };
+                                $t12 = start_work$clo._0(start_work$clo, $t11);
                               }
                               {
-                                const $rc_3160 = wait_until$clo._0(wait_until$clo, event, $t11);
+                                const $rc_3160 = wait_until$clo._0(wait_until$clo, event, $t12);
                                 $eff = $rc_3160;
                               }
                             }
                           }
                           {
-                            const $t12 = (await marked(saved));
-                            switch ($t12.$) {
+                            const $t13 = (await marked(saved));
+                            switch ($t13.$) {
                               case \"Ok\": {
-                                const $f13 = $t12._0;
+                                const $f14 = $t13._0;
                                 {
-                                  const page = $f13;
+                                  const page = $f14;
                                   return page;
                                 }
                                 break;
                               }
                               case \"Err\": {
-                                const $f14 = $t12._0;
+                                const $f15 = $t13._0;
                                 return (await show_without_network(url));
                                 break;
                               }

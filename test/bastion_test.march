@@ -465,32 +465,29 @@ end
 
   -- ── IslandAssets.wasm_cache_control ───────────────────────────────
 
-  fn test_wasm_immutable_for_8char_hash() : Unit do
-    Bastion.Test.assert_eq_str(
-      IslandAssets.wasm_cache_control("counter-a1b2c3d4.wasm"),
-      "public, max-age=31536000, immutable",
-      "8-char hash → immutable"
-    )
-  end
-
-  fn test_wasm_short_for_unhashed() : Unit do
-    Bastion.Test.assert_eq_str(
-      IslandAssets.wasm_cache_control("counter.wasm"),
-      "public, max-age=60",
-      "no hash → short cache (dev)"
-    )
-  end
-
-  fn test_wasm_short_for_dev_short_hash() : Unit do
-    Bastion.Test.assert_eq_str(
-      IslandAssets.wasm_cache_control("search-bar-v1.wasm"),
-      "public, max-age=60",
-      "short non-hash suffix → short cache"
-    )
-  end
-
   -- `forge test` runs only `test` blocks, so these are written as such.
   describe "IslandAssets.wasm_cache_control fingerprint rule" do
+    test "a content hash is cached as immutable" do
+      Bastion.Test.assert_eq_str(
+        IslandAssets.wasm_cache_control("counter-a1b2c3d4.wasm"),
+        "public, max-age=31536000, immutable",
+        "8-char hash → immutable"
+      )
+    end
+    test "a name without a hash is cached briefly" do
+      Bastion.Test.assert_eq_str(
+        IslandAssets.wasm_cache_control("counter.wasm"),
+        "public, max-age=60",
+        "no hash → short cache (dev)"
+      )
+    end
+    test "a short suffix is not a content hash" do
+      Bastion.Test.assert_eq_str(
+        IslandAssets.wasm_cache_control("search-bar-v1.wasm"),
+        "public, max-age=60",
+        "short non-hash suffix → short cache"
+      )
+    end
     test "an 8-letter word is not a content hash" do
       Bastion.Test.assert_eq_str(
         IslandAssets.wasm_cache_control("counter-settings.wasm"),
@@ -2152,9 +2149,6 @@ end
     test_wrap_with_css_has_data_attr()
     test_wrap_with_css_escapes_double_quotes()
     test_wrap_eager_with_css_convenience()
-    test_wasm_immutable_for_8char_hash()
-    test_wasm_short_for_unhashed()
-    test_wasm_short_for_dev_short_hash()
     println("All BastionTest tests passed.")
     ()
   end

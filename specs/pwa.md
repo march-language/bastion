@@ -233,7 +233,9 @@ Only `bastion-pages` is deleted. Saved files are those the server called public,
 and the offline page is fetched without cookies.
 
 `Auth.log_in` also clears the session, to start a new one, so signing in
-that way deletes the saved pages too.
+that way deletes the saved pages too. A session rebuilt from the remember-me
+cookie is not a sign-out: `Auth.load_current_user_with_remember` uses
+`Session.rotate`, which keeps them.
 
 ---
 
@@ -541,6 +543,10 @@ saved data, separate from Safari's.
   answers 404 or `private`, the old copy stays.
 - A slow older reply can save a page again after a newer answer deleted it, or
   after a sign-out.
+- Deleting an expired copy is not coordinated with a save of the same URL from
+  another tab, the start-up sweep or a `bastion-save` message, so a fresh copy
+  saved at that moment can be deleted. It fails closed: the next online visit
+  saves the page again.
 - After a sign-out, the saved pages stay until the next page that loads
   `/_bastion/pwa.js`. If the visitor closes the browser first, they are deleted
   at the next visit; until its script runs, that page can show a saved copy.
@@ -622,7 +628,7 @@ change to a rule.
 
 | Script | Bytes | gzip -9 |
 |---|---|---|
-| `bastion-sw.js` | 156,194 | 21,937 |
+| `bastion-sw.js` | 156,365 | 21,963 |
 | `bastion-pwa.js` | 17,614 | 4,191 |
 | `form-enhance.js` | 38,911 | 7,602 |
 

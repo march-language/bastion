@@ -186,8 +186,10 @@ mod BastionSw do
       match finish_page_within(network, Rules.slow_network_ms()) do
       Some(reply) -> show_reply(event, url, reply)
       None ->
-        -- It may have expired in the meantime.
-        if has_expired(saved) do show_reply(event, url, finish_page(network))
+        if has_expired(saved) do
+          -- It expired in the meantime.  Looking it up again deletes it.
+          let _ = lookup_page(url)
+          show_reply(event, url, finish_page(network))
         else
           wait_until(event, start_work(fn () -> update_late(url, network)))
           match marked(saved) do

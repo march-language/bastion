@@ -7,6 +7,7 @@ mod TestPwa do
   import HttpServer
   import Bastion.Pwa
   import Bastion.Session
+  import Auth
   import Bastion.Test.Conn
   import BastionServer
   import IslandRuntimeJs
@@ -220,6 +221,25 @@ mod TestPwa do
       assert clear_cookies(run_after_send(bare)) == Nil
       let off = plugged(Bastion.Pwa.with_enabled(base_cfg(), false), "/logout") |> Bastion.Session.clear() |> respond(302)
       assert clear_cookies(run_after_send(off)) == Nil
+    end
+    test "a session rebuilt from the remember-me cookie sends nothing" do
+      let pwa = Bastion.Pwa.plug(base_cfg())
+      let arrived = pwa(get("/p") |> Bastion.Test.Conn.put_req_cookie("_remember_me", "token"))
+        |> Bastion.Session.load(secret())
+        |> Bastion.Session.put("planted", "1")
+      let conn = Auth.load_current_user_with_remember(arrived, fn (c, id) -> Ok("Ada"), fn (c, token) -> Ok(42))
+      -- The session is a new one all the same.
+      assert Bastion.Session.get(conn, "current_user_id") == Some("42")
+      assert Bastion.Session.get(conn, "planted") == None
+      assert !Bastion.Session.was_cleared(conn)
+      let finished = run_after_send(respond(conn, 200))
+      assert HttpServer.get_resp_header(finished, "set-cookie") != None
+      assert clear_cookies(finished) == Nil
+    end
+    test "Auth.log_out sends the cookie" do
+      let conn = Auth.log_out(plugged(base_cfg(), "/logout"), None)
+      assert Bastion.Session.was_cleared(conn)
+      assert List.length(clear_cookies(run_after_send(respond(conn, 302)))) == 1
     end
     test "clear_saved sends the cookie without the plug, and with it only once" do
       let bare = get("/logout") |> Bastion.Pwa.clear_saved() |> respond(302)

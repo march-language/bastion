@@ -144,9 +144,12 @@
     }).catch(() => {});
     const saved = await found;
     try {
-      const inTime = await (saved ? Promise.race([network, wait(SLOW_NETWORK_MS)]) : network);
-      // The copy may have expired in the meantime.
-      const response = inTime ?? (isExpired(saved) ? await network : undefined);
+      let response = await (saved ? Promise.race([network, wait(SLOW_NETWORK_MS)]) : network);
+      if (!response && isExpired(saved)) {
+        // It expired in the meantime. Looking it up again deletes it.
+        await lookupPage(url);
+        response = await network;
+      }
       if (response) {
         event.waitUntil(updated);
         return response;
