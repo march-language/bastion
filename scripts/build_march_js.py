@@ -60,6 +60,7 @@ bastion-pwa.js — the page side of Bastion's offline support.
 Served at /_bastion/pwa.js by Bastion.Pwa and linked by
 Bastion.Pwa.head_tags. Registers the service worker, and asks it to save
 the first page visited, which loaded before there was a worker to see it.
+Deletes the saved pages when the server asks for it with a cookie.
 """),
     Script(
         out=Path("priv/js/form-enhance.js"),

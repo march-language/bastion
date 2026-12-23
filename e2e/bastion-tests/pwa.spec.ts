@@ -319,6 +319,85 @@ test('a saved page expires after the maximum age', async ({ page, network }) => 
   expect(await savedPaths(page, 'bastion-pages')).not.toContain('/pwa/public');
 });
 
+// ── Clearing saved pages ────────────────────────────────────────────
+
+async function clearCookies(page: Page) {
+  return (await page.context().cookies()).filter(({ name }) => name === 'bastion_pwa_clear');
+}
+
+/** Ask for the saved pages to be deleted, as the server does. */
+function askToClear(page: Page) {
+  return page.evaluate(() => { document.cookie = 'bastion_pwa_clear=1; Path=/'; });
+}
+
+test('the cookie has the next page delete the saved pages, and only those', async ({ page, network }) => {
+  await savePublicPage(page, network);
+  await askToClear(page);
+  await page.goto(`${network.url}/pwa/unmarked`);
+  await expect(page.getByRole('heading', { name: 'Unmarked' })).toBeVisible();
+  await expect.poll(() => clearCookies(page)).toEqual([]);
+  expect(await savedPaths(page, 'bastion-pages')).toEqual([]);
+  expect(await savedPaths(page, 'bastion-assets')).toEqual(expect.arrayContaining([STYLE, SHORT_STYLE]));
+  expect((await bastionCaches(page)).some(name => name.startsWith('bastion-shell-'))).toBe(true);
+
+  // Pages are saved again from then on.
+  await page.goto(`${network.url}/pwa/public`);
+  await expect.poll(() => savedPaths(page, 'bastion-pages')).toEqual(['/pwa/public']);
+});
+
+test('a saved copy shown offline gives way to the offline page', async ({ page, network }) => {
+  await savePublicPage(page, network);
+  network.mode('down');
+  await page.goto(`${network.url}/pwa/public`);
+  await expectSavedPublicPage(page);
+
+  await askToClear(page);
+  // The page may reload before goto has seen it load.
+  await page.goto(`${network.url}/pwa/public`).catch(() => {});
+  await expectOfflinePage(page);
+  expect(await savedPaths(page, 'bastion-pages')).toEqual([]);
+  expect(await clearCookies(page)).toEqual([]);
+});
+
+test('a failed delete leaves the cookie for the next page', async ({ page, network }) => {
+  await savePublicPage(page, network);
+  await askToClear(page);
+  await page.addInitScript(() => {
+    if (!location.search.includes('broken')) return;
+    CacheStorage.prototype.delete = () => Promise.reject(new Error('delete failed'));
+  });
+  const warned = page.waitForEvent('console', entry => entry.text().includes('were not deleted'));
+  await page.goto(`${network.url}/pwa/unmarked?broken`);
+  await warned;
+  expect(await clearCookies(page)).toHaveLength(1);
+  expect(await savedPaths(page, 'bastion-pages')).toEqual(['/pwa/public']);
+
+  await page.goto(`${network.url}/pwa/unmarked`);
+  await expect.poll(() => clearCookies(page)).toEqual([]);
+  expect(await savedPaths(page, 'bastion-pages')).toEqual([]);
+});
+
+for (const [how, path] of [['clearing the session', '/pwa/sign-out'], ['clear_saved', '/pwa/clear-saved']]) {
+  test(`${how} on the server deletes the saved pages`, async ({ page, network, browserName }) => {
+    // The fixture runs as production, so this cookie is Secure too.
+    test.skip(browserName === 'webkit', 'WebKit drops Secure cookies on http://localhost');
+    await savePublicPage(page, network);
+    // Not as a page, whose script would act on the cookie before it is seen here.
+    const response = await page.request.get(`${network.url}${path}`);
+    expect(response.headers()['bastion-offline']).toBeUndefined();
+    const [cookie, ...others] = await clearCookies(page);
+    expect(others).toEqual([]);
+    expect(cookie).toMatchObject({ value: '1', path: '/', httpOnly: false, secure: true, sameSite: 'Lax' });
+    expect(await savedPaths(page, 'bastion-pages')).toContain('/pwa/public');
+
+    await page.goto(`${network.url}${path}`);
+    await expect.poll(() => savedPaths(page, 'bastion-pages')).toEqual([]);
+    // That answer set the cookie again, and its own script may have removed it.
+    await page.goto(`${network.url}/pwa/unmarked`);
+    await expect.poll(() => clearCookies(page)).toEqual([]);
+  });
+}
+
 test('the offline page is saved as a signed-out visitor sees it', async ({ page, network, request, browserName }) => {
   test.skip(browserName === 'webkit', 'WebKit drops the Secure session cookie on http://localhost');
   await request.get('/pwa/state?own_offline=1');

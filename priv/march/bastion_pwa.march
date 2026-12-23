@@ -4,6 +4,9 @@
 -- which loaded before there was a worker to see it.  bastion_sw.march receives
 -- the message.
 --
+-- Deletes the saved pages when the server has asked for it with a cookie, as it
+-- does when a visitor signs out.
+--
 -- scripts/build_march_js.py compiles this file to priv/js/bastion-pwa.js, which
 -- Bastion.Pwa serves at /_bastion/pwa.js.  Before editing, read the notes on the
 -- JavaScript target in bastion_sw.march.
@@ -15,6 +18,7 @@ mod BastionPage do
   alias Bastion.PwaRules, as: Rules
 
   resource Worker
+  resource Window
 
   -- What JavaScript code threw, kept whole to log it.
   resource Thrown
@@ -25,19 +29,26 @@ mod BastionPage do
     fn ready_state() : String = "readyState"
     fn run_now(work : () -> Unit) : Unit = "run"
     fn run_on_load(work : () -> Unit) : Unit = "onLoad"
-    blocking fn try_register(work : () -> Unit) : Result(Unit, Thrown) = "attempt"
+    blocking fn try_work(work : () -> Unit) : Result(Unit, Thrown) = "attempt"
     blocking fn register_worker(url : String) : Unit = "register"
     fn log_warning(message : String, error : Thrown) : Unit = "warn"
     blocking fn active_worker() : Worker = "activeWorker"
     fn post_save(worker : Worker, kind : String, page : String, assets : List(String)) : Unit = "postSave"
     fn page_url() : String = "pageUrl"
     fn location_origin() : String = "pageOrigin"
+    fn has_caches() : Bool = "hasCaches"
+    fn all_cookies() : String = "allCookies"
+    fn write_cookie(cookie : String) : Unit = "writeCookie"
+    blocking fn remove_cache(name : String) : Unit = "removeCache"
+    fn page_marker() : String = "pageMarker"
+    fn this_window() : Window = "thisWindow"
+    fn reload_page(window : Window) : Unit = "reload"
     fn loaded_files() : List(LoadedFile) = "loadedFiles"
   end
 
   -- `controlled` tells whether the worker already saw this page load.
   pfn start_worker(controlled : Bool) : Unit do
-    match try_register(fn () -> register_worker("/sw.js")) do
+    match try_work(fn () -> register_worker("/sw.js")) do
     Err(error) -> log_warning("[bastion] The service worker was not registered:", error)
     Ok(_) -> if controlled do () else save_this_page() end
     end
@@ -49,7 +60,25 @@ mod BastionPage do
     post_save(worker, "bastion-save", page_url(), assets)
   end
 
+  pfn start_clearing() : Unit do
+    match try_work(fn () -> clear_if_asked()) do
+    Err(error) -> log_warning("[bastion] The saved pages were not deleted:", error)
+    Ok(_) -> ()
+    end
+  end
+
+  pfn clear_if_asked() : Unit do
+    if has_caches() && Rules.wants_clear(all_cookies()) do
+      -- If this throws, the cookie stays, and the next page tries again.
+      remove_cache(Rules.pages_cache())
+      write_cookie(Rules.clear_cookie() ++ "=; Path=/; Max-Age=0")
+      -- This page may itself be a copy of what was to be deleted.
+      if page_marker() == "saved" do reload_page(this_window()) else () end
+    else () end
+  end
+
   fn main() : Unit do
+    run_now(fn () -> start_clearing())
     if has_workers() do
       -- Asked now, because the worker may take control while the page loads.
       let controlled = has_controller()

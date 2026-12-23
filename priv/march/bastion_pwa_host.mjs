@@ -35,6 +35,14 @@ export const postSave = (worker, type, page, assets) => {
   worker.postMessage({ type, page, assets: urls });
 };
 
+export const hasCaches = () => "caches" in window;
+export const allCookies = () => document.cookie;
+export const writeCookie = (cookie) => { document.cookie = cookie; };
+export const removeCache = (name) => caches.delete(name);
+export const pageMarker = () => document.documentElement.dataset.bastionPage ?? "";
+export const thisWindow = () => window;
+export const reload = (window) => window.location.reload();
+
 export const pageUrl = () => location.href;
 export const pageOrigin = () => location.origin;
 export const loadedFiles = () => list(performance.getEntriesByType("resource").map(

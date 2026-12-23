@@ -6,6 +6,9 @@
 -- after the after-send hooks, so it sees the session cookie).  seal/1 is the
 -- only code that sends "Bastion-Offline: cache".
 --
+-- When the session was cleared, seal/1 sends a cookie instead, on which the
+-- page script (priv/march/bastion_pwa.march) deletes the saved pages.
+--
 -- plug/1 serves the web manifest, the service worker, its registration script
 -- and the offline page:
 --
@@ -21,10 +24,13 @@ mod Bastion.Pwa do
   needs IO.NetListen
   import HttpServer
   import Bastion.Etag
+  import Bastion.PwaRules
   import Bastion.Session
   import IslandRuntimeJs
 
   let offline_assign = "_pwa_offline"
+  let on_assign = "_pwa_on"
+  let clear_assign = "_pwa_clear"
   let offline_header = "bastion-offline"
 
   ptype PwaFields = {
@@ -261,7 +267,8 @@ mod Bastion.Pwa do
     /_bastion/pwa.js      — the script that registers it
     /_bastion/offline     — the built-in offline page
 
-  Other requests pass through unchanged.  When disabled, only /sw.js is
+  Other requests pass through, marked so that clearing the session also clears
+  the saved pages (see seal/1).  When disabled, only /sw.js is
   served.  The bodies are built once, here.  Put the plug before Static.serve.
   """
   fn plug(cfg : PwaConfig) : ((Conn needs c) -> (Conn needs c) needs (c, IO.FileRead, IO.Process)) do
@@ -272,7 +279,8 @@ mod Bastion.Pwa do
     let register = IslandRuntimeJs.bastion_pwa()
     let offline  = offline_page(f.start_url)
     let enabled  = f.enabled
-    fn conn -> do
+    fn request -> do
+      let conn = if enabled do HttpServer.assign(request, on_assign, "1") else request end
       let req_path = HttpServer.path(conn)
       match do
         HttpServer.method(conn) != :get -> conn
@@ -338,14 +346,47 @@ mod Bastion.Pwa do
   end
 
   doc """
-  Add "bastion-offline: cache" to a finished response that may be saved, or
-  return the conn unchanged.  The handler must have asked, the method be GET,
+  Have the browser delete every saved page, at the next page that loads the
+  registration script.  For an app that signs visitors out without
+  Bastion.Session.clear, which does this on its own when the plug is used.
+
+      conn |> Bastion.Pwa.clear_saved() |> HttpServer.redirect("/")
+  """
+  fn clear_saved(conn : Conn needs c) : (Conn needs c) needs c do
+    HttpServer.assign(conn, clear_assign, "1")
+  end
+
+  doc """
+  Finish a response: the last step, after anything that sets a cookie.
+
+  If clear_saved/1 was called, or the session was cleared on a request that
+  went through the plug, add the cookie that has the browser delete its saved
+  pages.
+
+  Otherwise add "bastion-offline: cache" if the response may be saved.  The handler must have asked, the method be GET,
   the status 200 or 304, with no Set-Cookie header and no Cache-Control header
   containing "private" or "no-store".  Unless trusted, the session must also
   be absent or empty and the request must have no query string and no
   Authorization header.
   """
   fn seal(conn : Conn needs c) : (Conn needs c) needs c do
+    if asks_to_clear(conn) do put_clear_cookie(conn) else mark_savable(conn) end
+  end
+
+  pfn asks_to_clear(conn : Conn) : Bool do
+    HttpServer.get_assign(conn, clear_assign) != None
+      || (HttpServer.get_assign(conn, on_assign) != None && Bastion.Session.was_cleared(conn))
+  end
+
+  -- Not HttpOnly: the page script reads it.
+  pfn put_clear_cookie(conn : Conn) : Conn do
+    let opts = List.append(
+      [("Path", "/"), ("Max-Age", "2592000"), ("SameSite", "Lax")],
+      Bastion.Session.secure_attribute())
+    Conn.put_resp_cookie(conn, Bastion.PwaRules.clear_cookie(), "1", opts)
+  end
+
+  pfn mark_savable(conn : Conn) : Conn do
     match HttpServer.get_assign(conn, offline_assign) do
     None -> conn
     Some(mode) ->

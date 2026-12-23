@@ -2042,6 +2042,17 @@ describe "Cors.allow origin format validation" do
   end
 end
 
+describe "Session.was_cleared" do
+  test "is true once the session was cleared, whatever is put in it later" do
+    let conn = BSession.put(BSession.load(make_get("/"), "test_secret_key_base"), "user_id", "42")
+    assert !BSession.was_cleared(conn)
+    assert !BSession.was_cleared(BSession.delete(conn, "user_id"))
+    let cleared = BSession.clear(conn)
+    assert BSession.was_cleared(cleared)
+    assert BSession.was_cleared(BSession.put(cleared, "flash", "Signed out"))
+  end
+end
+
 describe "Session signed-cookie validation" do
   test "cookie without dot separator yields empty session" do
     let conn = make_conn(:get, "/", "",

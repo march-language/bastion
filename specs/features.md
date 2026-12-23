@@ -60,6 +60,7 @@ See [pwa.md](pwa.md). Not yet checked on real phones.
 |---------|-------|-------|
 | Manifest, service worker, offline page | `pwa.march` | `Bastion.Pwa`: `config`, `with_colors`/`_icon`/`_start_url`/`_precache`/`_assets_url`/`_offline_path`/`_max_age`/`_enabled`, `plug`, `head_tags`, `manifest_json`, `worker_js` |
 | Which pages may be saved | `pwa.march` | `cacheable`/`cacheable_trusted` ask; `seal` alone sends `Bastion-Offline: cache` |
+| Clearing saved pages at sign-out | `pwa.march`, `priv/march/bastion_pwa.march` | After `Session.clear` or `clear_saved`, `seal` sends the cookie `bastion_pwa_clear` |
 | Worker and form rules | `pwa_rules.march`, `form_rules.march`, `priv/march/` | Pure March decisions, compiled into `priv/js/bastion-sw.js`, `bastion-pwa.js` and `form-enhance.js` by `scripts/build_march_js.py` |
 | Forms that keep their input | `form_rules.march`, `island_assets.march` | A failed or 5xx submit is never sent again; `bastion:form-error`; served at `/_bastion/form-enhance.js` |
 

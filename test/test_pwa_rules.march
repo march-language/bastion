@@ -266,4 +266,17 @@ mod TestPwaRules do
     end
   end
 
+  describe "Pwa rules: the cookie that clears saved pages" do
+    test "asks for it with the value 1" do
+      let asking = ["bastion_pwa_clear=1", "a=b; bastion_pwa_clear=1", "bastion_pwa_clear=1; a=b"]
+      assert List.all(asking, fn cookies -> Bastion.PwaRules.wants_clear(cookies))
+      assert Bastion.PwaRules.clear_cookie() == "bastion_pwa_clear"
+    end
+    test "does not with another name or value" do
+      let other = ["", "bastion_pwa_clear=0", "bastion_pwa_clear=", "bastion_pwa_clear", "xbastion_pwa_clear=1",
+        "bastion_pwa_clear=11", "a=bastion_pwa_clear=1"]
+      assert !List.any(other, fn cookies -> Bastion.PwaRules.wants_clear(cookies))
+    end
+  end
+
 end

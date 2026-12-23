@@ -115,6 +115,15 @@ mod PwaFixture do
       |> HttpServer.put_resp_header("vary", "Cookie")
       |> HttpServer.send_resp(200, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" height=\"9\"/>")
     "/pwa/signed-in"          -> signed_in_page(conn, head)
+    "/pwa/sign-out"           ->
+      conn
+      |> Bastion.Session.load(session_secret)
+      |> Bastion.Session.clear()
+      |> html(200, page(head, "<h1>Signed out</h1>"))
+    "/pwa/clear-saved"        ->
+      conn
+      |> Bastion.Pwa.clear_saved()
+      |> html(200, page(head, "<h1>Cleared</h1>"))
     "/pwa/offline"            -> own_offline_page(conn, head)
     "/pwa/unmarked"           -> html(conn, 200, page(head, "<h1>Unmarked</h1>"))
     "/pwa/state"              ->

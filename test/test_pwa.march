@@ -174,6 +174,83 @@ mod TestPwa do
     HttpServer.get_resp_header(conn, name)
   end
 
+  -- The cookies that ask the browser to delete its saved pages.
+  pfn clear_cookies(conn : Conn) : List(String) do
+    List.filter_map(HttpServer.resp_headers(conn), fn h ->
+      match h do
+      Http.Header(name, value) ->
+        if String.to_lowercase(name) == "set-cookie" && String.starts_with(value, "bastion_pwa_clear=") do Some(value)
+        else None end
+      end)
+  end
+
+  -- A request with a signed-in session that has been through the plug.
+  pfn plugged(cfg : PwaConfig, path : String) : Conn do
+    let pwa = Bastion.Pwa.plug(cfg)
+    pwa(signed_in(path))
+  end
+
+  pfn with_env(value : String, f) do
+    let _ = Process.set_env("MARCH_ENV", value)
+    let result = f()
+    let _ = Process.set_env("MARCH_ENV", "test")
+    result
+  end
+
+  describe "Pwa clearing saved pages" do
+    test "clearing the session on a request the plug saw sends the cookie" do
+      let conn = plugged(base_cfg(), "/logout") |> Bastion.Session.clear() |> respond(302)
+      assert clear_cookies(conn) == Nil
+      assert clear_cookies(run_after_send(conn)) == ["bastion_pwa_clear=1; Path=/; Max-Age=2592000; SameSite=Lax"]
+    end
+    test "the cookie is Secure in production, as the session's is" do
+      let sent = with_env("prod", fn () ->
+        clear_cookies(Bastion.Pwa.seal(Bastion.Pwa.clear_saved(get("/logout")) |> respond(302))))
+      assert sent == ["bastion_pwa_clear=1; Path=/; Max-Age=2592000; SameSite=Lax; Secure"]
+    end
+    test "a value put in the session afterwards does not stop it" do
+      let conn = plugged(base_cfg(), "/logout")
+        |> Bastion.Session.clear()
+        |> Bastion.Session.put("flash", "Signed out")
+        |> respond(302)
+      assert List.length(clear_cookies(run_after_send(conn))) == 1
+    end
+    test "without the plug, or with a disabled one, clearing the session sends nothing" do
+      let bare = signed_in("/logout") |> Bastion.Session.clear() |> respond(302)
+      assert clear_cookies(run_after_send(bare)) == Nil
+      let off = plugged(Bastion.Pwa.with_enabled(base_cfg(), false), "/logout") |> Bastion.Session.clear() |> respond(302)
+      assert clear_cookies(run_after_send(off)) == Nil
+    end
+    test "clear_saved sends the cookie without the plug, and with it only once" do
+      let bare = get("/logout") |> Bastion.Pwa.clear_saved() |> respond(302)
+      assert List.length(clear_cookies(run_after_send(bare))) == 1
+      let both = plugged(base_cfg(), "/logout")
+        |> Bastion.Session.clear()
+        |> Bastion.Pwa.clear_saved()
+        |> respond(302)
+      assert List.length(clear_cookies(run_after_send(both))) == 1
+    end
+    test "a response that sends the cookie is never marked" do
+      let cleared = plugged(base_cfg(), "/p")
+        |> Bastion.Session.clear()
+        |> Bastion.Pwa.cacheable_trusted()
+        |> respond(200)
+      -- Sealed on its own, too, without the session cookie.
+      assert List.length(clear_cookies(Bastion.Pwa.seal(cleared))) == 1
+      assert sealed(cleared) == None
+      assert offline_header(run_after_send(cleared)) == None
+      assert sealed(get("/p") |> Bastion.Pwa.clear_saved() |> Bastion.Pwa.cacheable() |> respond(200)) == None
+    end
+    test "an ordinary response has no such cookie, and is marked as before" do
+      let conn = plugged(base_cfg(), "/p") |> Bastion.Pwa.cacheable_trusted() |> respond(200)
+      let finished = run_after_send(conn)
+      assert clear_cookies(finished) == Nil
+      assert offline_header(finished) == Some("cache")
+      let changed = plugged(base_cfg(), "/p") |> Bastion.Session.delete("user_id") |> respond(200)
+      assert clear_cookies(run_after_send(changed)) == Nil
+    end
+  end
+
   pfn assert_route(path : String, content_type : String, cache_control : String) do
     let conn = serve(base_cfg(), "GET", path)
     assert HttpServer.halted(conn)

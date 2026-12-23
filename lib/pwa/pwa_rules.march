@@ -204,6 +204,17 @@ mod Bastion.PwaRules do
     age_seconds < 0 || age_seconds >= max_age_seconds
   end
 
+  -- ── Clearing saved pages ──────────────────────────────────────────
+
+  doc "The cookie with which the server asks the page script to delete the saved pages."
+  fn clear_cookie() : String do "bastion_pwa_clear" end
+
+  doc "Whether the cookies of a page, as in document.cookie, ask for that."
+  fn wants_clear(cookies : String) : Bool do
+    List.any(String.split(cookies, ";"), fn cookie ->
+      String.trim(cookie) == clear_cookie() ++ "=1")
+  end
+
   -- ── The marker in a saved page ────────────────────────────────────
 
   doc "Whether a Content-Type names UTF-8.  A page in another encoding is shown without the marker."

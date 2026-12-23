@@ -15,6 +15,7 @@ registration script and an offline page.
 | A saved public page is opened offline | The saved copy, with `<html data-bastion-page="saved">` |
 | A page that was never saved is opened offline | The offline page |
 | The connection or the server is slow | The saved copy after 3 seconds, if there is one; otherwise the browser keeps waiting |
+| A visitor signs out | The saved pages are deleted when the next page loads |
 | An enhanced form is submitted offline | The form stays as typed, with a message. Nothing is sent again on its own |
 | The network returns | Islands reconnect at once |
 | The visitor returns to the tab after 30 seconds or more, or its socket is closed | Islands reconnect at once |
@@ -141,7 +142,8 @@ built, so restart the server after building assets.
 `BastionServer` calls `Bastion.Pwa.seal` as the last step of every response.
 An app that calls `HttpServer.listen` directly must call it itself, last,
 after anything that sets a cookie (including
-`Bastion.Session.commit_from_conn`). Without it no page is ever saved.
+`Bastion.Session.commit_from_conn`). Without it no page is ever saved, and
+signing out does not clear any.
 
 ```march
 let handler = fn conn -> do
@@ -196,6 +198,42 @@ pfn catalogue(conn : Conn) : Conn do
   |> Response.html(200, "<!DOCTYPE html><html><body>Catalogue</body></html>")
 end
 ```
+
+---
+
+## Signing out
+
+A page saved with `cacheable_trusted` may hold what a signed-in visitor saw. So
+when a visitor signs out, the browser deletes every saved page.
+
+An app that signs visitors out with `Bastion.Session.clear`, as
+`Auth.log_out` and the generated auth code do, has nothing to add. The
+plug must have seen the request, so put it before the router. An app with its
+own way of signing out calls `clear_saved`:
+
+```march
+conn
+|> Bastion.Pwa.clear_saved()
+|> HttpServer.redirect("/")
+```
+
+How it works:
+
+1. `seal` sends the cookie `bastion_pwa_clear=1; Path=/; Max-Age=2592000;
+   SameSite=Lax`, with `Secure` when the session cookie has it. It is not
+   `HttpOnly`, because a script reads it. A response with this cookie is never
+   saved. A cookie survives the redirect that usually follows a sign-out; a
+   header would not.
+2. The next page that loads `/_bastion/pwa.js` deletes `bastion-pages`, and then
+   the cookie. If the page is itself a saved copy, it reloads.
+3. If the cache cannot be deleted, the cookie stays and the next page tries
+   again.
+
+Only `bastion-pages` is deleted. Saved files are those the server called public,
+and the offline page is fetched without cookies.
+
+`Auth.log_in` also clears the session, to start a new one, so signing in
+that way deletes the saved pages too.
 
 ---
 
@@ -501,7 +539,14 @@ saved data, separate from Safari's.
   clock back can make a page last longer, or expire at once.
 - A saved file is replaced only by an answer that may be saved. If its URL later
   answers 404 or `private`, the old copy stays.
-- A slow older reply can save a page again after a newer answer deleted it.
+- A slow older reply can save a page again after a newer answer deleted it, or
+  after a sign-out.
+- After a sign-out, the saved pages stay until the next page that loads
+  `/_bastion/pwa.js`. If the visitor closes the browser first, they are deleted
+  at the next visit; until its script runs, that page can show a saved copy.
+- A sign-out in one tab does not change what another open tab shows.
+- A session that ends without a call of `Session.clear` or `clear_saved`, such as
+  one that expires, clears nothing.
 - One precache URL that never answers delays the worker's installation.
 - After about 6 seconds without an answer, the worker sends a second `GET` for
   a page that it has already shown from the cache.
@@ -577,8 +622,8 @@ change to a rule.
 
 | Script | Bytes | gzip -9 |
 |---|---|---|
-| `bastion-sw.js` | 156,194 | 21,949 |
-| `bastion-pwa.js` | 12,522 | 3,021 |
+| `bastion-sw.js` | 156,194 | 21,937 |
+| `bastion-pwa.js` | 17,614 | 4,191 |
 | `form-enhance.js` | 38,911 | 7,602 |
 
 Without the stripping, the compiler's whole standard library is included: 415
