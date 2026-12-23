@@ -7,7 +7,7 @@ description: How a request becomes a response, one step at a time.
 
 Every request in Bastion is a value called a `Conn`, short for connection. It holds the request that came in and the response you're building. Handling a request means passing the `Conn` through a list of functions, each of which returns a new one.
 
-A function that takes a `Conn` and returns a `Conn` is called a **plug**. Routers, page handlers and middleware are all plugs.
+A function that takes a `Conn` and returns a `Conn` is called a **plug**. Middleware is made of plugs, and `Router.to_plug` turns a router into one.
 
 ## The smallest plug
 
@@ -81,7 +81,7 @@ The `handler` function in your app's `main` runs these steps:
 
 After the early steps it checks `HttpServer.halted`, which is `true` once something has answered. The order matters: `request_id` comes before `logger` so that the ID appears in the log. Static files come before both, so they aren't logged.
 
-To try the example in your app, save it as `lib/request_steps.march`, with the imports from [the full file](examples/request-lifecycle/request_steps.march). In `lib/hello.march`, add `import RequestSteps` and change `plug(c)` to `RequestSteps.call(c)`.
+To try the example in your app, save it as `lib/request_steps.march`, with the imports from [the full file](examples/request-lifecycle/request_steps.march). In `lib/hello.march`, add `import RequestSteps` and change `plug(c)` to `RequestSteps.call(c)`. Every page now answers `Hello`, so **change it back to `plug(c)` when you're done**.
 
 ## Common mistakes
 

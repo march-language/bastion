@@ -55,9 +55,34 @@ class CheckGuideSamples(unittest.TestCase):
 
     def test_broken_relative_link_fails(self):
         code, out = self.check(
-            FRONT + "[ok](routing.md#x) [web](https://example.com) [bad](nope.md)\n")
+            FRONT + "[ok](routing.md) [web](https://example.com) [bad](nope.md)\n")
         self.assertEqual(code, 1)
         self.assertEqual(out, "guides/routing.md:5: broken link: nope.md\n")
+
+    def test_missing_heading_fails(self):
+        code, out = self.check(FRONT + "## When it fails\n[a](#when-it-fails) [b](routing.md#nope)\n")
+        self.assertEqual((code, out), (1, "guides/routing.md:6: no such heading: routing.md#nope\n"))
+
+    def test_indented_block_is_checked(self):
+        code, out = self.check(FRONT + "- Step\n\n  ```march\n  bogus\n  ```\n")
+        self.assertEqual(code, 1)
+        self.assertIn("guides/routing.md:7:", out)
+
+    def test_info_string_does_not_hide_a_block(self):
+        for fence in ("``` march", "```march title=x"):
+            code, out = self.check(FRONT + fence + "\nbogus\n```\n")
+            self.assertEqual(code, 1, fence)
+
+    def test_html_block_matches_a_component_template(self):
+        self.write("guides/examples/routing/src/ui/card.march.html", "<b>{title}</b>\n")
+        self.assertEqual(self.check(FRONT + "```html\n<b>{title}</b>\n```\n")[0], 0)
+        self.assertEqual(self.check(FRONT + "```html\n<i>{title}</i>\n```\n")[0], 1)
+
+    def test_example_ci_would_not_compile_fails(self):
+        self.write("guides/examples/routing/extra/lost.march", "bogus\n")
+        code, out = self.check(FRONT + "```march\nbogus\n```\n")
+        self.assertEqual(code, 1)
+        self.assertIn("CI never compiles examples/routing/extra/lost.march", out)
 
     def test_missing_front_matter_fails(self):
         code, out = self.check("# Routing\n")

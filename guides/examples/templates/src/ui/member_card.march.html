@@ -1,0 +1,11 @@
+---
+fn render(names : List(String))
+---
+<.Ui.Card title="Members">
+  {#if List.is_empty(names)}
+    <p>No members yet.</p>
+  {:else}
+    <ul>{#for name in names}<li>{name}</li>{/for}</ul>
+  {/if}
+  <:footer><a href="/signup">Join</a></:footer>
+</.Ui.Card>

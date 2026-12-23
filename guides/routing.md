@@ -89,7 +89,7 @@ Routes brought in with `scope` keep the fallback of the router they were defined
 
 ## Trying it
 
-Save the module as `lib/message_routes.march`. In `lib/hello.march`, add `import MessageRoutes`, then add this step to the end of `build_router`: `|> Router.scope("", MessageRoutes.router())`.
+Save the module as `lib/message_routes.march`. In `lib/hello.march`, add `import MessageRoutes`, then add this step to the end of `build_router`: `|> Router.scope("", MessageRoutes.router())`. Open <http://localhost:4000/messages/42>. The JSON router, `api_router`, isn't part of this step.
 
 ## Common mistakes
 

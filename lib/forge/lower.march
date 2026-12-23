@@ -1143,6 +1143,27 @@ pfn find_signature(paths : List(String)) : Option(String) do
 end
 
 doc """
+The template's path from the project root, which its module name comes from.
+
+`forge build` passes absolute paths and writes to
+`<root>/.forge/generated/`, so the output path says where the root is.
+A path that isn't under that root is returned unchanged.
+
+    Forge.Lower.project_relative("/app/src/ui/card.march.html", "/app/.forge/generated/src/ui/card.march")
+    -- "src/ui/card.march.html"
+"""
+fn project_relative(input_path : String, output_march : String) : String do
+  match String.split_first(output_march, ".forge/generated/") do
+  Some((root, _)) ->
+    if !String.is_empty(root) && String.starts_with(input_path, root) do
+      let skip = String.byte_size(root)
+      String.slice_bytes(input_path, skip, String.byte_size(input_path) - skip)
+    else input_path end
+  None -> input_path
+  end
+end
+
+doc """
 Lower a .march.html file and write the output files.
 
 Reads input_path, writes output_march and output_spans.
@@ -1150,7 +1171,8 @@ Reads input_path, writes output_march and output_spans.
 fn lower_file(input_path : String, output_march : String, output_spans : String) : Result(String, String) do
   match Authority.must(File.read(input_path)) do
   Ok(content) ->
-    match lower_with(content, input_path, component_signatures(content, input_path)) do
+    let rel_path = project_relative(input_path, output_march)
+    match lower_with(content, rel_path, component_signatures(content, input_path)) do
     Err(e) -> Err(e)
     Ok((march_source, spans)) -> do
       let _ = Authority.must(File.write(output_march, march_source))

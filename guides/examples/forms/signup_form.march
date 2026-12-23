@@ -4,6 +4,7 @@ mod SignupForm do
   needs IO.Random
 
   import HttpServer
+  import Middleware
   import Bastion.Session
   import CSRF
   import Flash
@@ -56,13 +57,13 @@ mod SignupForm do
     |> Router.post("/signup", fn conn -> create(conn))
   end
 
-  fn call(conn : Conn, secret : String) : Conn do
+  fn guard(conn : Conn, secret : String) : Conn do
     let conn = Bastion.Session.load(conn, secret)
     let conn = CSRF.ensure_token(conn)
-    let conn = CSRF.protect(conn)
-    match HttpServer.halted(conn) do
-    true  -> conn
-    false -> Router.dispatch(router(), conn)
-    end
+    CSRF.protect(conn)
+  end
+
+  fn call(conn : Conn, secret : String) : Conn do
+    Middleware.pipeline([fn c -> guard(c, secret), Router.to_plug(router())], conn)
   end
 end

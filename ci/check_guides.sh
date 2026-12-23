@@ -29,10 +29,17 @@ for file in "$root"/guides/examples/*/*.march "$root"/guides/examples/*/test/*.m
   cp "$file" "$dest/"
 done
 
+# Component templates keep their folders: src/ui/card.march.html is Ui.Card.
+printf '\n[preprocessors]\n".march.html" = "forge bastion.lower"\n' >> "$work/hello/forge.toml"
+for src in "$root"/guides/examples/*/src; do
+  [ -d "$src" ] && cp -R "$src" "$work/hello/"
+done
+
 # Typecheck and test at the same time, in separate copies so the two builds
-# don't share a cache directory.
+# don't share a cache directory. `forge check` doesn't generate component
+# modules itself, so build first; `forge test` does.
 cp -R "$work/hello" "$work/hello_test"
-(cd "$work/hello" && forge check) > "$work/check.log" 2>&1 &
+(cd "$work/hello" && forge build && forge check) > "$work/check.log" 2>&1 &
 check=$!
 (cd "$work/hello_test" && forge test) > "$work/test.log" 2>&1 &
 tests=$!

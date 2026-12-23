@@ -98,7 +98,7 @@ Run `forge check` after each edit. It finds most mistakes before you open a brow
 
 ## If something goes wrong
 
-**The port is already in use.** The app stops with:
+**The port is already in use.** The app may print its "listening" line first, then stops with:
 
 ```text
 Fatal error: exception Unix.Unix_error(Unix.EADDRINUSE, "bind", "")

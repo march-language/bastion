@@ -50,7 +50,7 @@ end
 ```
 
 - `let` names a value.
-- `if` is an expression, so it gives back a value you can name.
+- `if` is an expression, so it gives back a value you can name. Always write the `else`.
 - `${size}` inserts a value into a string.
 
 Values don't change once they're made. To "edit" a record, you make a copy with some fields replaced:
