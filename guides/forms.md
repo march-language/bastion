@@ -77,8 +77,6 @@ fn new(conn : Conn) : Conn do
 end
 ```
 
-Keep the message a fixed piece of text. Don't put anything a visitor typed into it, because session values aren't escaped and crafted text can change other parts of the session.
-
 Build the page first, then clear. Rendering the message doesn't remove it, so without `Flash.clear` it would show on every visit.
 
 ## Block forged requests

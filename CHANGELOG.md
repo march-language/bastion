@@ -4,6 +4,17 @@ All notable changes to Bastion are listed here, newest first.
 
 ## Unreleased
 
+- **Security: text stored in a session could set other session keys.** Keys and
+  values weren't escaped, so a value containing `;current_user_id=1` was read
+  back as that key. `Auth.require_auth` stores the requested path, so a crafted
+  path could log a visitor in as another user. Keys and values are now escaped.
+  Existing sessions keep working, including any forged before the upgrade:
+  change your `secret_key_base` when you deploy this, which logs everyone out.
+- Fixed: a flash message containing the characters Flash uses as separators was
+  read back as several messages. They are now removed.
+- Fixed: a component template (`.march.html`) built by `forge build` was named
+  after its full path on disk, so it couldn't be imported.
+  `src/ui/card.march.html` is now `Ui.Card`.
 - Fixed: after `forge bastion.assets deploy`, `Static.path`, `css_tag` and
   `js_tag` returned `/static/<name>`, where there is no file. They now read
   the manifest deploy writes, `priv/static/assets/manifest.json`, and return
