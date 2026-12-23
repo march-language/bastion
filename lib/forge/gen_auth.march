@@ -398,13 +398,13 @@ fn confirm_user(token_str) do
     match Repo.get(User.schema(), tok.user_id) do
     None -> Err("user not found")
     Some(user) ->
-      let now = DateTime.now()
+      let now = Authority.must(DateTime.now())
       let gate = Gate.cast_record(user, { confirmed_at: now }, ["confirmed_at"])
       match Repo.update(User.schema(), gate) do
       Ok(confirmed_user) ->
         Repo.delete(UserToken.schema(), tok.id)
         Ok(confirmed_user)
-      Err(g) -> Err(g)
+      Err(_) -> Err("could not confirm the account")
       end
     end
   end
@@ -949,7 +949,7 @@ fn user_fixture(overrides) do
   Ok(user) ->
     let confirm_gate = Depot.Gate.cast_record(
       user,
-      { confirmed_at: DateTime.now() },
+      { confirmed_at: Authority.must(DateTime.now()) },
       ["confirmed_at"]
     )
     match Depot.Repo.update(""" ++ pascal ++ """.Accounts.User.schema(), confirm_gate) do

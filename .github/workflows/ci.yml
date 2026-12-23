@@ -44,6 +44,8 @@ jobs:
       # #1570/#1571 type Actor.call; the request-ID counter uses the typed form.
       # #1603 adds HttpServer.http2, which Bastion.with_http2 uses
       # (test/test_http2.sh).
+      # #1641/#1644 make HTTP/2 requests cheaper; #1645 stops concurrent
+      # Actor.calls slowing each other down.
       - name: Read the March pin
         id: pin
         run: |
