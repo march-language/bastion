@@ -4,6 +4,16 @@ All notable changes to Bastion are listed here, newest first.
 
 ## Unreleased
 
+- **Security: text stored in a session could set other session keys.** Keys and
+  values weren't escaped, so a value containing `;current_user_id=1` was read
+  back as that key. `Auth.require_auth` stores the requested path, so a crafted
+  path could log a visitor in as another user. Keys and values are now escaped.
+  Existing sessions keep working, including any forged before the upgrade. To
+  end them, change your `secret_key_base`, which logs everyone out. Check first
+  whether your app uses that key for anything else: data encrypted with the old
+  key can't be read with a new one.
+- Fixed: a flash message containing the characters Flash uses as separators was
+  read back as several messages. They are now removed.
 - Builds against March main `f88b27f9`, which types `Actor.call`. Depot is
   0.9.0 or later is required (its pool uses the call forms March main
   accepts).
