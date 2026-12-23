@@ -270,7 +270,9 @@ test('only the 50 most recently written pages are kept', async ({ page, network 
   await savePublicPage(page, network);
   await page.evaluate(async () => {
     const cache = await caches.open('bastion-pages');
-    for (let i = 0; i < 50; i++) await cache.put(`/pwa/filler-${i}`, new Response('filler'));
+    // Stamped, or the worker would delete them as expired if it started again.
+    const headers = { 'Bastion-Saved-At': String(Math.floor(Date.now() / 1000)) };
+    for (let i = 0; i < 50; i++) await cache.put(`/pwa/filler-${i}`, new Response('filler', { headers }));
   });
   await page.goto(`${network.url}/pwa/public`);
   // The visit moves /pwa/public from the oldest entry to the newest: 50 fillers and
@@ -279,6 +281,42 @@ test('only the 50 most recently written pages are kept', async ({ page, network 
     const paths = await savedPaths(page, 'bastion-pages');
     return [paths.length, paths[0], paths[paths.length - 1]];
   }).toEqual([50, '/pwa/filler-1', '/pwa/public']);
+});
+
+/** The seconds since 1970 at which the page saved for a path was saved, or null. */
+function savedAt(page: Page, path: string): Promise<string | null> {
+  return page.evaluate(async url => {
+    const saved = await (await caches.open('bastion-pages')).match(url, { ignoreVary: true });
+    return saved?.headers.get('Bastion-Saved-At') ?? null;
+  }, path);
+}
+
+test('a saved page expires after the maximum age', async ({ page, network }) => {
+  const before = Math.floor(Date.now() / 1000);
+  await savePublicPage(page, network);
+  const stamp = await savedAt(page, '/pwa/public');
+  expect(stamp).toMatch(/^\d+$/);
+  expect(Number(stamp)).toBeGreaterThanOrEqual(before);
+  expect(Number(stamp)).toBeLessThanOrEqual(Date.now() / 1000);
+
+  /** Save the same page again, as if it had been saved this many days ago. */
+  const age = (days: number) => page.evaluate(async seconds => {
+    const cache = await caches.open('bastion-pages');
+    const saved = (await cache.match('/pwa/public', { ignoreVary: true }))!;
+    const headers = new Headers(saved.headers);
+    headers.set('Bastion-Saved-At', String(Math.floor(Date.now() / 1000) - seconds));
+    await cache.put('/pwa/public', new Response(await saved.text(), { headers }));
+  }, days * 24 * 60 * 60);
+
+  await age(29);
+  network.mode('down');
+  await page.goto(`${network.url}/pwa/public`);
+  await expectSavedPublicPage(page);
+
+  await age(30);
+  await page.reload();
+  await expectOfflinePage(page);
+  expect(await savedPaths(page, 'bastion-pages')).not.toContain('/pwa/public');
 });
 
 test('the offline page is saved as a signed-out visitor sees it', async ({ page, network, request, browserName }) => {

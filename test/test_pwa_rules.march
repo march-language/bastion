@@ -244,4 +244,26 @@ mod TestPwaRules do
     end
   end
 
+  describe "Pwa rules: the age of a saved page" do
+    test "a page expires at the maximum age" do
+      assert !Bastion.PwaRules.is_expired(0, 1)
+      assert !Bastion.PwaRules.is_expired(2591999, 2592000)
+      assert Bastion.PwaRules.is_expired(1, 1)
+      assert Bastion.PwaRules.is_expired(2592001, 2592000)
+    end
+    test "a page of unknown age has expired, and with no maximum age every page has" do
+      assert Bastion.PwaRules.is_expired(-1, 2592000)
+      assert Bastion.PwaRules.is_expired(0, 0)
+      assert Bastion.PwaRules.is_expired(0, -5)
+    end
+    test "the age comes from the stamp, and is negative when there is none to read" do
+      -- 4102444800 is the start of the year 2100.
+      assert Bastion.PwaRules.age_seconds("4102444800", 4102444860) == 60
+      assert Bastion.PwaRules.age_seconds("100", 100) == 0
+      assert Bastion.PwaRules.age_seconds("101", 100) == -1
+      let unreadable = ["", "x", "1.5", "1e3", " 1", "0x1", "Tue, 22 Dec 2026 10:00:00 GMT", "99999999999999999999"]
+      assert List.all(unreadable, fn stamp -> Bastion.PwaRules.age_seconds(stamp, 100) == -1)
+    end
+  end
+
 end

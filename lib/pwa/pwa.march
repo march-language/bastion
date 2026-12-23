@@ -37,6 +37,7 @@ mod Bastion.Pwa do
     precache    : List(String),
     assets_url  : String,
     offline     : String,
+    max_age     : Int,
     enabled     : Bool
   }
 
@@ -62,6 +63,7 @@ mod Bastion.Pwa do
       precache: Nil,
       assets_url: "/assets",
       offline: "/_bastion/offline",
+      max_age: 2592000,
       enabled: true
     })
   end
@@ -105,6 +107,14 @@ mod Bastion.Pwa do
   """
   fn with_offline_path(cfg : PwaConfig, path : String) : PwaConfig do
     PwaConfig({ fields(cfg) with offline: path })
+  end
+
+  doc """
+  Set for how many seconds a saved page may be shown (default 2592000, 30
+  days).  An older one is deleted.  With 0 or less no saved page is ever shown.
+  """
+  fn with_max_age(cfg : PwaConfig, seconds : Int) : PwaConfig do
+    PwaConfig({ fields(cfg) with max_age: seconds })
   end
 
   doc """
@@ -178,7 +188,7 @@ mod Bastion.Pwa do
   doc """
   The service worker served at /sw.js: a line setting self.__BASTION_PWA,
   then the bundled worker.  "version" changes when the offline path, the
-  precache list or the worker changes, so a browser installs the new worker.
+  maximum age, the precache list or the worker changes, so a browser installs the new worker.
   When disabled, the worker that removes itself.
 
   Reads the asset manifest and hashes the worker on every call; plug/1 calls
@@ -188,7 +198,9 @@ mod Bastion.Pwa do
     let f = fields(cfg)
     if f.enabled do
       let urls = List.map(precache_urls(f), fn url -> Bastion.JsonEscape.quote(url))
-      let settings = member("offline", f.offline) ++ ",\"precache\":[" ++ String.join(urls, ",") ++ "]"
+      let settings = member("offline", f.offline)
+        ++ ",\"maxAge\":" ++ int_to_string(f.max_age)
+        ++ ",\"precache\":[" ++ String.join(urls, ",") ++ "]"
       let source = IslandRuntimeJs.bastion_sw()
       let version = String.slice_bytes(Bastion.Crypto.sha256(settings ++ source), 0, 8)
       "self.__BASTION_PWA = {" ++ member("version", version) ++ "," ++ settings ++ "};\n" ++ source

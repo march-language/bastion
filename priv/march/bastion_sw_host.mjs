@@ -19,6 +19,7 @@ const ANY_VARY = { ignoreVary: true };
 
 export const version = () => self.__BASTION_PWA.version;
 export const offlineUrl = () => self.__BASTION_PWA.offline;
+export const maxAge = () => self.__BASTION_PWA.maxAge;
 export const precacheUrls = () => list(self.__BASTION_PWA.precache);
 
 // ── Work in the background ─────────────────────────────────────────
@@ -78,6 +79,13 @@ export const withBody = (response, body, without) => {
   headers.delete(without);
   return new Response(body, { status, statusText, headers });
 };
+/** The response with one of its headers set. */
+export const withHeader = (response, name, value) => {
+  const { status, statusText } = response;
+  const headers = new Headers(response.headers);
+  headers.set(name, value);
+  return new Response(response.body, { status, statusText, headers });
+};
 export const networkError = () => Response.error();
 
 // ── Caches ─────────────────────────────────────────────────────────
@@ -93,6 +101,8 @@ export const savedUrls = async (cache) => list((await cache.keys()).map(({ url }
 // ── The worker ─────────────────────────────────────────────────────
 
 export const scope = () => self;
+/** The time in whole seconds since 1970. */
+export const secondsNow = (_scope) => Math.floor(Date.now() / 1000);
 export const skipWaiting = (scope) => scope.skipWaiting();
 export const claimClients = (scope) => scope.clients.claim();
 export const hasPreload = (scope) => scope.registration.navigationPreload !== undefined;

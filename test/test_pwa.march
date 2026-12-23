@@ -313,6 +313,13 @@ mod TestPwa do
       assert worker_version(Bastion.Pwa.with_precache(base_cfg(), ["/x.css"])) != version
       assert worker_version(Bastion.Pwa.with_offline_path(base_cfg(), "/offline")) != version
     end
+    test "carries the maximum age of a saved page, which the version follows" do
+      assert String.contains(Bastion.Pwa.worker_js(base_cfg()), "\"maxAge\":2592000")
+      let cfg = Bastion.Pwa.with_max_age(base_cfg(), 60)
+      assert String.contains(Bastion.Pwa.worker_js(cfg), "\"maxAge\":60")
+      assert Json.get(worker_settings(cfg), "maxAge") == Some(JsonValue.Number(60.0))
+      assert worker_version(cfg) != worker_version(base_cfg())
+    end
     test "precaches the registration script and configured URLs" do
       assert precaches(base_cfg(), "/_bastion/pwa.js")
       let cfg = base_cfg()

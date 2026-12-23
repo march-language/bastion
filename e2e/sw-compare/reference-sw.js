@@ -2,19 +2,20 @@
  * bastion-sw.js — Bastion's service worker for offline support.
  *
  * Served at /sw.js by Bastion.Pwa, after one line that sets
- * self.__BASTION_PWA = { version, offline, precache }.
+ * self.__BASTION_PWA = { version, offline, maxAge, precache }.
  *
  * The browser may stop and restart the worker at any time, so everything a
  * rule depends on is in the caches:
  *
  *   bastion-shell-<version>  the offline page
  *   bastion-assets           precached URLs, and styles, scripts, fonts, images
- *   bastion-pages            pages the server marked "Bastion-Offline: cache"
+ *   bastion-pages            pages the server marked "Bastion-Offline: cache",
+ *                            each with the time it was saved
  */
 (() => {
   "use strict";
 
-  const { version, offline, precache } = self.__BASTION_PWA;
+  const { version, offline, maxAge, precache } = self.__BASTION_PWA;
 
   const SHELL_PREFIX = "bastion-shell-";
   const SHELL = SHELL_PREFIX + version;
@@ -85,10 +86,41 @@
 
   // ── Pages ────────────────────────────────────────────────────────
 
+  const SAVED_AT = "Bastion-Saved-At";
+  const secondsNow = () => Math.floor(Date.now() / 1000);
+
+  /** Whether a saved page is too old to show, or does not say how old it is. */
+  function isExpired(response) {
+    const stamp = header(response, SAVED_AT);
+    if (!/^[+-]?\d+$/.test(stamp)) return true;
+    const age = secondsNow() - Number(stamp);
+    return age < 0 || age >= maxAge;
+  }
+
+  /** The saved copy of a page, unless it has expired. An expired one is deleted. */
+  async function lookupPage(url) {
+    const saved = await lookup(PAGES, url);
+    if (!saved || !isExpired(saved)) return saved;
+    await caches.open(PAGES).then((cache) => cache.delete(url, ANY_VARY)).catch(() => {});
+    return undefined;
+  }
+
+  async function sweepPages() {
+    const keys = await (await caches.open(PAGES)).keys();
+    for (const { url } of keys) await lookupPage(url);
+  }
+
+  function savedNow(response) {
+    const { status, statusText } = response;
+    const headers = new Headers(response.headers);
+    headers.set(SAVED_AT, String(secondsNow()));
+    return new Response(response.body, { status, statusText, headers });
+  }
+
   /** Bring the saved copy of a page in line with the server's answer. */
   async function updatePage(url, response) {
     if (isPlain200(response) && header(response, "Bastion-Offline") === "cache") {
-      await tryStore(PAGES, url, response.clone());
+      await tryStore(PAGES, url, savedNow(response));
     } else if (response.status < 500) {
       await (await caches.open(PAGES)).delete(url, ANY_VARY);
     }
@@ -102,11 +134,19 @@
   async function answerNavigation(event) {
     const { url } = event.request;
     const network = fetchPage(event);
+    const found = lookupPage(url);
     // Attached first, so that it copies the body before the browser reads it.
-    const updated = network.then((response) => updatePage(url, response)).catch(() => {});
-    const saved = await lookup(PAGES, url);
+    // Then it waits for the lookup, which could otherwise delete the new copy
+    // in place of the expired one it found.
+    const updated = network.then((response) => {
+      const copy = response.clone();
+      return found.then(() => updatePage(url, copy));
+    }).catch(() => {});
+    const saved = await found;
     try {
-      const response = await (saved ? Promise.race([network, wait(SLOW_NETWORK_MS)]) : network);
+      const inTime = await (saved ? Promise.race([network, wait(SLOW_NETWORK_MS)]) : network);
+      // The copy may have expired in the meantime.
+      const response = inTime ?? (isExpired(saved) ? await network : undefined);
       if (response) {
         event.waitUntil(updated);
         return response;
@@ -115,7 +155,7 @@
       return await markSaved(saved);
     } catch (error) {
       // Look again: another tab may have changed the copy in the meantime.
-      const latest = await lookup(PAGES, url);
+      const latest = await lookupPage(url);
       if (latest) return markSaved(latest);
       const page = await lookup(SHELL, offline);
       if (page) return page;
@@ -223,8 +263,9 @@
 
   // ── Events ───────────────────────────────────────────────────────
 
-  // Refetched once each time the worker starts, so that a changed offline
-  // page reaches installed workers. Installing counts as a start.
+  // Once each time the worker starts, the offline page is refetched, so that a
+  // changed one reaches installed workers, and expired pages are deleted.
+  // Installing counts as a start.
   let offlinePageRequested = false;
 
   self.addEventListener("install", (event) => {
@@ -242,6 +283,7 @@
       if (self.registration.navigationPreload) await self.registration.navigationPreload.enable();
       await self.clients.claim();
     })());
+    event.waitUntil(sweepPages().catch(() => {}));
   });
 
   self.addEventListener("fetch", (event) => {
@@ -249,6 +291,7 @@
     if (!offlinePageRequested) {
       offlinePageRequested = true;
       event.waitUntil(saveOfflinePage().catch(() => {}));
+      event.waitUntil(sweepPages().catch(() => {}));
     }
     if (request.method !== "GET" || request.headers.has("Range")) return;
     if (new URL(request.url).origin !== self.location.origin) return;

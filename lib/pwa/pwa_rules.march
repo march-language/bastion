@@ -183,6 +183,27 @@ mod Bastion.PwaRules do
     List.take(keys, List.length(keys) - limit)
   end
 
+  -- ── The age of a saved page ───────────────────────────────────────
+
+  doc "The header a saved page carries: when it was saved, in whole seconds since 1970."
+  fn saved_at_header() : String do "Bastion-Saved-At" end
+
+  doc """
+  The age of a page with this stamp, given the time now in seconds since 1970.
+  Negative when the stamp is absent, cannot be read or is in the future.
+  """
+  fn age_seconds(stamp : String, now : Int) : Int do
+    match String.to_int(stamp) do
+    Ok(saved_at) -> now - saved_at
+    Err(_) -> -1
+    end
+  end
+
+  doc "Whether a saved page is too old to show.  One of unknown age, which is negative, always is."
+  fn is_expired(age_seconds : Int, max_age_seconds : Int) : Bool do
+    age_seconds < 0 || age_seconds >= max_age_seconds
+  end
+
   -- ── The marker in a saved page ────────────────────────────────────
 
   doc "Whether a Content-Type names UTF-8.  A page in another encoding is shown without the marker."

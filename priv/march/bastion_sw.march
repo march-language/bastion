@@ -2,7 +2,7 @@
 --
 -- scripts/build_march_js.py compiles this file to priv/js/bastion-sw.js, which
 -- Bastion.Pwa serves at /sw.js after one line that sets
--- self.__BASTION_PWA = { version, offline, precache }.  What may be saved and
+-- self.__BASTION_PWA = { version, offline, maxAge, precache }.  What may be saved and
 -- shown is decided in lib/pwa/pwa_rules.march; this file carries it out.
 --
 -- The browser may stop and restart the worker at any time, so everything a
@@ -10,7 +10,8 @@
 --
 --   bastion-shell-<version>  the offline page
 --   bastion-assets           precached URLs, and styles, scripts, fonts, images
---   bastion-pages            pages the server marked "Bastion-Offline: cache"
+--   bastion-pages            pages the server marked "Bastion-Offline: cache",
+--                            each with the time it was saved
 --
 -- When editing, mind how the JavaScript target works:
 --
@@ -42,6 +43,7 @@ mod BastionSw do
 
   -- Work going on in the background, by what it comes to in the end.
   resource Work
+  resource PendingCopy
   resource PendingPage
   resource PendingAsset
 
@@ -52,11 +54,14 @@ mod BastionSw do
   extern "./bastion_sw_host.mjs" : Cap(IO.Foreign) do
     fn worker_version() : String = "version"
     fn offline_url() : String = "offlineUrl"
+    fn max_page_age() : Int = "maxAge"
     fn precache_urls() : List(String) = "precacheUrls"
 
     fn start_work(work : () -> Unit) : Work = "start"
     blocking fn finish_work(work : Work) : Unit = "finish"
     blocking fn finish_within(work : Work, ms : Int) : Option(Unit) = "finishWithin"
+    fn start_lookup(work : () -> Option(Response)) : PendingCopy = "start"
+    blocking fn finish_lookup(found : PendingCopy) : Option(Response) = "finish"
     fn start_page(work : () -> PageReply) : PendingPage = "start"
     blocking fn finish_page(page : PendingPage) : PageReply = "finish"
     blocking fn finish_page_within(page : PendingPage, ms : Int) : Option(PageReply) = "finishWithin"
@@ -94,6 +99,7 @@ mod BastionSw do
     blocking raises fn read_text(response : Response) : Result(String, String) = "text"
     blocking raises fn read_body(response : Response) : Result(Unit, String) = "readBody"
     fn with_body(response : Response, body : String, without : String) : Response = "withBody"
+    fn with_header(response : Response, name : String, value : String) : Response = "withHeader"
     fn network_error() : Response = "networkError"
 
     blocking raises fn cache_names(scope : Scope) : Result(List(String), String) = "cacheNames"
@@ -105,6 +111,7 @@ mod BastionSw do
     blocking raises fn cache_urls(cache : Cache) : Result(List(String), String) = "savedUrls"
 
     fn global_scope() : Scope = "scope"
+    fn seconds_now(scope : Scope) : Int = "secondsNow"
     blocking raises fn skip_waiting(scope : Scope) : Result(Unit, String) = "skipWaiting"
     blocking raises fn claim_clients(scope : Scope) : Result(Unit, String) = "claimClients"
     fn has_preload(scope : Scope) : Bool = "hasPreload"
@@ -171,23 +178,45 @@ mod BastionSw do
 
   pfn answer_page(event : Event) : Response do
     let url = request_url(event_request(event))
-    let network = start_page(fn () -> fetch_page(event, url))
-    match lookup(Rules.pages_cache(), url) do
+    let copy_found = start_lookup(fn () -> lookup_page(url))
+    let network = start_page(fn () -> fetch_page(event, url, copy_found))
+    match finish_lookup(copy_found) do
     None -> show_reply(event, url, finish_page(network))
     Some(saved) ->
       match finish_page_within(network, Rules.slow_network_ms()) do
       Some(reply) -> show_reply(event, url, reply)
       None ->
-        wait_until(event, start_work(fn () -> update_late(url, network)))
-        match marked(saved) do
-        Ok(page) -> page
-        Err(_) -> show_without_network(url)
+        -- It may have expired in the meantime.
+        if has_expired(saved) do show_reply(event, url, finish_page(network))
+        else
+          wait_until(event, start_work(fn () -> update_late(url, network)))
+          match marked(saved) do
+          Ok(page) -> page
+          Err(_) -> show_without_network(url)
+          end
         end
       end
     end
   end
 
-  pfn fetch_page(event : Event, url : String) : PageReply do
+  -- The saved copy of a page, unless it has expired.  An expired one is deleted.
+  pfn lookup_page(url : String) : Option(Response) do
+    match lookup(Rules.pages_cache(), url) do
+    Some(saved) ->
+      if has_expired(saved) do
+        change_page(url, DeleteCopy, saved)
+        None
+      else Some(saved) end
+    None -> None
+    end
+  end
+
+  pfn has_expired(saved : Response) : Bool do
+    let stamp = header(saved, Rules.saved_at_header())
+    Rules.is_expired(Rules.age_seconds(stamp, seconds_now(global_scope())), max_page_age())
+  end
+
+  pfn fetch_page(event : Event, url : String, copy_found : PendingCopy) : PageReply do
     let result = match preload_response(event) do
       Ok(Some(response)) -> Ok(response)
       -- The browser has no navigation preload.
@@ -195,22 +224,31 @@ mod BastionSw do
       Err(message) -> Err(message)
       end
     match result do
-    Ok(response) -> PageReply(response, start_update(url, response))
+    Ok(response) -> PageReply(response, start_update(url, response, copy_found))
     Err(_) -> NoReply
     end
   end
 
   -- Bring the saved copy of a page in line with the server's answer.  The
   -- body is copied here, before the browser gets the response and reads it.
-  pfn start_update(url : String, response : Response) : Work do
+  -- The change waits for the lookup, which could otherwise delete the new copy
+  -- in place of the expired one it found.
+  pfn start_update(url : String, response : Response, copy_found : PendingCopy) : Work do
     let change = Rules.page_change(answer_of(response))
     let body = if change == ReplaceCopy do copy(response) else response end
-    start_work(fn () -> change_page(url, change, body))
+    start_work(fn () -> update_page(url, change, body, copy_found))
+  end
+
+  pfn update_page(url : String, change : PageChange, body : Response, copy_found : PendingCopy) : Unit do
+    let _ = finish_lookup(copy_found)
+    change_page(url, change, body)
   end
 
   pfn change_page(url : String, change : PageChange, response : Response) : Unit do
     match change do
-    ReplaceCopy -> try_store(Rules.pages_cache(), url, response)
+    ReplaceCopy ->
+      let stamp = int_to_string(seconds_now(global_scope()))
+      try_store(Rules.pages_cache(), url, with_header(response, Rules.saved_at_header(), stamp))
     KeepCopy -> ()
     DeleteCopy ->
       match open_cache(Rules.pages_cache()) do
@@ -233,7 +271,7 @@ mod BastionSw do
 
   -- Looks the page up again: another tab may have changed it in the meantime.
   pfn show_without_network(url : String) : Response do
-    match lookup(Rules.pages_cache(), url) do
+    match lookup_page(url) do
     Some(saved) ->
       match marked(saved) do
       Ok(page) -> page
@@ -244,6 +282,27 @@ mod BastionSw do
       Some(page) -> page
       None -> network_error()
       end
+    end
+  end
+
+  -- Delete every saved page that has expired.
+  pfn sweep_pages() : Unit do
+    match open_cache(Rules.pages_cache()) do
+    Ok(cache) ->
+      match cache_urls(cache) do
+      Ok(urls) -> sweep_urls(urls)
+      Err(_) -> ()
+      end
+    Err(_) -> ()
+    end
+  end
+
+  pfn sweep_urls(urls : List(String)) : Unit do
+    match urls do
+    Nil -> ()
+    Cons(url, rest) ->
+      let _ = lookup_page(url)
+      sweep_urls(rest)
     end
   end
 
@@ -467,12 +526,16 @@ mod BastionSw do
 
   pfn on_activate(event : Event) : Unit do
     wait_until(event, start_work(fn () -> activate()))
+    wait_until(event, start_work(fn () -> sweep_pages()))
   end
 
   pfn on_fetch(event : Event) : Unit do
-    -- Refetched once each time the worker starts, so that a changed offline
-    -- page reaches installed workers.
-    if mark_started(event) do wait_until(event, start_work(fn () -> refresh_offline_page())) else () end
+    -- Once each time the worker starts: refetch the offline page, so that a
+    -- changed one reaches installed workers, and delete the expired pages.
+    if mark_started(event) do
+      wait_until(event, start_work(fn () -> refresh_offline_page()))
+      wait_until(event, start_work(fn () -> sweep_pages()))
+    else () end
     let req = event_request(event)
     match Rules.handling(request_method(req), request_mode(req),
       request_has_header(req, "Range"), has_own_origin(request_url(req))) do

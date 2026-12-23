@@ -10,6 +10,9 @@ All notable changes to Bastion are listed here, newest first.
   or `cacheable_trusted`, and `Bastion.Pwa.seal` (run by `BastionServer`)
   agrees. An app that does not add the plug saves nothing. See
   [specs/pwa.md](specs/pwa.md).
+- **Saved pages expire.** The service worker deletes a saved page after 30 days
+  and never shows it again. `Bastion.Pwa.with_max_age(cfg, seconds)` sets another
+  age.
 - **Islands reconnect as soon as the network returns**, when the tab is shown
   after 30 seconds or more hidden or with its socket closed, and when the page
   comes back from the back/forward cache. The state is on

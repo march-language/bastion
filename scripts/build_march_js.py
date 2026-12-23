@@ -47,7 +47,7 @@ SCRIPTS = [
 bastion-sw.js — Bastion's service worker for offline support.
 
 Served at /sw.js by Bastion.Pwa, after one line that sets
-self.__BASTION_PWA = { version, offline, precache }.
+self.__BASTION_PWA = { version, offline, maxAge, precache }.
 """),
     Script(
         out=Path("priv/js/bastion-pwa.js"),

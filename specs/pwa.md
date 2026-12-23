@@ -111,6 +111,7 @@ that depends on it.
 | `with_precache(urls)` | none | Saved when the worker installs |
 | `with_assets_url(prefix)` | `/assets` | Prefix for the files in `priv/static/assets/manifest.json` |
 | `with_offline_path(path)` | `/_bastion/offline` | See [The offline page](#the-offline-page) |
+| `with_max_age(seconds)` | `2592000` (30 days) | How long a saved page may be shown. See [Expiry](#expiry) |
 | `with_enabled(on)` | `true` | `false` removes an installed worker |
 
 The precache list is `/_bastion/pwa.js`, the URLs you give, and every file in
@@ -131,8 +132,8 @@ The plug answers `GET` requests only. Everything else passes through.
 | `/_bastion/offline` | `text/html; charset=utf-8` | `no-cache` |
 
 `/sw.js` has an `ETag` and answers a matching `If-None-Match` with 304. The
-worker's version changes when the offline path, the precache list or the
-worker's code changes. The plug reads the asset manifest once, when it is
+worker's version changes when the offline path, the maximum age, the precache
+list or the worker's code changes. The plug reads the asset manifest once, when it is
 built, so restart the server after building assets.
 
 ### Without `BastionServer`
@@ -226,6 +227,25 @@ A saved copy is served with ` data-bastion-page="saved"` added to its `<html`
 tag, and with its other headers as stored, so the page's CSP still applies.
 The attribute is added only when `Content-Type` names UTF-8 and nothing but
 whitespace, comments and a doctype comes before `<html`.
+
+#### Expiry
+
+Each saved page carries a `Bastion-Saved-At` header: when it was saved, in
+seconds since 1970, by the browser's clock. The worker sets it, in place of any
+the server sent. A saved page has expired when its age has reached
+`with_max_age`, or when its stamp is missing, cannot be read or is in the
+future. With a maximum age of 0 or less, every saved page has expired.
+
+- An expired page is never shown. The worker deletes it when it looks it up, and
+  goes on as if the page had not been saved: it waits for the network as long as
+  that takes, and shows the offline page if the request fails.
+- Each time the browser starts the worker, and when a new version activates, the
+  worker deletes every expired page.
+- A page's age counts from the last time its content was saved. A 5xx answer
+  keeps the copy and does not make it younger.
+- Pages saved before expiry was added have no stamp. They are deleted.
+
+Saved files and the offline page do not expire.
 
 The first page a visitor opens loads before the worker exists.
 `/_bastion/pwa.js` asks the worker to fetch and save that page and the
@@ -473,9 +493,12 @@ saved data, separate from Safari's.
 
 - With `cacheable`, a page is never saved when the session loaded on that
   request has anything in it. Saving signed-in pages is not a feature.
-- Saved pages and files never expire by age. A new version of the worker does
-  not empty `bastion-pages` or `bastion-assets`; only the limits, a later answer
-  for the same URL, or a disabled plug removes an entry.
+- Saved files never expire by age. A new version of the worker does not empty
+  `bastion-assets`; only the limit, a later answer for the same URL, or a
+  disabled plug removes an entry.
+- An expired page stays on the device, without being shown, until it is looked up
+  or the browser next starts the worker. Its age follows the device's clock, so setting the
+  clock back can make a page last longer, or expire at once.
 - A saved file is replaced only by an answer that may be saved. If its URL later
   answers 404 or `private`, the old copy stays.
 - A slow older reply can save a page again after a newer answer deleted it.
@@ -554,7 +577,7 @@ change to a rule.
 
 | Script | Bytes | gzip -9 |
 |---|---|---|
-| `bastion-sw.js` | 146,220 | 20,654 |
+| `bastion-sw.js` | 156,194 | 21,949 |
 | `bastion-pwa.js` | 12,522 | 3,021 |
 | `form-enhance.js` | 38,911 | 7,602 |
 

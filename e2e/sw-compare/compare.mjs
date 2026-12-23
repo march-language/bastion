@@ -15,13 +15,18 @@
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
+const MAX_AGE = 1000; // seconds
 const local = (path) => new URL(path, import.meta.url);
 const load = (path) => new vm.Script(
-  'self.__BASTION_PWA = { version: "v2", offline: "/off", precache: ["/p.css", "/p.html", "/bad.css"] };\n'
+  `self.__BASTION_PWA = { version: "v2", offline: "/off", maxAge: ${MAX_AGE}, precache: ["/p.css", "/p.html", "/bad.css"] };\n`
   + readFileSync(path, 'utf8'));
 const REFERENCE = load(local('reference-sw.js'));
 const WORKER = load(process.argv[2] ?? local('../../priv/js/bastion-sw.js'));
 
+// The time of day when a scenario starts, in seconds: in the year 2100, and
+// not at the start of a second.
+const START = 4102444800;
+const START_MS = START * 1000 + 250;
 const ORIGIN = 'https://a.test';
 // The browser takes a URL or a Request.
 const absolute = (url) => new URL(url.url ?? url, ORIGIN).href;
@@ -49,22 +54,34 @@ class Clock {
   }
 }
 
+/** What `response.body` is: a stream, which can be read once. */
+class FakeBody {
+  constructor(data, failBody) { Object.assign(this, { data, failBody }); }
+}
+
 class FakeResponse {
   constructor(body, init = {}) {
     const { status = 200, statusText = '', type = 'basic', redirected = false, failBody = false, headers = {} } = init;
-    Object.assign(this, { body, status, statusText, type, redirected, failBody, used: false });
+    // A body from another response breaks off if it did there.
+    const from = body instanceof FakeBody ? body : { data: body, failBody };
+    Object.assign(this, { data: from.data, failBody: from.failBody, status, statusText, type, redirected, used: false });
     this.headers = new Headers(headers);
   }
   clone() {
     if (this.used) throw new TypeError('the body is used');
-    return new FakeResponse(this.body, this);
+    return new FakeResponse(this.data, this);
+  }
+  get body() {
+    if (this.used) throw new TypeError('the body is used');
+    this.used = true;
+    return new FakeBody(this.data, this.failBody);
   }
   async text() {
     if (this.used) throw new TypeError('the body is used');
     this.used = true;
     await null;
     if (this.failBody) throw new Error('the body broke off');
-    return this.body;
+    return this.data;
   }
   arrayBuffer() { return this.text(); }
   static error() { return new FakeResponse('', { status: 0, type: 'error' }); }
@@ -124,7 +141,7 @@ function startBrowser(script, scenario) {
       ? { navigationPreload: { enable: async () => { log.push('enable preload'); } } } : {},
   };
   script.runInNewContext({
-    self, caches, URL, Headers, TextEncoder, TextDecoder, Response: FakeResponse,
+    self, caches, Date: { now: () => START_MS + clock.now }, URL, Headers, TextEncoder, TextDecoder, Response: FakeResponse,
     // The error follows the URL in another form in each worker.
     console: { warn: (message) => log.push(`warning: ${message.split(' was not saved')[0]}`) },
     setTimeout: (run, ms, ...args) => clock.set(() => run(...args), ms),
@@ -186,7 +203,7 @@ async function record(script, scenario) {
   await clock.runUntil(() => done);
   await dispatched;
   const caches = [...stored].map(([name, entries]) => [name, [...entries].map(([url, response]) =>
-    [url, response.status, response.body, [...response.headers]])]);
+    [url, response.status, response.data, [...response.headers]])]);
   return JSON.stringify({
     listeners: Object.keys(listeners).sort(),
     events,
@@ -204,8 +221,10 @@ const MARKED = {
   headers: { 'Bastion-Offline': 'cache', 'Content-Type': HTML, 'Content-Length': '9' },
   body: '<!doctype html><html lang=en>new',
 };
+/** The stamp of a page that was saved this many seconds before the start. */
+const savedAgo = (secondsAgo) => ({ 'Bastion-Saved-At': String(START - secondsAgo) });
 const SAVED_PAGE = ['/x', {
-  headers: { 'Content-Type': HTML, 'Content-Length': '9', Vary: 'Cookie', 'Content-Security-Policy': 'q' },
+  headers: { ...savedAgo(10), 'Content-Type': HTML, 'Content-Length': '9', Vary: 'Cookie', 'Content-Security-Policy': 'q' },
   body: '<!doctype html>\n<html>old',
 }];
 const OFFLINE_PAGE = ['/off', { body: '<html>offline', headers: { 'Content-Type': HTML } }];
@@ -304,7 +323,7 @@ for (const [name, body] of Object.entries(PAGES)) {
   for (const type of PAGE_TYPES) {
     add(`marker: ${name}, type ${type}`, {
       server: () => ({ fail: true }),
-      saved: { 'bastion-pages': [['/x', { body, headers: { 'Content-Type': type } }]] },
+      saved: { 'bastion-pages': [['/x', { body, headers: { 'Content-Type': type, ...savedAgo(10) } }]] },
       events: [navigate('/x')],
     });
   }
@@ -350,10 +369,10 @@ for (const vary of VARIES) {
   }
 }
 
-const numbered = (count, prefix) => Array.from({ length: count }, (_, i) => [`/${prefix}${i}`, {}]);
+const numbered = (count, prefix, init = {}) => Array.from({ length: count }, (_, i) => [`/${prefix}${i}`, init]);
 add('limits', {
   anyOrder: true,
-  saved: { 'bastion-pages': [SAVED_PAGE, ...numbered(52, 'page')], 'bastion-assets': numbered(203, 'asset') },
+  saved: { 'bastion-pages': [SAVED_PAGE, ...numbered(52, 'page', { headers: savedAgo(10) })], 'bastion-assets': numbered(203, 'asset') },
   server: (url) => (url.endsWith('.css') ? CSS : MARKED),
   events: [install, navigate('/x'), subresource('/asset9'), subresource('/s.css')],
 });
@@ -394,6 +413,70 @@ const MESSAGES = {
   'no assets': { type: 'bastion-save', page: `${ORIGIN}/x` },
 };
 for (const [name, data] of Object.entries(MESSAGES)) add(`message: ${name}`, { events: [message(data)] });
+
+// ── Expiry ──────────────────────────────────────────────────────────
+
+const page = (url, headers) => [url, { ...SAVED_PAGE[1], headers: { 'Content-Type': HTML, ...headers } }];
+const STAMPS = {
+  'just saved': savedAgo(0),
+  'one second left': savedAgo(MAX_AGE - 1),
+  // Fresh when the scenario starts, expired two seconds later.
+  'two seconds left': savedAgo(MAX_AGE - 2),
+  'at the maximum age': savedAgo(MAX_AGE),
+  old: savedAgo(100 * MAX_AGE),
+  'in the future': savedAgo(-1),
+  'no stamp': {},
+};
+for (const value of ['', 'x', '1.5', '1e9', '0xF4865700', '-1', '99999999999999999999', new Date(START_MS).toUTCString()]) {
+  STAMPS[`stamp "${value}"`] = { 'Bastion-Saved-At': value };
+}
+const REPLIES = {
+  'no network': { fail: true },
+  'network lost after 2000 ms': { fail: true, delay: 2000 },
+  'slow network': { delay: 4000 },
+  'very slow network': { delay: 7000 },
+  'network': {},
+  '503': { status: 503 },
+  'slow 503': { status: 503, delay: 4000 },
+  '404': { status: 404 },
+};
+for (const [stamp, headers] of Object.entries(STAMPS)) {
+  for (const [reply, answer] of Object.entries(REPLIES)) {
+    // Installing counts as a start of the worker, so without it the first
+    // request also starts the sweep.
+    for (const events of [[install, navigate('/x')], [navigate('/x')], [navigate('/x'), navigate('/x')]]) {
+      add(`expiry: ${stamp}, ${reply}, ${events.map(([event]) => event)}`, {
+        saved: { 'bastion-shell-v2': [OFFLINE_PAGE], 'bastion-pages': [page('/x', headers)] },
+        events,
+        server: (url) => (url.endsWith('/x') ? { ...MARKED, ...answer } : { fail: true }),
+      });
+    }
+  }
+}
+for (const [name, event] of Object.entries({ navigation: navigate('/y'), asset: subresource('/s.css'), activate })) {
+  add(`expiry: sweep, started by ${name}`, {
+    saved: {
+      'bastion-shell-v2': [OFFLINE_PAGE],
+      // Saved files do not expire.
+      'bastion-assets': [['/old.css', { headers: { ...CSS.headers, ...savedAgo(MAX_AGE) } }], ['/t.css', CSS]],
+      'bastion-pages': Object.entries(STAMPS).map(([stamp, headers]) => page(`/${encodeURIComponent(stamp)}`, headers)),
+    },
+    events: [event],
+    server: () => ({ fail: true }),
+  });
+}
+add('expiry: sweep only once', {
+  saved: { 'bastion-pages': [page('/a', savedAgo(MAX_AGE - 2)), page('/b', savedAgo(MAX_AGE))] },
+  events: [navigate('/y'), navigate('/z')],
+  server: () => ({ fail: true, delay: 3000 }),
+});
+add('expiry: sweep of broken caches', { cachesBroken: true, events: [activate, navigate('/x')] });
+add('expiry: the first page is stamped', {
+  events: [message({ type: 'bastion-save', page: `${ORIGIN}/x`, assets: [] })],
+});
+add("expiry: the server's own stamp is replaced", {
+  server: () => ({ ...MARKED, headers: { ...MARKED.headers, ...savedAgo(-1000) } }), events: [navigate('/x')],
+});
 
 // ── Comparison ──────────────────────────────────────────────────────
 
