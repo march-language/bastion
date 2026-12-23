@@ -30,6 +30,11 @@
  *   data-msg-change="MsgName"
  *   data-msg-submit="MsgName"
  *   data-msg-keydown="MsgName"
+ *
+ * Connection state: <html data-bastion-connection="…"> is "connected",
+ * "reconnecting", "offline" (the browser says so) or "closed" (the server
+ * closed the socket cleanly). Each change also fires a "bastion:connection"
+ * event on document with detail {state}.
  */
 
 (() => {
@@ -41,6 +46,9 @@
   const RECONNECT_BASE_MS = 500;
   const RECONNECT_MAX_MS = 30000;
   const RECONNECT_JITTER = 0.3;
+  // Hidden this long, an open socket is replaced: iOS can suspend a page and
+  // leave a dead socket that still reads as open.
+  const STALE_HIDDEN_MS = 30000;
 
   // ── Island Instance ─────────────────────────────────────────────
 
@@ -337,6 +345,12 @@
       this._flushQueued = false;
       this._reconnectAttempts = 0;
       this._reconnectTimer = null;
+      /** @type {string|null} - mirrors <html data-bastion-connection> */
+      this._connection = null;
+      this._offline = false;
+      this._serverClosed = false;
+      /** @type {number|null} - Date.now() when the page was last hidden */
+      this._hiddenSince = null;
       this._observer = null;
       /** @type {IntersectionObserver|null} - watches data-march-hydrate="on-visible" islands */
       this._visibilityObserver = null;
@@ -349,6 +363,11 @@
     // ── Initialization ──────────────────────────────────────────
 
     init() {
+      // A page opened without a network gets no "offline" event.
+      if (navigator.onLine === false) {
+        this._offline = true;
+        this._setConnection('offline');
+      }
       this.connectWebSocket();
       this._startVisibilityObserver();
       this.discoverIslands();
@@ -550,6 +569,8 @@
       this.ws.onopen = () => {
         this.wsReady = true;
         this._reconnectAttempts = 0;
+        this._serverClosed = false;
+        this._setConnection('connected');
 
         // (Re-)register every live island, with its current state and
         // channel, then replay what was queued while disconnected. Queued
@@ -591,6 +612,9 @@
         this.wsReady = false;
         if (!event.wasClean) {
           this._scheduleReconnect();
+        } else {
+          this._serverClosed = true;
+          this._setConnection('closed');
         }
       };
 
@@ -692,6 +716,7 @@
      * Schedule reconnection with exponential backoff and jitter.
      */
     _scheduleReconnect() {
+      this._setConnection('reconnecting');
       if (this._reconnectTimer) return;
 
       const base = Math.min(
@@ -706,6 +731,46 @@
         this._reconnectTimer = null;
         this.connectWebSocket();
       }, delay);
+    }
+
+    /**
+     * Drop the current socket, whatever its state, and open a new one now.
+     * Does nothing after the server has closed the socket cleanly.
+     */
+    _reconnectNow() {
+      if (this._serverClosed) {
+        this._setConnection('closed');
+        return;
+      }
+      if (this._reconnectTimer) {
+        clearTimeout(this._reconnectTimer);
+        this._reconnectTimer = null;
+      }
+      this._reconnectAttempts = 0;
+      this._hiddenSince = null;
+
+      const old = this.ws;
+      if (old) {
+        // Handlers first, so closing it cannot schedule a second reconnect.
+        old.onopen = old.onmessage = old.onclose = old.onerror = null;
+        old.close();
+      }
+      this.wsReady = false;
+      this._setConnection('reconnecting');
+      this.connectWebSocket();
+    }
+
+    /**
+     * Publish the connection state. "offline" wins over "reconnecting" and
+     * "closed" until the browser reports "online".
+     * @param {'connected'|'offline'|'reconnecting'|'closed'} state
+     */
+    _setConnection(state) {
+      if (this._offline && state !== 'connected') state = 'offline';
+      if (state === this._connection) return;
+      this._connection = state;
+      document.documentElement.setAttribute('data-bastion-connection', state);
+      document.dispatchEvent(new CustomEvent('bastion:connection', { detail: { state } }));
     }
 
     /**
@@ -820,6 +885,38 @@
      * Supports both new data-on-* attributes and legacy data-msg* attributes.
      */
     bindGlobalEvents() {
+      // ── Network and page lifecycle ────────────────────────────
+      window.addEventListener('offline', () => {
+        this._offline = true;
+        this._setConnection('offline');
+      });
+      window.addEventListener('online', () => {
+        this._offline = false;
+        this._reconnectNow();
+      });
+      if (document.visibilityState === 'hidden') this._hiddenSince = Date.now();
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') {
+          this._hiddenSince = Date.now();
+          return;
+        }
+        const stale = this._hiddenSince !== null &&
+          Date.now() - this._hiddenSince >= STALE_HIDDEN_MS;
+        this._hiddenSince = null;
+        // A socket that is already connecting is left to finish.
+        const down = !this.ws || this.ws.readyState > WebSocket.OPEN;
+        if (stale || down) this._reconnectNow();
+      });
+      window.addEventListener('pageshow', (e) => {
+        if (!e.persisted) return;
+        // Restored from the back/forward cache: the browser may have closed
+        // the socket itself, so even a clean close is not final here.
+        this._serverClosed = false;
+        // Nor did the page see "online" or "offline" while it was there.
+        this._offline = navigator.onLine === false;
+        this._reconnectNow();
+      });
+
       // ── Click ─────────────────────────────────────────────────
       document.addEventListener('click', (e) => {
         // New style: data-on-click

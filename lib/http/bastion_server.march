@@ -18,6 +18,7 @@ mod BastionServer do
   import Router
   import Bastion
   alias Bastion.Session as Session
+  import Bastion.Pwa
   alias Bastion.WsLimit as WsLimit
 
   doc """
@@ -167,6 +168,8 @@ mod BastionServer do
   --
   -- Built-in hook keys:
   --   "session_commit" — flushes the session cookie via Session.commit_from_conn
+  --
+  -- Bastion.Pwa.seal runs after all hooks, so it judges the finished response.
 
   -- Calls the plug, catching a panic: the request gets a 500 (the error
   -- overlay in dev), a ["bastion", "endpoint", "exception"] telemetry event
@@ -176,10 +179,15 @@ mod BastionServer do
     Bastion.ErrorOverlay.call_rescued(plug, conn)
   end
 
-  pfn run_after_send(conn : Conn) : Conn do
-    List.fold_left(Conn.after_send_hooks(conn), conn, fn (acc, hook_key) ->
+  doc """
+  Finish a response before it is written: run the conn's after-send hooks,
+  then Bastion.Pwa.seal.  The server calls this for every request.
+  """
+  fn run_after_send(conn : Conn needs c) : (Conn needs c) needs c do
+    let finished = List.fold_left(Conn.after_send_hooks(conn), conn, fn (acc, hook_key) ->
       dispatch_hook(acc, hook_key)
     )
+    Bastion.Pwa.seal(finished)
   end
 
   pfn dispatch_hook(conn : Conn, hook_key : String) : Conn do

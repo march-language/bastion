@@ -509,3 +509,253 @@ test.describe('Island lifecycle', () => {
     expect(state).toEqual({ count: 0 });
   });
 });
+
+// ── 5. Connection state and prompt reconnect ───────────────────────────────
+//
+// Visibility, pageshow, online and offline cannot be produced for real here,
+// so the tests dispatch those events from the page.
+
+/**
+ * Records every socket the runtime opens, the frames written to each, and
+ * every bastion:connection event.
+ */
+const connectionProbeScript = `
+(() => {
+  window.__sockets = [];
+  window.__states = [];
+  const Native = window.WebSocket;
+  window.WebSocket = class extends Native {
+    constructor(url) {
+      super(url);
+      this.frames = [];
+      window.__sockets.push(this);
+    }
+    send(data) {
+      this.frames.push(data);
+      super.send(data);
+    }
+  };
+  document.addEventListener('bastion:connection', e => window.__states.push(e.detail.state));
+})();
+`;
+
+test.describe('Connection state and prompt reconnect', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(wasmMockScript);
+    await page.addInitScript(connectionProbeScript);
+  });
+
+  const html = (page: Page) => page.locator('html');
+  const states = (page: Page) => page.evaluate(() => (window as any).__states as string[]);
+  const socketCount = (page: Page) => page.evaluate(() => (window as any).__sockets.length as number);
+  const openSocketCount = (page: Page) => page.evaluate(
+    () => (window as any).__sockets.filter((s: WebSocket) => s.readyState === WebSocket.OPEN).length as number
+  );
+
+  async function openPage(page: Page) {
+    await page.goto('/reconnect');
+    await expect(html(page)).toHaveAttribute('data-bastion-connection', 'connected');
+    await page.waitForFunction(() => {
+      const m = (window as any).__bastionIslands;
+      return [...m.instances.values()].some((i: any) => i.wasmModule);
+    });
+  }
+
+  /** Force an unclean close with a retry that is about 30 s away. */
+  async function dropWithLongBackoff(page: Page) {
+    await page.evaluate(() => { (window as any).__bastionIslands._reconnectAttempts = 10; });
+    await forceCloseWs(page);
+    await expect(html(page)).toHaveAttribute('data-bastion-connection', 'reconnecting');
+  }
+
+  /** The socket has been replaced once, and only the new one is open. */
+  async function expectReplaced(page: Page) {
+    await expect.poll(() => socketCount(page)).toBe(2);
+    await expect(html(page)).toHaveAttribute('data-bastion-connection', 'connected');
+    await expect.poll(() => openSocketCount(page)).toBe(1);
+  }
+
+  const dispatchVisibility = (page: Page, hiddenForMs: number) => page.evaluate(ms => {
+    (window as any).__bastionIslands._hiddenSince = Date.now() - ms;
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, hiddenForMs);
+
+  test('a forced close and the reconnect each fire one event', async ({ page }) => {
+    await openPage(page);
+    expect(await states(page)).toEqual(['connected']);
+
+    await forceCloseWs(page);
+    await expect.poll(() => states(page)).toEqual(['connected', 'reconnecting', 'connected']);
+    await expect(html(page)).toHaveAttribute('data-bastion-connection', 'connected');
+  });
+
+  test('a failed retry does not fire a second reconnecting event', async ({ page }) => {
+    await openPage(page);
+    // The first retry cannot create a socket; the one after it can.
+    await page.evaluate(() => {
+      const Probe = window.WebSocket;
+      window.WebSocket = class {
+        constructor() {
+          window.WebSocket = Probe;
+          throw new Error('no network');
+        }
+      } as any;
+    });
+    await forceCloseWs(page);
+
+    await expect.poll(() => states(page), { timeout: 10000 })
+      .toEqual(['connected', 'reconnecting', 'connected']);
+    expect(await socketCount(page)).toBe(2);
+  });
+
+  test('online reconnects at once when the retry is far off', async ({ page }) => {
+    await openPage(page);
+    await dropWithLongBackoff(page);
+
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await waitForWsReady(page, 1000);
+    await expect(html(page)).toHaveAttribute('data-bastion-connection', 'connected');
+    expect(await page.evaluate(() => (window as any).__bastionIslands._reconnectTimer)).toBeNull();
+  });
+
+  test('becoming visible reconnects at once when the retry is far off', async ({ page }) => {
+    await openPage(page);
+    await dropWithLongBackoff(page);
+
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await waitForWsReady(page, 1000);
+    await expect(html(page)).toHaveAttribute('data-bastion-connection', 'connected');
+  });
+
+  test('online replaces an open socket and keeps island state', async ({ page }) => {
+    await openPage(page);
+    await page.getByTestId('inc').click();
+    await page.getByTestId('inc').click();
+    await expect(page.getByTestId('count')).toHaveText('2');
+
+    // The click lands while the new socket is still connecting.
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('online'));
+      (document.querySelector('[data-testid="inc"]') as HTMLElement).click();
+    });
+
+    await expectReplaced(page);
+    await expect(page.getByTestId('count')).toHaveText('3');
+    expect(await getPendingCount(page)).toBe(0);
+    const frames: string = await page.evaluate(() => (window as any).__sockets[1].frames.join('\n'));
+    expect(frames).toContain('"type":"init"');
+    expect(frames).toContain('"type":"msg"');
+
+    // The old socket's close handler was removed: no retry, no 'closed'.
+    await page.waitForTimeout(1000);
+    expect(await socketCount(page)).toBe(2);
+    expect(await states(page)).toEqual(['connected', 'reconnecting', 'connected']);
+  });
+
+  test('becoming visible keeps the socket after less than 30 s hidden', async ({ page }) => {
+    await openPage(page);
+    await dispatchVisibility(page, 29_000);
+    expect(await socketCount(page)).toBe(1);
+  });
+
+  test('becoming visible replaces the socket after 30 s hidden', async ({ page }) => {
+    await openPage(page);
+    await dispatchVisibility(page, 30_000);
+    await expectReplaced(page);
+  });
+
+  test('the time the page was hidden is measured', async ({ page }) => {
+    await page.clock.install();
+    await openPage(page);
+    const setVisibility = (value: string) => page.evaluate(v => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => v });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, value);
+
+    await setVisibility('hidden');
+    await page.clock.fastForward(31_000);
+    expect(await socketCount(page)).toBe(1);
+    await setVisibility('visible');
+    await expectReplaced(page);
+  });
+
+  test('a page restored from the back/forward cache replaces the socket', async ({ page }) => {
+    await openPage(page);
+    await page.evaluate(() =>
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: false })));
+    expect(await socketCount(page)).toBe(1);
+
+    await page.evaluate(() =>
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+    await expectReplaced(page);
+  });
+
+  test('a restored page asks the browser again whether it is offline', async ({ page }) => {
+    await openPage(page);
+    // The network came back while the page was in the cache, so it saw no "online" event.
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('offline'));
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    });
+    await expectReplaced(page);
+    expect(await states(page)).toEqual(['connected', 'offline', 'reconnecting', 'connected']);
+
+    // And here it went away meanwhile.
+    await page.evaluate(() => {
+      Object.defineProperty(Navigator.prototype, 'onLine', { configurable: true, get: () => false });
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    });
+    await expect.poll(() => states(page))
+      .toEqual(['connected', 'offline', 'reconnecting', 'connected', 'offline', 'connected']);
+  });
+
+  test('offline wins over reconnecting until online', async ({ page }) => {
+    await openPage(page);
+    await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+    await expect(html(page)).toHaveAttribute('data-bastion-connection', 'offline');
+
+    // A retry that is far off, so the socket stays down while we look.
+    await page.evaluate(() => { (window as any).__bastionIslands._reconnectAttempts = 10; });
+    await forceCloseWs(page);
+    await waitForWsDisconnected(page);
+    await expect(html(page)).toHaveAttribute('data-bastion-connection', 'offline');
+    expect(await states(page)).toEqual(['connected', 'offline']);
+
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await expect(html(page)).toHaveAttribute('data-bastion-connection', 'connected');
+    expect(await states(page)).toEqual(['connected', 'offline', 'reconnecting', 'connected']);
+  });
+
+  test('a page loaded while the browser is offline says so', async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(Navigator.prototype, 'onLine', { configurable: true, get: () => false });
+      // No socket can open without a network.
+      window.WebSocket = class { constructor() { throw new Error('offline'); } } as any;
+    });
+    await page.goto('/reconnect');
+    await expect(html(page)).toHaveAttribute('data-bastion-connection', 'offline');
+    expect(await states(page)).toEqual(['offline']);
+  });
+
+  test('a clean close by the server is final until the page is restored', async ({ page }) => {
+    await openPage(page);
+    await page.evaluate(() => fetch('/admin/close-ws-clean'));
+    await expect(html(page)).toHaveAttribute('data-bastion-connection', 'closed');
+
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await dispatchVisibility(page, 60_000);
+    await page.waitForTimeout(1000);
+    expect(await socketCount(page)).toBe(1);
+    expect(await states(page)).toEqual(['connected', 'closed']);
+
+    // offline still wins over closed, and online gives it back.
+    await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+    await expect(html(page)).toHaveAttribute('data-bastion-connection', 'offline');
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await expect(html(page)).toHaveAttribute('data-bastion-connection', 'closed');
+
+    await page.evaluate(() =>
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+    await expectReplaced(page);
+  });
+});

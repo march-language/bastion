@@ -55,6 +55,9 @@ mod Bastion.Session do
   -- Assigns key that marks the session as modified (needs re-commit).
   let dirty_assign  = "_session_dirty"
 
+  -- Assigns key that records that the session was cleared on this request.
+  let cleared_assign = "_session_cleared"
+
   -- Cookie name.
   let cookie_name   = "_session"
 
@@ -102,6 +105,15 @@ mod Bastion.Session do
     find_session_key(String.split(data, ";"), key)
   end
 
+  doc """
+  True if no session was loaded or the session holds no data.
+
+      Session.is_empty(conn)   -- false once a user is signed in
+  """
+  fn is_empty(conn : Conn needs c) : Bool do
+    String.is_empty(session_data(conn))
+  end
+
   -- ── Writing ───────────────────────────────────────────────────────────────
 
   doc """
@@ -141,8 +153,32 @@ mod Bastion.Session do
   """
   fn clear(conn : Conn needs c) : (Conn needs c) needs c do
     conn
+    |> rotate()
+    |> HttpServer.assign(cleared_assign, "1")
+  end
+
+  doc """
+  Start a new, empty session for a visitor who stays signed in.
+
+  Like clear/1, but was_cleared/1 stays false, so nothing takes it for a
+  sign-out.
+
+      conn |> Session.rotate() |> Session.put("user_id", user_id)
+  """
+  fn rotate(conn : Conn needs c) : (Conn needs c) needs c do
+    conn
     |> HttpServer.assign(data_assign, "")
     |> mark_dirty()
+  end
+
+  doc """
+  True if clear/1 was called on this request, also when something was put in
+  the session afterwards.
+
+      Session.was_cleared(conn)   -- true in the response to a sign-out
+  """
+  fn was_cleared(conn : Conn needs c) : Bool do
+    HttpServer.get_assign(conn, cleared_assign) != None
   end
 
   -- ── Committing ────────────────────────────────────────────────────────────
@@ -166,22 +202,29 @@ mod Bastion.Session do
         Some(v) -> [("Max-Age", v)]
         None    -> []
         end
-      -- Secure is env-gated per specs/cookies.md: on in prod (cookies must
-      -- only travel over HTTPS), off in dev/test so plain-HTTP localhost
-      -- development keeps working.
-      -- A refused env read counts as prod: Secure is the safe default.
-      let is_prod = match Config.is_prod() do
-        Ok(p)  -> p
-        Err(_) -> true
-        end
-      let secure = if is_prod do [("Secure", "")] else [] end
       let opts = List.append(
-        List.append([("Path", "/"), ("HttpOnly", ""), ("SameSite", "Lax")], secure),
+        List.append([("Path", "/"), ("HttpOnly", ""), ("SameSite", "Lax")], secure_attribute()),
         max_age
       )
       Conn.put_resp_cookie(conn, cookie_name, signed, opts)
     end
     end
+  end
+
+  doc """
+  The Secure attribute for a cookie, as an option for Conn.put_resp_cookie, or
+  none in development and test.
+  """
+  fn secure_attribute() : List((String, String)) do
+    -- Secure is env-gated per specs/cookies.md: on in prod (cookies must
+    -- only travel over HTTPS), off in dev/test so plain-HTTP localhost
+    -- development keeps working.
+    -- A refused env read counts as prod: Secure is the safe default.
+    let is_prod = match Config.is_prod() do
+      Ok(p)  -> p
+      Err(_) -> true
+      end
+    if is_prod do [("Secure", "")] else [] end
   end
 
   doc """

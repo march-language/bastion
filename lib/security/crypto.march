@@ -82,14 +82,11 @@ mod Bastion.Crypto do
 
   pfn hex_char_val(c) do
     let code = char_to_int(c)
-    if code >= 48 && code <= 57 do
-      code - 48
-    else
-      if code >= 97 && code <= 102 do
-        code - 87
-      else
-        if code >= 65 && code <= 70 do code - 55 else -1 end
-      end
+    match do
+      code >= 48 && code <= 57 -> code - 48
+      code >= 97 && code <= 102 -> code - 87
+      code >= 65 && code <= 70 -> code - 55
+      _ -> -1
     end
   end
 
@@ -128,10 +125,11 @@ mod Bastion.Crypto do
     let s2 = String.replace_all(s1, "_", "/")
     let len = string_byte_length(s2)
     let rem = len % 4
-    if rem == 0 do
-      s2
-    else
-      if rem == 2 do s2 ++ "==" else if rem == 3 do s2 ++ "=" else s2 end end
+    match do
+      rem == 0 -> s2
+      rem == 2 -> s2 ++ "=="
+      rem == 3 -> s2 ++ "="
+      _ -> s2
     end
   end
 

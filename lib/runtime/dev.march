@@ -72,16 +72,14 @@ mod Bastion.Dev do
   """
   fn live_reload(conn) do
     let path = HttpServer.path(conn)
-    if path == reload_ws_path do
-      -- Upgrade to WebSocket and hold the connection alive.
-      -- The dev server restart kills this process, dropping all connections.
-      -- The browser JS detects the drop and reloads.
-      WebSocket.upgrade(conn, fn ws -> reload_ws_loop(ws))
-    else if path == reload_js_path do
-      serve_reload_js(conn)
-    else
-      conn
-    end
+    match do
+      path == reload_ws_path ->
+        -- Upgrade to WebSocket and hold the connection alive.
+        -- The dev server restart kills this process, dropping all connections.
+        -- The browser JS detects the drop and reloads.
+        WebSocket.upgrade(conn, fn ws -> reload_ws_loop(ws))
+      path == reload_js_path -> serve_reload_js(conn)
+      _ -> conn
     end
   end
 
@@ -262,11 +260,11 @@ mod Bastion.Dev do
   pfn render_recent(entries : List(Bastion.Metrics.RequestEntry)) : String do
     let reversed = List.reverse(entries)
     let rows     = List.map(reversed, fn e -> do
-      let status_class = if e.status >= 500 do "status-err"
-                         else if e.status >= 400 do "status-red"
-                         else "status-ok"
-                         end
-                         end
+      let status_class = match do
+        e.status >= 500 -> "status-err"
+        e.status >= 400 -> "status-red"
+        _ -> "status-ok"
+      end
       let dur = if e.duration == 0 do "—" else String.from_int(e.duration) ++ "ms" end
       "<tr>" ++
       "<td class='method'>" ++ html_escape(e.method) ++ "</td>" ++

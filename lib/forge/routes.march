@@ -126,10 +126,9 @@ end
 
 pfn segments_of_cons_loop(s, acc) do
   let s2 = String.trim(s)
-  if s2 == "Nil" || String.is_empty(s2) do
-    acc
-  else
-    if String.starts_with(s2, "Cons(") do
+  match do
+    s2 == "Nil" || String.is_empty(s2) -> acc
+    String.starts_with(s2, "Cons(") ->
       let inner = String.slice_bytes(s2, 5, String.byte_size(s2) - 5)
       match find_balanced_comma(inner, 0, 0) do
       None -> acc
@@ -144,9 +143,7 @@ pfn segments_of_cons_loop(s, acc) do
         end
         segments_of_cons_loop(tail, Cons(segment_of_token(head), acc))
       end
-    else
-      acc
-    end
+    _ -> acc
   end
 end
 
@@ -156,55 +153,45 @@ pfn find_balanced_comma(s, pos, depth) do
   if pos >= n do None
   else
     let c = String.slice_bytes(s, pos, 1)
-    if c == "(" || c == "[" do
-      find_balanced_comma(s, pos + 1, depth + 1)
-    else
-      if c == ")" || c == "]" do
-        find_balanced_comma(s, pos + 1, depth - 1)
-      else
-        if c == "," && depth == 0 do
-          Some(pos)
-        else
-          find_balanced_comma(s, pos + 1, depth)
-        end
-      end
+    match do
+      c == "(" || c == "[" -> find_balanced_comma(s, pos + 1, depth + 1)
+      c == ")" || c == "]" -> find_balanced_comma(s, pos + 1, depth - 1)
+      c == "," && depth == 0 -> Some(pos)
+      _ -> find_balanced_comma(s, pos + 1, depth)
     end
   end
 end
 
 pfn path_of_list_literal(s) do
   let s2 = String.trim(s)
-  if s2 == "Nil" do
-    "/"
-  else
-    if String.starts_with(s2, "Cons(") do
-    "/" ++ String.join(segments_of_cons(s2), "/")
-    else
-    -- bracket form [...]
-    let inner = if String.byte_size(s2) >= 2
-                   && String.starts_with(s2, "[")
-                   && String.ends_with(s2, "]") do
-      String.trim(String.slice_bytes(s2, 1, String.byte_size(s2) - 2))
-    else
-      s2
-    end
-    if String.is_empty(inner) do "/"
-    else
-      let parts = String.split(inner, ",")
-      let segs = List.map(parts, fn p -> do
-        let p2 = String.trim(p)
-        let len = String.byte_size(p2)
-        if len >= 2
-           && String.starts_with(p2, "\"")
-           && String.ends_with(p2, "\"") do
-          String.slice_bytes(p2, 1, len - 2)
-        else
-          ":" ++ p2
-        end
-      end)
-      "/" ++ String.join(segs, "/")
-    end
-    end
+  match do
+    s2 == "Nil" -> "/"
+    String.starts_with(s2, "Cons(") -> "/" ++ String.join(segments_of_cons(s2), "/")
+    _ ->
+      -- bracket form [...]
+      let inner = if String.byte_size(s2) >= 2
+                     && String.starts_with(s2, "[")
+                     && String.ends_with(s2, "]") do
+        String.trim(String.slice_bytes(s2, 1, String.byte_size(s2) - 2))
+      else
+        s2
+      end
+      if String.is_empty(inner) do "/"
+      else
+        let parts = String.split(inner, ",")
+        let segs = List.map(parts, fn p -> do
+          let p2 = String.trim(p)
+          let len = String.byte_size(p2)
+          if len >= 2
+             && String.starts_with(p2, "\"")
+             && String.ends_with(p2, "\"") do
+            String.slice_bytes(p2, 1, len - 2)
+          else
+            ":" ++ p2
+          end
+        end)
+        "/" ++ String.join(segs, "/")
+      end
   end
 end
 

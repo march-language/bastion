@@ -1,6 +1,6 @@
 # Bastion: Feature Status
 
-**Updated**: 2026-07-05
+**Updated**: 2026-12-22
 
 This document tracks the implementation status of every Bastion feature area. Use it to understand what's ready, what's specced but not built, and what's deferred to later phases. The `Notes` column lists the actual public API of each module — verified against `lib/` source, not the specs.
 
@@ -52,6 +52,18 @@ These features have corresponding code in `lib/` and are usable today (within th
 | `~H` templates | `desugar.ml` (March compiler), `forge/lower.march` | `~H` sigils lower in any `.march` file; component system (`<.Component>`, named slots) in the lowering pass |
 | `.march.html` template files | `forge/lower.march`, `span_remap.ml` | `.march.html` → `.march` + span map; registered as the `bastion lower` preprocessor in `forge.toml`; error line remapping via `span_remap.ml` |
 
+### Offline support (PWA)
+
+See [pwa.md](pwa.md). Not yet checked on real phones.
+
+| Feature | Files | Notes |
+|---------|-------|-------|
+| Manifest, service worker, offline page | `pwa.march` | `Bastion.Pwa`: `config`, `with_colors`/`_icon`/`_start_url`/`_precache`/`_assets_url`/`_offline_path`/`_max_age`/`_enabled`, `plug`, `head_tags`, `manifest_json`, `worker_js` |
+| Which pages may be saved | `pwa.march` | `cacheable`/`cacheable_trusted` ask; `seal` alone sends `Bastion-Offline: cache` |
+| Clearing saved pages at sign-out | `pwa.march`, `priv/march/bastion_pwa.march` | After `Session.clear` or `clear_saved`, `seal` sends the cookie `bastion_pwa_clear` |
+| Worker and form rules | `pwa_rules.march`, `form_rules.march`, `priv/march/` | Pure March decisions, compiled into `priv/js/bastion-sw.js`, `bastion-pwa.js` and `form-enhance.js` by `scripts/build_march_js.py` |
+| Forms that keep their input | `form_rules.march`, `island_assets.march` | A failed or 5xx submit is never sent again; `bastion:form-error`; served at `/_bastion/form-enhance.js` |
+
 ### Security
 
 | Feature | Files | Notes |
@@ -77,7 +89,7 @@ These features have corresponding code in `lib/` and are usable today (within th
 | Island scoped CSS | `island_css.march` | `scope_css`/`attribute_for`/`attr_name`/`to_kebab` — CSS scoping only (asset serving is in `island_assets.march`) |
 | Island WebSocket glue | `island_socket.march` | `SocketConfig` + `IslandHandler` registry: `register`(`_with_dataflow`/`_with_merge`/`_with_child_handler`/`_with_event_handler`/`_full`), `find_handler`, `plug/2`, `process_msg_for_test`; server↔island message loop |
 | Island server push | `island_server.march` | `Bastion.IslandServer`: `push/2`, `push_from/3` (excludes a named subscription), `push_from_handle/2`, `subscriber_count/1`, `has_subscribers/1` — broadcast state updates to connected Server-mode islands via `PubSub`; one push frame per (topic, module), rendered once on the caller |
-| Island JS runtime | `priv/js/march-islands.js`, `wasm-bridge.js`, `form-enhance.js` | Hydration strategies (`lazy`/`idle`/`interaction`/`on-visible`); `window.Bastion.getIsland(name)` handle (`.send`/`.getState`/`.all`/`.count`) + `onDispatch`; WASM msg fast path via `march_island_msg_from_name`; JS handle table; `data-enhance` form interception |
+| Island JS runtime | `priv/js/march-islands.js`, `wasm-bridge.js`, `form-enhance.js` | Hydration strategies (`lazy`/`idle`/`interaction`/`on-visible`); `window.Bastion.getIsland(name)` handle (`.send`/`.getState`/`.all`/`.count`) + `onDispatch`; WASM msg fast path via `march_island_msg_from_name`; JS handle table; `data-enhance` form interception; reconnects on `online`, tab return and back/forward restore, with the state in `<html data-bastion-connection>` and `bastion:connection` |
 | Cmd (WASM → JS effects) | `cmd.march`, `priv/js/*.js` | `Bastion.Cmd` + `none`/`batch`/`http_get`/`http_post`/`after`/`every`/`focus`/`blur`/`push_url`/`replace_url`/`store_local`/`load_local`/`remove_local`/`channel_push` + `is_none`/`map`; JS `executeCmd` runtime; `updateWithCmd()` reads `march_island_last_cmd` |
 
 ### Channels & PubSub

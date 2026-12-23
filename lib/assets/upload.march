@@ -235,26 +235,20 @@ mod Bastion.Upload do
   end
 
   pfn strip_leading_crlf(s : String) : String do
-    if String.starts_with(s, "\r\n") do
-      String.slice_bytes(s, 2, String.byte_size(s) - 2)
-    else if String.starts_with(s, "\n") do
-      String.slice_bytes(s, 1, String.byte_size(s) - 1)
-    else
-      s
-    end
+    match do
+      String.starts_with(s, "\r\n") -> String.slice_bytes(s, 2, String.byte_size(s) - 2)
+      String.starts_with(s, "\n") -> String.slice_bytes(s, 1, String.byte_size(s) - 1)
+      _ -> s
     end
   end
 
   -- Strip trailing \r\n from part body
   pfn strip_trailing_crlf(s : String) : String do
     let sz = String.byte_size(s)
-    if sz >= 2 && String.slice_bytes(s, sz - 2, 2) == "\r\n" do
-      String.slice_bytes(s, 0, sz - 2)
-    else if sz >= 1 && String.slice_bytes(s, sz - 1, 1) == "\n" do
-      String.slice_bytes(s, 0, sz - 1)
-    else
-      s
-    end
+    match do
+      sz >= 2 && String.slice_bytes(s, sz - 2, 2) == "\r\n" -> String.slice_bytes(s, 0, sz - 2)
+      sz >= 1 && String.slice_bytes(s, sz - 1, 1) == "\n" -> String.slice_bytes(s, 0, sz - 1)
+      _ -> s
     end
   end
 
@@ -278,23 +272,19 @@ mod Bastion.Upload do
     Some(fname) ->
       -- File upload
       let size = String.byte_size(part_body)
-      if n_files >= opts.max_files do
-        Err(TooManyFiles(n_files + 1))
-      else if size > opts.max_file_size do
-        Err(FileTooLarge(fname, size))
-      else if !type_allowed(part_ct, opts.allowed_types) do
-        Err(DisallowedType(fname, part_ct))
-      else
-        let uf = {
-          field_name: name,
-          filename: fname,
-          content_type: part_ct,
-          content: part_body,
-          size: size
-        }
-        collect_parts(remaining, opts, Cons(uf, files), fields, n_files + 1)
-      end
-      end
+      match do
+        n_files >= opts.max_files -> Err(TooManyFiles(n_files + 1))
+        size > opts.max_file_size -> Err(FileTooLarge(fname, size))
+        (!type_allowed(part_ct, opts.allowed_types)) -> Err(DisallowedType(fname, part_ct))
+        _ ->
+          let uf = {
+            field_name: name,
+            filename: fname,
+            content_type: part_ct,
+            content: part_body,
+            size: size
+          }
+          collect_parts(remaining, opts, Cons(uf, files), fields, n_files + 1)
       end
     None ->
       -- Text field

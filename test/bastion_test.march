@@ -185,7 +185,7 @@ end
 
   fn test_fingerprinted_component_name() : Unit do
     Bastion.Test.assert_true(
-      Static.looks_fingerprinted("search-bar-e5f6g7h8.css"),
+      Static.looks_fingerprinted("search-bar-e5f6a7b8.css"),
       "multi-word name with 8-char hash"
     )
   end
@@ -465,28 +465,52 @@ end
 
   -- ── IslandAssets.wasm_cache_control ───────────────────────────────
 
-  fn test_wasm_immutable_for_8char_hash() : Unit do
-    Bastion.Test.assert_eq_str(
-      IslandAssets.wasm_cache_control("counter-a1b2c3d4.wasm"),
-      "public, max-age=31536000, immutable",
-      "8-char hash → immutable"
-    )
-  end
+  -- `forge test` runs only `test` blocks, so these are written as such.
+  describe "IslandAssets.wasm_cache_control fingerprint rule" do
+    test "a content hash is cached as immutable" do
+      Bastion.Test.assert_eq_str(
+        IslandAssets.wasm_cache_control("counter-a1b2c3d4.wasm"),
+        "public, max-age=31536000, immutable",
+        "8-char hash → immutable"
+      )
+    end
+    test "a name without a hash is cached briefly" do
+      Bastion.Test.assert_eq_str(
+        IslandAssets.wasm_cache_control("counter.wasm"),
+        "public, max-age=60",
+        "no hash → short cache (dev)"
+      )
+    end
+    test "a short suffix is not a content hash" do
+      Bastion.Test.assert_eq_str(
+        IslandAssets.wasm_cache_control("search-bar-v1.wasm"),
+        "public, max-age=60",
+        "short non-hash suffix → short cache"
+      )
+    end
+    test "an 8-letter word is not a content hash" do
+      Bastion.Test.assert_eq_str(
+        IslandAssets.wasm_cache_control("counter-settings.wasm"),
+        "public, max-age=60",
+        "'settings' is not hex → short cache"
+      )
+    end
 
-  fn test_wasm_short_for_unhashed() : Unit do
-    Bastion.Test.assert_eq_str(
-      IslandAssets.wasm_cache_control("counter.wasm"),
-      "public, max-age=60",
-      "no hash → short cache (dev)"
-    )
-  end
+    test "8 letters outside a-f are not a content hash" do
+      Bastion.Test.assert_eq_str(
+        IslandAssets.wasm_cache_control("counter-ABCDEFGH.wasm"),
+        "public, max-age=60",
+        "G and H are not hex → short cache"
+      )
+    end
 
-  fn test_wasm_short_for_dev_short_hash() : Unit do
-    Bastion.Test.assert_eq_str(
-      IslandAssets.wasm_cache_control("search-bar-v1.wasm"),
-      "public, max-age=60",
-      "short non-hash suffix → short cache"
-    )
+    test "uppercase hex digits are a content hash" do
+      Bastion.Test.assert_eq_str(
+        IslandAssets.wasm_cache_control("counter-A1B2C3D4.wasm"),
+        "public, max-age=31536000, immutable",
+        "uppercase hex, as Static.looks_fingerprinted accepts → immutable"
+      )
+    end
   end
 
   -- ── ErrorView ─────────────────────────────────────────────────────
@@ -1832,6 +1856,18 @@ describe "Static precompressed files" do
 end
 
 describe "Static caching" do
+  test "only a name that ends in 8 hex digits is immutable" do
+    let root = static_dir("fingerprints")
+    let plug = Static.serve(root)
+    let cache_control = fn name ->
+      let _ = File.write(root ++ "/" ++ name, "x")
+      static_header(static_get(plug, "/" ++ name, []), "cache-control")
+    let is_immutable = fn name -> cache_control(name) == "public, max-age=31536000, immutable"
+    let is_short = fn name -> cache_control(name) == "public, max-age=3600"
+    assert List.all(["app-1a2b3c4d.css", "app-1A2B3C4D.css", "search-bar-00000000.js"], is_immutable)
+    assert List.all(["site-settings.css", "cart-checkout.js", "user-download.js", "app-1a2b3c4g.css",
+      "app-1a2b3c4.css", "app-1a2b3c4d5.css", "1a2b3c4d.css"], is_short)
+  end
   test "answers 304 to the current ETag and 200 once the file changes" do
     let root = static_dir("cond")
     let _ = File.write(root ++ "/a.txt", "one")
@@ -2003,6 +2039,17 @@ describe "Cors.allow origin format validation" do
   end
 end
 
+describe "Session.was_cleared" do
+  test "is true once the session was cleared, whatever is put in it later" do
+    let conn = BSession.put(BSession.load(make_get("/"), "test_secret_key_base"), "user_id", "42")
+    assert !BSession.was_cleared(conn)
+    assert !BSession.was_cleared(BSession.delete(conn, "user_id"))
+    let cleared = BSession.clear(conn)
+    assert BSession.was_cleared(cleared)
+    assert BSession.was_cleared(BSession.put(cleared, "flash", "Signed out"))
+  end
+end
+
 describe "Session signed-cookie validation" do
   test "cookie without dot separator yields empty session" do
     let conn = make_conn(:get, "/", "",
@@ -2102,9 +2149,6 @@ end
     test_wrap_with_css_has_data_attr()
     test_wrap_with_css_escapes_double_quotes()
     test_wrap_eager_with_css_convenience()
-    test_wasm_immutable_for_8char_hash()
-    test_wasm_short_for_unhashed()
-    test_wasm_short_for_dev_short_hash()
     println("All BastionTest tests passed.")
     ()
   end

@@ -7,6 +7,7 @@ mod TestIslandAssetsUrl do
 
   import HttpServer
   import IslandAssets
+  import IslandRuntimeJs
   import Bastion.Test.Conn
 
   pfn immutable() : String do
@@ -56,6 +57,17 @@ mod TestIslandAssetsUrl do
     test "the bare URL and a stale version are served for one hour" do
       assert cache_control_of("/_bastion/islands.js") == one_hour()
       assert cache_control_of("/_bastion/islands.js?v=00000000") == one_hour()
+    end
+  end
+
+  describe "IslandAssets.plug form-enhance.js" do
+    test "the route serves the form script for one hour" do
+      let serve = IslandAssets.plug(IslandAssets.default_config())
+      let served = serve(Bastion.Test.Conn.build_conn("GET", "/_bastion/form-enhance.js"))
+      assert Bastion.Test.Conn.resp_status(served) == 200
+      assert HttpServer.get_resp_header(served, "content-type") == Some("application/javascript")
+      assert HttpServer.get_resp_header(served, "cache-control") == Some(one_hour())
+      assert Bastion.Test.Conn.resp_body(served) == IslandRuntimeJs.form_enhance()
     end
   end
 

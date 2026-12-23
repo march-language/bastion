@@ -114,6 +114,14 @@ jobs:
       - name: Build
         run: forge build
 
+      # priv/js/bastion-sw.js, bastion-pwa.js and form-enhance.js are compiled from
+      # March and committed. The second command compares what the service worker
+      # does with a reference worker; it needs only Node.
+      - name: Check the browser scripts against their March source and the reference
+        run: |
+          python3 scripts/build_march_js.py --check
+          npm --prefix e2e run test:sw
+
       - name: Check an app that configures logging
         run: march check ci/logger_app.march lib/observability/logger.march
 
@@ -171,12 +179,12 @@ jobs:
           cache: npm
           cache-dependency-path: e2e/package-lock.json
 
-      - name: Test generated Bastion islands in Chromium
+      - name: Test a generated Bastion app in Chromium and WebKit
         if: runner.os == 'Linux'
         working-directory: e2e
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld
           npm ci
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps chromium webkit
           MARCH_WASM_CLANG=/usr/bin/clang npm run test:bastion

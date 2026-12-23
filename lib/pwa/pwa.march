@@ -1,0 +1,425 @@
+-- lib/pwa/pwa.march — Bastion.Pwa: opt-in offline (PWA) support.
+--
+-- A handler asks for a page to be saved by the service worker with
+-- cacheable/1 or cacheable_trusted/1, which only record an assign.  The
+-- decision is made by seal/1 on the finished response (BastionServer calls it
+-- after the after-send hooks, so it sees the session cookie).  seal/1 is the
+-- only code that sends "Bastion-Offline: cache".
+--
+-- When the session was cleared, seal/1 sends a cookie instead, on which the
+-- page script (priv/march/bastion_pwa.march) deletes the saved pages.
+--
+-- plug/1 serves the web manifest, the service worker, its registration script
+-- and the offline page:
+--
+--   HttpServer.new(4000)
+--   |> HttpServer.plug(Bastion.Pwa.plug(Bastion.Pwa.config("My App", "App")))
+
+mod Bastion.Pwa do
+  needs IO.FileRead
+  needs IO.Process
+  needs IO.Random
+
+  import Conn
+  needs IO.NetListen
+  import HttpServer
+  import Bastion.Etag
+  import Bastion.PwaRules
+  import Bastion.Session
+  import IslandRuntimeJs
+
+  let offline_assign = "_pwa_offline"
+  let on_assign = "_pwa_on"
+  let clear_assign = "_pwa_clear"
+  let offline_header = "bastion-offline"
+
+  ptype PwaFields = {
+    name        : String,
+    short_name  : String,
+    theme       : String,
+    background  : String,
+    icons       : List((String, String, String)),
+    start_url   : String,
+    precache    : List(String),
+    assets_url  : String,
+    offline     : String,
+    max_age     : Int,
+    enabled     : Bool
+  }
+
+  opaque type PwaConfig = PwaConfig(PwaFields)
+
+  -- ── Config ────────────────────────────────────────────────────────
+
+  doc """
+  The settings for an installable app with this name and short name.  The
+  other values have defaults; change them with the with_* functions.
+
+      Bastion.Pwa.config("My App", "App")
+      |> Bastion.Pwa.with_icon("/icon-192.png", "192x192", "image/png")
+  """
+  fn config(name : String, short_name : String) : PwaConfig do
+    PwaConfig({
+      name: name,
+      short_name: short_name,
+      theme: "#ffffff",
+      background: "#ffffff",
+      icons: Nil,
+      start_url: "/",
+      precache: Nil,
+      assets_url: "/assets",
+      offline: "/_bastion/offline",
+      max_age: 2592000,
+      enabled: true
+    })
+  end
+
+  pfn fields(cfg : PwaConfig) : PwaFields do
+    match cfg do
+    PwaConfig(f) -> f
+    end
+  end
+
+  doc "Set the theme and background colors (both default to \"#ffffff\")."
+  fn with_colors(cfg : PwaConfig, theme : String, background : String) : PwaConfig do
+    PwaConfig({ fields(cfg) with theme: theme, background: background })
+  end
+
+  doc "Add an icon to the manifest, after any added before."
+  fn with_icon(cfg : PwaConfig, src : String, sizes : String, mime : String) : PwaConfig do
+    let f = fields(cfg)
+    PwaConfig({ f with icons: List.append(f.icons, [(src, sizes, mime)]) })
+  end
+
+  doc "Set the URL the installed app opens at (default \"/\")."
+  fn with_start_url(cfg : PwaConfig, url : String) : PwaConfig do
+    PwaConfig({ fields(cfg) with start_url: url })
+  end
+
+  doc "Add URLs the service worker saves when it is installed."
+  fn with_precache(cfg : PwaConfig, urls : List(String)) : PwaConfig do
+    let f = fields(cfg)
+    PwaConfig({ f with precache: List.append(f.precache, urls) })
+  end
+
+  doc "Set the URL prefix of the app's built assets (default \"/assets\")."
+  fn with_assets_url(cfg : PwaConfig, prefix : String) : PwaConfig do
+    PwaConfig({ fields(cfg) with assets_url: prefix })
+  end
+
+  doc """
+  Set the page shown offline for a page that was never saved (default
+  "/_bastion/offline", the built-in page).  The app must serve any other path.
+  """
+  fn with_offline_path(cfg : PwaConfig, path : String) : PwaConfig do
+    PwaConfig({ fields(cfg) with offline: path })
+  end
+
+  doc """
+  Set for how many seconds a saved page may be shown (default 2592000, 30
+  days).  An older one is deleted.  With 0 or less no saved page is ever shown.
+  """
+  fn with_max_age(cfg : PwaConfig, seconds : Int) : PwaConfig do
+    PwaConfig({ fields(cfg) with max_age: seconds })
+  end
+
+  doc """
+  Turn offline support off (default on).  An installed service worker outlives
+  the deploy that shipped it, so keep the plug and pass false: /sw.js then
+  serves a worker that deletes Bastion's caches and unregisters itself.
+  """
+  fn with_enabled(cfg : PwaConfig, on : Bool) : PwaConfig do
+    PwaConfig({ fields(cfg) with enabled: on })
+  end
+
+  -- ── Generated files ───────────────────────────────────────────────
+
+  doc "The web app manifest, served at /manifest.webmanifest."
+  fn manifest_json(cfg : PwaConfig) : String do
+    let f = fields(cfg)
+    let icons = List.map(f.icons, fn icon -> icon_json(icon))
+    "{" ++ member("name", f.name)
+      ++ "," ++ member("short_name", f.short_name)
+      ++ "," ++ member("start_url", f.start_url)
+      ++ "," ++ member("scope", "/")
+      ++ "," ++ member("display", "standalone")
+      ++ "," ++ member("theme_color", f.theme)
+      ++ "," ++ member("background_color", f.background)
+      ++ ",\"icons\":[" ++ String.join(icons, ",") ++ "]}"
+  end
+
+  pfn member(key : String, value : String) : String do
+    Bastion.JsonEscape.quote(key) ++ ":" ++ Bastion.JsonEscape.quote(value)
+  end
+
+  pfn icon_json(icon : (String, String, String)) : String do
+    let (src, sizes, mime) = icon
+    "{" ++ member("src", src) ++ "," ++ member("sizes", sizes) ++ "," ++ member("type", mime) ++ "}"
+  end
+
+  doc """
+  The URLs of the files listed in an asset manifest, the text of
+  priv/static/assets/manifest.json: a flat JSON object of logical name to
+  fingerprinted file name.  Source maps are left out, and text that is not
+  such an object gives no URLs.
+
+      Bastion.Pwa.asset_urls("{\\"app.js\\":\\"app-1a2b.js\\"}", "/assets")
+      -- ["/assets/app-1a2b.js"]
+  """
+  fn asset_urls(manifest_text : String, assets_url : String) : List(String) do
+    match Json.parse(manifest_text) do
+    Ok(JsonValue.Object(entries)) ->
+      List.filter_map(entries, fn entry -> asset_url(entry, assets_url))
+    _ -> Nil
+    end
+  end
+
+  pfn asset_url(entry : (String, JsonValue), assets_url : String) : Option(String) do
+    let (_, value) = entry
+    match value do
+    JsonValue.Str(file) ->
+      if String.ends_with(file, ".map") do None else Some(assets_url ++ "/" ++ file) end
+    _ -> None
+    end
+  end
+
+  pfn precache_urls(f : PwaFields) : List(String) do
+    let assets = match Bastion.Fs.read("priv/static/assets/manifest.json") do
+      Ok(text) -> asset_urls(text, f.assets_url)
+      Err(_) -> Nil
+      end
+    Cons("/_bastion/pwa.js", List.append(f.precache, assets))
+  end
+
+  doc """
+  The service worker served at /sw.js: a line setting self.__BASTION_PWA,
+  then the bundled worker.  "version" changes when the offline path, the
+  maximum age, the precache list or the worker changes, so a browser installs
+  the new worker.  When disabled, the worker that removes itself.
+
+  Reads the asset manifest and hashes the worker on every call; plug/1 calls
+  it once.
+  """
+  fn worker_js(cfg : PwaConfig) : String do
+    let f = fields(cfg)
+    if f.enabled do
+      let urls = List.map(precache_urls(f), fn url -> Bastion.JsonEscape.quote(url))
+      let settings = member("offline", f.offline)
+        ++ ",\"maxAge\":" ++ int_to_string(f.max_age)
+        ++ ",\"precache\":[" ++ String.join(urls, ",") ++ "]"
+      let source = IslandRuntimeJs.bastion_sw()
+      let version = String.slice_bytes(Bastion.Crypto.sha256(settings ++ source), 0, 8)
+      "self.__BASTION_PWA = {" ++ member("version", version) ++ "," ++ settings ++ "};\n" ++ source
+    else
+      disabled_worker()
+    end
+  end
+
+  -- Has no fetch handler, so every request goes to the network.
+  pfn disabled_worker() : String do
+    "self.addEventListener(\"install\", () => self.skipWaiting());\n"
+      ++ "self.addEventListener(\"activate\", (event) => {\n"
+      ++ "  event.waitUntil(caches.keys()\n"
+      ++ "    .then((names) => Promise.all(names.filter((n) => n.startsWith(\"bastion-\")).map((n) => caches.delete(n))))\n"
+      ++ "    .then(() => self.registration.unregister()));\n"
+      ++ "});\n"
+  end
+
+  doc """
+  The tags for the layout's <head>: the manifest link, the theme color and the
+  script that registers the service worker.  Empty when disabled.
+  """
+  fn head_tags(cfg : PwaConfig) : String do
+    let f = fields(cfg)
+    if f.enabled do
+      "<link rel=\"manifest\" href=\"/manifest.webmanifest\">\n"
+        ++ "<meta name=\"theme-color\" content=\"" ++ Bastion.Html.escape(f.theme) ++ "\">\n"
+        ++ "<script src=\"/_bastion/pwa.js\" defer></script>"
+    else
+      ""
+    end
+  end
+
+  -- No inline style or script: the default CSP forbids them.
+  pfn offline_page(start_url : String) : String do
+    "<!DOCTYPE html>\n"
+      ++ "<html lang=\"en\">\n"
+      ++ "<head>\n"
+      ++ "<meta charset=\"utf-8\">\n"
+      ++ "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+      ++ "<title>You're offline</title>\n"
+      ++ "</head>\n"
+      ++ "<body>\n"
+      ++ "<h1>You're offline</h1>\n"
+      ++ "<p>This page hasn't been saved on this device. Check your connection and try again.</p>\n"
+      ++ "<p><a href=\"" ++ Bastion.Html.escape(start_url) ++ "\">Go to the start page</a></p>\n"
+      ++ "</body>\n"
+      ++ "</html>\n"
+  end
+
+  -- ── Plug ──────────────────────────────────────────────────────────
+
+  doc """
+  Build a Conn -> Conn plug that serves, for GET requests:
+
+    /manifest.webmanifest — the web app manifest
+    /sw.js                — the service worker (checked with the server on every use)
+    /_bastion/pwa.js      — the script that registers it
+    /_bastion/offline     — the built-in offline page
+
+  Other requests pass through, marked so that clearing the session also clears
+  the saved pages (see seal/1).  When disabled, only /sw.js is
+  served.  The bodies are built once, here.  Put the plug before Static.serve.
+  """
+  fn plug(cfg : PwaConfig) : ((Conn needs c) -> (Conn needs c) needs (c, IO.FileRead, IO.Process)) do
+    let f        = fields(cfg)
+    let manifest = manifest_json(cfg)
+    let worker   = worker_js(cfg)
+    let worker_tag = "\"" ++ String.slice_bytes(Bastion.Crypto.sha256(worker), 0, 16) ++ "\""
+    let register = IslandRuntimeJs.bastion_pwa()
+    let offline  = offline_page(f.start_url)
+    let enabled  = f.enabled
+    fn request -> do
+      let conn = if enabled do HttpServer.assign(request, on_assign, "1") else request end
+      let req_path = HttpServer.path(conn)
+      match do
+        HttpServer.method(conn) != :get -> conn
+        req_path == "/sw.js" -> serve_worker(conn, worker_tag, worker)
+        (!enabled) -> conn
+        req_path == "/manifest.webmanifest" ->
+          serve(conn, "application/manifest+json", "public, max-age=3600", manifest)
+        req_path == "/_bastion/pwa.js" ->
+          serve(conn, "application/javascript", "public, max-age=3600", register)
+        req_path == "/_bastion/offline" ->
+          serve(conn, "text/html; charset=utf-8", "no-cache", offline)
+        _ -> conn
+      end
+    end
+  end
+
+  pfn serve(conn : Conn, content_type : String, cache_control : String, body : String) : Conn do
+    conn
+    |> HttpServer.put_resp_header("content-type", content_type)
+    |> HttpServer.put_resp_header("cache-control", cache_control)
+    |> HttpServer.send_resp(200, body)
+  end
+
+  -- Browsers ask for the worker again and again, to look for a new version, so
+  -- answer one that has this version with a 304.
+  pfn serve_worker(conn : Conn, tag : String, worker : String) : Conn do
+    let tagged = HttpServer.put_resp_header(conn, "etag", tag)
+    let known = match HttpServer.get_req_header(conn, "if-none-match") do
+      Some(tags) -> Bastion.Etag.matches(tags, tag)
+      None -> false
+      end
+    if known do
+      tagged
+      |> HttpServer.put_resp_header("cache-control", "no-cache")
+      |> HttpServer.send_resp(304, "")
+    else
+      serve(tagged, "application/javascript", "no-cache", worker)
+    end
+  end
+
+  -- ── Saving pages ──────────────────────────────────────────────────
+
+  doc """
+  Ask that this page may be saved for offline use.  seal/1 still refuses if
+  the request has a query string or an Authorization header, or the session
+  holds any data.
+
+      conn |> Bastion.Pwa.cacheable()
+  """
+  fn cacheable(conn : Conn needs c) : (Conn needs c) needs c do
+    HttpServer.assign(conn, offline_assign, "strict")
+  end
+
+  doc """
+  Like cacheable/1, but also allow a query string, an Authorization header and
+  session data.  Use it only for a page that is safe to show to whoever uses
+  this browser next.
+
+      conn |> Bastion.Pwa.cacheable_trusted()
+  """
+  fn cacheable_trusted(conn : Conn needs c) : (Conn needs c) needs c do
+    HttpServer.assign(conn, offline_assign, "trusted")
+  end
+
+  doc """
+  Have the browser delete every saved page, at the next page that loads the
+  registration script.  For an app that signs visitors out without
+  Bastion.Session.clear, which does this on its own when the plug is used.
+
+      conn |> Bastion.Pwa.clear_saved() |> HttpServer.redirect("/")
+  """
+  fn clear_saved(conn : Conn needs c) : (Conn needs c) needs c do
+    HttpServer.assign(conn, clear_assign, "1")
+  end
+
+  doc """
+  Finish a response: the last step, after anything that sets a cookie.
+
+  If clear_saved/1 was called, or the session was cleared on a request that
+  went through the plug, add the cookie that has the browser delete its saved
+  pages.
+
+  Otherwise add "bastion-offline: cache" if the response may be saved.  The
+  handler must have asked, the method be GET, the status 200 or 304, with no
+  Set-Cookie header and no Cache-Control header containing "private" or
+  "no-store".  Unless trusted, the session must also be absent or empty and the
+  request must have no query string and no Authorization header.
+  """
+  fn seal(conn : Conn needs c) : (Conn needs c) needs c do
+    if asks_to_clear(conn) do put_clear_cookie(conn) else mark_savable(conn) end
+  end
+
+  pfn asks_to_clear(conn : Conn) : Bool do
+    HttpServer.get_assign(conn, clear_assign) != None
+      || (HttpServer.get_assign(conn, on_assign) != None && Bastion.Session.was_cleared(conn))
+  end
+
+  -- Not HttpOnly: the page script reads it.
+  pfn put_clear_cookie(conn : Conn) : Conn do
+    let opts = List.append(
+      [("Path", "/"), ("Max-Age", "2592000"), ("SameSite", "Lax")],
+      Bastion.Session.secure_attribute())
+    Conn.put_resp_cookie(conn, Bastion.PwaRules.clear_cookie(), "1", opts)
+  end
+
+  pfn mark_savable(conn : Conn) : Conn do
+    match HttpServer.get_assign(conn, offline_assign) do
+    None -> conn
+    Some(mode) ->
+      let allowed = response_allows(conn) && (mode == "trusted" || request_is_anonymous(conn))
+      if allowed do
+        HttpServer.put_resp_header(conn, offline_header, "cache")
+      else conn end
+    end
+  end
+
+  pfn response_allows(conn : Conn) : Bool do
+    let status = HttpServer.status(conn)
+    HttpServer.method(conn) == :get
+      && (status == 200 || status == 304)
+      && !(List.any(HttpServer.resp_headers(conn), fn h -> header_forbids(h)))
+  end
+
+  -- Looks at every header, not only the newest one get_resp_header returns.
+  pfn header_forbids(header : Header) : Bool do
+    match header do
+    Http.Header(name, value) ->
+      let lower_name = String.to_lowercase(name)
+      let lower_value = String.to_lowercase(value)
+      lower_name == "set-cookie"
+        || (lower_name == "cache-control"
+            && (String.contains(lower_value, "private") || String.contains(lower_value, "no-store")))
+    end
+  end
+
+  pfn request_is_anonymous(conn : Conn) : Bool do
+    Bastion.Session.is_empty(conn)
+      && String.is_empty(HttpServer.query_string(conn))
+      && HttpServer.get_req_header(conn, "authorization") == None
+  end
+
+end

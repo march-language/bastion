@@ -1,0 +1,103 @@
+-- Bastion.FormRules holds the decisions of the form script.  The script itself
+-- (priv/march/form_enhance.march) is tested in browsers: e2e/bastion-tests/pwa.spec.ts.
+mod TestFormRules do
+
+  import Bastion.FormRules
+
+  describe "Form rules: which forms the script sends" do
+    test "only a <form>" do
+      assert Bastion.FormRules.is_form("FORM")
+      assert !Bastion.FormRules.is_form("DIV")
+      -- What the tagName of a document comes to.
+      assert !Bastion.FormRules.is_form("undefined")
+    end
+    test "a form with no method is a POST, and others keep theirs in capitals" do
+      assert Bastion.FormRules.method_of("") == "POST"
+      assert Bastion.FormRules.method_of("post") == "POST"
+      assert Bastion.FormRules.method_of("Put") == "PUT"
+    end
+    test "an explicit GET is left to the browser, in any case" do
+      assert Bastion.FormRules.is_browser_method(Bastion.FormRules.method_of("get"))
+      assert Bastion.FormRules.is_browser_method(Bastion.FormRules.method_of("GET"))
+      assert !Bastion.FormRules.is_browser_method(Bastion.FormRules.method_of(""))
+      assert !Bastion.FormRules.is_browser_method(Bastion.FormRules.method_of("post"))
+      assert !Bastion.FormRules.is_browser_method(Bastion.FormRules.method_of("dialog"))
+    end
+    test "a form with no action goes to the page's path" do
+      assert Bastion.FormRules.action_of("", "/notes") == "/notes"
+      assert Bastion.FormRules.action_of("/save?x=1", "/notes") == "/save?x=1"
+    end
+    test "an action on another origin is left to the browser" do
+      assert Bastion.FormRules.is_other_origin("https://b.test", "https://a.test")
+      assert Bastion.FormRules.is_other_origin("http://a.test", "https://a.test")
+      assert !Bastion.FormRules.is_other_origin("https://a.test", "https://a.test")
+    end
+  end
+
+  describe "Form rules: the request" do
+    test "fields are URL-encoded unless the form says multipart" do
+      let default = Bastion.FormRules.enctype_of("")
+      assert default == "application/x-www-form-urlencoded"
+      assert !Bastion.FormRules.is_multipart(default)
+      assert !Bastion.FormRules.is_multipart("text/plain")
+      assert Bastion.FormRules.is_multipart(Bastion.FormRules.enctype_of("multipart/form-data"))
+    end
+    test "the headers name the script, the encoding and the reply wanted" do
+      assert Bastion.FormRules.request_headers("text/plain") == [
+        ("X-Bastion-Enhance", "1"),
+        ("Content-Type", "text/plain"),
+        ("Accept", "text/html, text/fragment")
+      ]
+    end
+    test "a multipart request leaves Content-Type to the browser, which knows the boundary" do
+      assert Bastion.FormRules.request_headers("multipart/form-data") == [
+        ("X-Bastion-Enhance", "1"),
+        ("Accept", "text/html, text/fragment")
+      ]
+    end
+  end
+
+  describe "Form rules: the answer" do
+    test "a redirect, whether or not the browser shows its status" do
+      assert Bastion.FormRules.answer("opaqueredirect", 0) == Bastion.FormRules.LeavePage
+      assert Bastion.FormRules.answer("basic", 300) == Bastion.FormRules.LeavePage
+      assert Bastion.FormRules.answer("basic", 399) == Bastion.FormRules.LeavePage
+    end
+    test "500 and above is a server failure" do
+      assert Bastion.FormRules.answer("basic", 500) == Bastion.FormRules.ReportProblem
+      assert Bastion.FormRules.answer("basic", 599) == Bastion.FormRules.ReportProblem
+    end
+    test "anything else is shown, validation errors too" do
+      assert Bastion.FormRules.answer("basic", 200) == Bastion.FormRules.ShowReply
+      assert Bastion.FormRules.answer("basic", 299) == Bastion.FormRules.ShowReply
+      assert Bastion.FormRules.answer("basic", 400) == Bastion.FormRules.ShowReply
+      assert Bastion.FormRules.answer("basic", 422) == Bastion.FormRules.ShowReply
+      assert Bastion.FormRules.answer("basic", 499) == Bastion.FormRules.ShowReply
+    end
+    test "a redirect loads its Location, or the action when that cannot be read" do
+      assert Bastion.FormRules.redirect_url("/done", "/save") == "/done"
+      assert Bastion.FormRules.redirect_url("", "/save") == "/save"
+    end
+    test "the form is enabled again unless another page is loading" do
+      assert Bastion.FormRules.enables_form(Bastion.FormRules.ShowReply)
+      assert Bastion.FormRules.enables_form(Bastion.FormRules.ReportProblem)
+      assert !Bastion.FormRules.enables_form(Bastion.FormRules.LeavePage)
+    end
+  end
+
+  describe "Form rules: failures" do
+    test "no answer is a network failure with status 0" do
+      let failure = Bastion.FormRules.network_failure()
+      assert failure.reason == "network"
+      assert failure.status == 0
+      assert failure.message == "Couldn't reach the server, so this may not have been saved. Check your connection and try again."
+    end
+    test "a server failure has the status" do
+      let failure = Bastion.FormRules.server_failure(502)
+      assert failure.reason == "server"
+      assert failure.status == 502
+      assert failure.message == "The server had a problem, so this may not have been saved. Try again in a moment."
+    end
+  end
+
+end

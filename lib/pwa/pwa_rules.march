@@ -1,0 +1,319 @@
+-- lib/pwa/pwa_rules.march — Bastion.PwaRules: what the service worker decides.
+--
+-- Pure functions, compiled natively for test/test_pwa_rules.march and to
+-- JavaScript for the worker, priv/march/bastion_sw.march, and for the page
+-- script, priv/march/bastion_pwa.march.  Run `python3 scripts/build_march_js.py`
+-- after editing this file.
+
+mod Bastion.PwaRules do
+
+  -- What the worker knows about a server's answer.  `kind` is the browser's
+  -- Response.type; a header that is absent is "".
+  type Answer = {
+    status        : Int,
+    kind          : String,
+    redirected    : Bool,
+    offline       : String,
+    cache_control : String,
+    content_type  : String,
+    vary          : String
+  }
+
+  -- A file a page has loaded.  `initiator` is the browser's
+  -- PerformanceResourceTiming.initiatorType.
+  type LoadedFile = {
+    initiator : String,
+    origin    : String,
+    url       : String
+  }
+
+  type Handling = Untouched | AsPage | AsAsset
+  type PageChange = ReplaceCopy | KeepCopy | DeleteCopy
+
+  derive Eq for Handling
+  derive Eq for PageChange
+
+  -- ── Requests ──────────────────────────────────────────────────────
+
+  doc "How to handle a request.  An untouched one goes to the network as if there were no worker."
+  fn handling(method : String, mode : String, ranged : Bool, same_origin : Bool) : Handling do
+    match do
+      method != "GET" || ranged || !same_origin -> Untouched
+      mode == "navigate" -> AsPage
+      _ -> AsAsset
+    end
+  end
+
+  doc "How long the network may take before a saved copy is shown instead."
+  fn slow_network_ms() : Int do 3000 end
+
+  -- ── Answers ───────────────────────────────────────────────────────
+
+  doc "Whether an answer is a 200 from this origin that no redirect led to."
+  fn is_plain_200(answer : Answer) : Bool do
+    answer.status == 200 && answer.kind == "basic" && !answer.redirected
+  end
+
+  doc "What the server's answer to a navigation does to the saved copy of that page."
+  fn page_change(answer : Answer) : PageChange do
+    match do
+      is_plain_200(answer) && answer.offline == "cache" -> ReplaceCopy
+      answer.status >= 500 -> KeepCopy
+      _ -> DeleteCopy
+    end
+  end
+
+  doc "Whether a Cache-Control value has the word \"immutable\".  Such an asset is served without the network."
+  fn is_immutable(cache_control : String) : Bool do
+    match String.split(String.to_lowercase(cache_control), "immutable") do
+    Cons(before, rest) -> has_whole_word(before, rest)
+    Nil -> false
+    end
+  end
+
+  -- The text before one occurrence of a word, and the texts after it, which
+  -- the next occurrences separate.
+  pfn has_whole_word(before : String, rest : List(String)) : Bool do
+    match rest do
+    Nil -> false
+    Cons(next, more) ->
+      let starts = !is_word_byte(before, String.byte_size(before) - 1)
+      let ends = !is_word_byte(next, 0) && (next != "" || more == Nil)
+      if starts && ends do true
+      -- An empty text means that another occurrence comes directly before.
+      else has_whole_word(if next == "" do "_" else next end, more) end
+    end
+  end
+
+  pfn is_word_byte(text : String, at : Int) : Bool do
+    let char = if at < 0 do "" else String.slice_bytes(text, at, 1) end
+    char != "" && String.contains("abcdefghijklmnopqrstuvwxyz0123456789_", char)
+  end
+
+  doc """
+  Whether an answer may be saved as an asset, which whoever uses this browser
+  next can get.  Requests carry the visitor's cookies, so the server must say
+  that the answer is for everyone: "public" or "immutable" in Cache-Control,
+  and no Vary on who is asking.  HTML is saved only as a page, and only when
+  marked.
+  """
+  fn is_savable_asset(answer : Answer) : Bool do
+    let cache_control = String.to_lowercase(answer.cache_control)
+    let content_type = skip_spaces(String.to_lowercase(answer.content_type))
+    is_plain_200(answer)
+      && has_any(cache_control, ["public", "immutable"])
+      && !String.contains(cache_control, "private")
+      && !String.contains(cache_control, "no-store")
+      && !has_any(answer.vary, ["cookie", "authorization", "*"])
+      && !String.starts_with(content_type, "text/html")
+  end
+
+  -- Whether a header's comma-separated values include one of `wanted`, which
+  -- are in lower case.
+  pfn has_any(values : String, wanted : List(String)) : Bool do
+    List.any(String.split(String.to_lowercase(values), ","), fn value ->
+      List.member(wanted, String.trim(value)))
+  end
+
+  doc "Whether to save the answer to a page's request, given the request's destination."
+  fn saves_subresource(answer : Answer, destination : String) : Bool do
+    is_savable_asset(answer)
+      && (is_immutable(answer.cache_control)
+          || List.member(["style", "script", "font", "image"], destination))
+  end
+
+  doc """
+  Whether to save an asset the worker fetched because a page had loaded it.
+  That request has no destination to go by, and a <link> may also be a
+  prefetched page, so the type decides.
+  """
+  fn saves_linked(answer : Answer) : Bool do
+    is_savable_asset(answer)
+      && (is_immutable(answer.cache_control) || is_asset_type(answer.content_type))
+  end
+
+  pfn is_asset_type(content_type : String) : Bool do
+    let mime = String.to_lowercase(content_type)
+    List.any([
+      "text/css", "image/", "font/",
+      "text/javascript", "text/x-javascript",
+      "application/javascript", "application/x-javascript",
+      "application/font", "application/x-font"
+    ], fn prefix -> String.starts_with(mime, prefix))
+  end
+
+  doc """
+  The files the first page visited asks the worker to save, each once, given
+  what the page has loaded.  The worker was not there to see those requests.
+  """
+  fn first_page_assets(loaded : List(LoadedFile), page_origin : String) : List(String) do
+    List.reverse(List.fold_left(loaded, Nil, fn (urls, file) ->
+      if is_page_asset(file, page_origin) && !List.member(urls, file.url) do Cons(file.url, urls)
+      else urls end))
+  end
+
+  pfn is_page_asset(file : LoadedFile, page_origin : String) : Bool do
+    file.origin == page_origin && List.member(["link", "script", "css", "img"], file.initiator)
+  end
+
+  -- ── Caches ────────────────────────────────────────────────────────
+
+  doc "The cache holding the offline page for one version of the worker."
+  fn shell_cache(version : String) : String do "bastion-shell-" ++ version end
+
+  doc "The cache of precached URLs and saved assets.  It outlives a deploy, because saved pages link the old files."
+  fn assets_cache() : String do "bastion-assets" end
+
+  doc "The cache of saved pages."
+  fn pages_cache() : String do "bastion-pages" end
+
+  doc "The shell caches among `names` that belong to other versions."
+  fn old_shells(names : List(String), version : String) : List(String) do
+    List.filter(names, fn name ->
+      String.starts_with(name, shell_cache("")) && name != shell_cache(version))
+  end
+
+  doc "The entries to delete from a cache, given its keys with the least recently written first."
+  fn over_limit(cache_name : String, keys : List(String)) : List(String) do
+    let limit = match do
+      cache_name == assets_cache() -> 200
+      cache_name == pages_cache() -> 50
+      _ -> 1
+    end
+    List.take(keys, List.length(keys) - limit)
+  end
+
+  -- ── The age of a saved page ───────────────────────────────────────
+
+  doc "The header a saved page carries: when it was saved, in whole seconds since 1970."
+  fn saved_at_header() : String do "Bastion-Saved-At" end
+
+  doc """
+  The age of a page with this stamp, given the time now in seconds since 1970.
+  Negative when the stamp is absent, cannot be read or is in the future.
+  """
+  fn age_seconds(stamp : String, now : Int) : Int do
+    match String.to_int(stamp) do
+    Ok(saved_at) -> now - saved_at
+    Err(_) -> -1
+    end
+  end
+
+  doc "Whether a saved page is too old to show.  One of unknown age, which is negative, always is."
+  fn is_expired(age_seconds : Int, max_age_seconds : Int) : Bool do
+    age_seconds < 0 || age_seconds >= max_age_seconds
+  end
+
+  -- ── Clearing saved pages ──────────────────────────────────────────
+
+  doc "The cookie with which the server asks the page script to delete the saved pages."
+  fn clear_cookie() : String do "bastion_pwa_clear" end
+
+  doc "Whether the cookies of a page, as in document.cookie, ask for that."
+  fn wants_clear(cookies : String) : Bool do
+    List.any(String.split(cookies, ";"), fn cookie ->
+      String.trim(cookie) == clear_cookie() ++ "=1")
+  end
+
+  -- ── The marker in a saved page ────────────────────────────────────
+
+  doc "Whether a Content-Type names UTF-8.  A page in another encoding is shown without the marker."
+  fn is_utf8(content_type : String) : Bool do
+    match String.split(String.to_lowercase(content_type), "charset") do
+    Cons(_, values) -> List.any(values, fn value -> is_utf8_value(value))
+    Nil -> false
+    end
+  end
+
+  -- `text` follows the word "charset".
+  pfn is_utf8_value(text : String) : Bool do
+    match String.split_first(text, "=") do
+    Some((gap, value)) ->
+      let quoted = skip_spaces(value)
+      let name = if String.starts_with(quoted, "\"") do
+        String.slice_bytes(quoted, 1, String.byte_size(quoted) - 1)
+      else quoted end
+      skip_spaces(gap) == ""
+        && (String.starts_with(name, "utf-8") || String.starts_with(name, "utf8"))
+    None -> false
+    end
+  end
+
+  doc """
+  Add data-bastion-page="saved" to a page's <html> tag.  Only whitespace,
+  comments and doctypes may come before the tag; otherwise the page is
+  returned as it is.
+  """
+  fn mark_saved(html : String) : String do
+    mark_after("", html)
+  end
+
+  -- `rest` is what follows `done`, the part already passed.  A page is cut
+  -- only with split_first: the JavaScript target reads U+F780 to U+F7FF, which
+  -- icon fonts use, as single bytes, so slicing by bytes could change the text.
+  pfn mark_after(done : String, rest : String) : String do
+    match String.split_first(rest, "<") do
+    Some((gap, tag)) ->
+      let start = done ++ gap ++ "<"
+      match do
+        skip_spaces(gap) != "" -> done ++ rest
+        String.starts_with(tag, "!--") ->
+          match String.split_first(tag, "!--") do
+          Some((_, comment)) -> skip_past(start ++ "!--", comment, "-->")
+          None -> done ++ rest
+          end
+        _ -> mark_tag(start, tag)
+      end
+    None -> done ++ rest
+    end
+  end
+
+  pfn skip_past(done : String, rest : String, ending : String) : String do
+    match String.split_first(rest, ending) do
+    Some((skipped, after)) -> mark_after(done ++ skipped ++ ending, after)
+    None -> done ++ rest
+    end
+  end
+
+  -- `tag` is what follows a "<" that does not start a comment.
+  pfn mark_tag(done : String, tag : String) : String do
+    let (inside, closed) = match String.split_first(tag, ">") do
+      Some((text, _)) -> (text, true)
+      None -> (tag, false)
+      end
+    let lower = String.to_lowercase(inside)
+    match do
+      closed && String.starts_with(lower, "!doctype") -> skip_past(done, tag, ">")
+      is_html_tag(lower, closed) ->
+        let name = String.slice_bytes(inside, 0, 4)
+        match String.split_first(tag, name) do
+        Some((_, after)) -> done ++ name ++ " data-bastion-page=\"saved\"" ++ after
+        None -> done ++ tag
+        end
+      _ -> done ++ tag
+    end
+  end
+
+  pfn is_html_tag(lower : String, closed : Bool) : Bool do
+    (closed && lower == "html")
+      || List.any(spaces(), fn space -> String.starts_with(lower, "html" ++ space))
+  end
+
+  pfn skip_spaces(text : String) : String do
+    match List.find(spaces(), fn space -> String.starts_with(text, space)) do
+    Some(space) ->
+      let size = String.byte_size(space)
+      skip_spaces(String.slice_bytes(text, size, String.byte_size(text) - size))
+    None -> text
+    end
+  end
+
+  -- The characters \s matches in a JavaScript regular expression.
+  pfn spaces() : List(String) do
+    let codes = List.append(
+      [32, 10, 13, 9, 11, 12, 160, 5760],
+      List.append(List.range(8192, 8203), [8232, 8233, 8239, 8287, 12288, 65279]))
+    List.filter_map(codes, fn code -> String.from_codepoint(code))
+  end
+
+end

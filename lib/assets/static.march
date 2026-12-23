@@ -5,7 +5,7 @@
 -- without hitting application code.
 --
 -- Cache behaviour:
---   - Files with an 8-character content-hash suffix (e.g. app-a1b2c3d4.css)
+--   - Files with a content-hash suffix of 8 hex digits (e.g. app-a1b2c3d4.css)
 --     are served with "public, max-age=31536000, immutable".
 --   - All other files get "public, max-age=3600".
 --   - ETag headers are computed from mtime + size (via File.stat).
@@ -417,15 +417,15 @@ mod Static do
     let _ = if freed > 0 do Vault.drop(files, path) else () end
     let held = String.byte_size(contents)
     -- A length other than the stat's: the file changed in between.
-    if held != size || held > max_cached_file do
-      let _ = Vault.incr(used, "bytes", 0 - freed)
-      ()
-    else if Vault.incr(used, "bytes", held - freed) > max_cached_total do
-      let _ = Vault.incr(used, "bytes", 0 - held)
-      ()
-    else
-      Vault.set(files, path, (size, mtime, contents))
-    end end
+    match do
+      held != size || held > max_cached_file ->
+        let _ = Vault.incr(used, "bytes", 0 - freed)
+        ()
+      Vault.incr(used, "bytes", held - freed) > max_cached_total ->
+        let _ = Vault.incr(used, "bytes", 0 - held)
+        ()
+      _ -> Vault.set(files, path, (size, mtime, contents))
+    end
   end
 
   pfn is_dir(path : String) : Bool do
@@ -540,12 +540,13 @@ mod Static do
   Return true if `filename` appears to carry a Forge content-hash suffix.
 
   A fingerprinted filename ends with "-XXXXXXXX.ext" where XXXXXXXX is
-  exactly 8 characters (the first 8 hex digits of the content hash).
+  exactly 8 hex digits (the start of the content hash, which `forge
+  bastion.assets deploy` adds).
 
   Example:
     Static.looks_fingerprinted("app-a1b2c3d4.css")   -- true
     Static.looks_fingerprinted("app.css")             -- false
-    Static.looks_fingerprinted("march-islands.js")    -- false  (7-char stem "islands")
+    Static.looks_fingerprinted("site-settings.css")   -- false  ("settings" is not hex)
     Static.looks_fingerprinted("c-12345678.wasm")     -- true
   """
   fn looks_fingerprinted(filename : String) : Bool do
@@ -556,10 +557,15 @@ mod Static do
       let last_part = last_segment(parts)
       match String.split_first(last_part, ".") do
       None -> false
-      Some((hash_part, _)) -> String.byte_size(hash_part) == 8
+      Some((hash_part, _)) -> String.byte_size(hash_part) == 8 && is_hex(hash_part)
       end
     end
     end
+  end
+
+  pfn is_hex(text : String) : Bool do
+    List.all(List.range(0, String.byte_size(text)), fn at ->
+      Option.is_some(Char.hex_digit_value_opt(String.slice_bytes(text, at, 1))))
   end
 
   -- ── URL path helpers ──────────────────────────────────────────────
