@@ -109,8 +109,8 @@ mod Auth do
   cookie when there is no session user ID.  If the cookie is present,
   calls `remember_verifier(conn, token)` which should return
   `Ok(user_id_int)` for a valid token or `Error(_)` for an expired/invalid
-  one.  On success a fresh session is written (clear + set user ID — the
-  same rotation `log_in` performs), so subsequent requests authenticate via
+  one.  On success a fresh session is written (emptied + set user ID,
+  like the rotation `log_in` performs), so subsequent requests authenticate via
   the short-lived session cookie instead of re-verifying the long-lived
   remember token on every request.
 
@@ -137,12 +137,13 @@ mod Auth do
           Conn.delete_resp_cookie(conn, remember_me_cookie)
         Ok(user_id) ->
           -- Re-establish a FRESH session from the remember-me token.
-          -- Clearing first mirrors log_in's fixation defense: any data an
+          -- Emptying it first mirrors log_in's fixation defense: any data an
           -- attacker planted in the (user-less) session is discarded, and
-          -- the cleared+rewritten session is guaranteed dirty so a new
-          -- session cookie is committed with the response.
+          -- the emptied+rewritten session is guaranteed dirty so a new
+          -- session cookie is committed with the response.  With rotate, not
+          -- clear, which counts as a sign-out and deletes the saved pages.
           let conn2 =
-            Session.clear(conn)
+            Session.rotate(conn)
             |> Session.put(user_id_session_key, int_to_string(user_id))
           load_current_user(conn2, loader)
         end

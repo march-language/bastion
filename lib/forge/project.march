@@ -130,18 +130,16 @@ pfn get_section_value_loop(lines, section, key, in_section) do
   Nil -> None
   Cons(line, rest) ->
     let trimmed = String.trim(line)
-    if is_section_header(trimmed) do
-      let sec = section_name(trimmed)
-      get_section_value_loop(rest, section, key, sec == section)
-    else
-      if in_section do
+    match do
+      is_section_header(trimmed) ->
+        let sec = section_name(trimmed)
+        get_section_value_loop(rest, section, key, sec == section)
+      in_section ->
         match parse_kv(trimmed, key) do
         Some(v) -> Some(v)
         None    -> get_section_value_loop(rest, section, key, true)
         end
-      else
-        get_section_value_loop(rest, section, key, false)
-      end
+      _ -> get_section_value_loop(rest, section, key, false)
     end
   end
 end
@@ -201,18 +199,16 @@ pfn parse_deps_loop(lines, in_deps, acc) do
   Nil -> acc
   Cons(line, rest) ->
     let trimmed = String.trim(line)
-    if is_section_header(trimmed) do
-      let sec = section_name(trimmed)
-      parse_deps_loop(rest, sec == "deps", acc)
-    else
-      if in_deps && is_dep_line(trimmed) do
+    match do
+      is_section_header(trimmed) ->
+        let sec = section_name(trimmed)
+        parse_deps_loop(rest, sec == "deps", acc)
+      in_deps && is_dep_line(trimmed) ->
         match parse_dep_line(trimmed) do
         None      -> parse_deps_loop(rest, true, acc)
         Some(dep) -> parse_deps_loop(rest, true, Cons(dep, acc))
         end
-      else
-        parse_deps_loop(rest, in_deps, acc)
-      end
+      _ -> parse_deps_loop(rest, in_deps, acc)
     end
   end
 end

@@ -39,6 +39,15 @@ grep -q 'WASM compiler exited with status' "$work/failed-build.log" || {
 cmp "$manifest" "$work/generator-manifest.json"
 rm lib/islands/broken_island.march
 cp "$root/e2e/fixtures/client-islands.html" priv/static/
+# Put the PWA test routes in front of the app's own handler.
+cp "$root/e2e/fixtures/pwa_fixture.march" lib/
+main=lib/browser_app.march
+sed -i.bak 's/handler, Bastion\.default_opts(port)/PwaFixture.wrap(handler), Bastion.default_opts(port)/' "$main"
+rm "$main.bak"
+grep -q PwaFixture "$main" || {
+  echo "Could not add PwaFixture to $main; has main_source in lib/forge/scaffold.march changed?" >&2
+  exit 1
+}
 # Build the native server and serve the bundle produced by the generator.
 forge build --release > "$work/build.log" 2>&1 || {
   cat "$work/build.log" >&2

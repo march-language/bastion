@@ -1,0 +1,264 @@
+-- form_enhance.march — progressive enhancement for Bastion forms.
+--
+-- Submits <form data-enhance> with fetch instead of a page load.  The nearest
+-- ancestor of the form with [data-enhance-target], or the form itself if there
+-- is none, is replaced with the fragment the server answers with.  A redirect
+-- (3xx) is followed as a full page load, so flash messages and the session work
+-- as they do without the script.
+--
+-- A form is never sent a second time on its own.  If the server cannot be
+-- reached, or answers with status 500 or above, the form keeps its input and
+-- gets a <p data-enhance-message role="alert"> as its first child.  Before
+-- that, a cancelable "bastion:form-error" event is dispatched on the form with
+-- detail { reason: "network" | "server", status } (status is 0 for "network").
+-- Call preventDefault() on it to show your own message instead.
+--
+-- A form with method="get" and a form whose action is on another origin are
+-- left to the browser.  A form with no method attribute is sent as a POST.
+--
+-- While a form is being sent, its submit buttons are disabled and have
+-- data-submitting="true", for a spinner.
+--
+-- Bastion serves the script at /_bastion/form-enhance.js:
+--
+--   <script src="/_bastion/form-enhance.js" defer></script>
+--
+-- Usage in templates (.march.html):
+--
+--   <form method="post" action="/register" data-enhance>
+--     <.Form.Input name="email" type_="email" label="Email" gate={gate} />
+--     <button type="submit">Register</button>
+--   </form>
+--
+-- The same handler answers the plain POST and the enhanced one.  The latter has
+-- the header "X-Bastion-Enhance: 1", and may be answered with only a fragment
+-- (the form's HTML) rather than the full page.  In a controller:
+--
+--   fn is_enhanced_request(conn) do
+--     match Request.get_header(conn, "x-bastion-enhance") do
+--     Some("1") -> true
+--     _         -> false
+--     end
+--   end
+--
+-- scripts/build_march_js.py compiles this file to priv/js/form-enhance.js.  The
+-- rules are in lib/view/form_rules.march; this file carries them out.  Before
+-- editing, read the notes on the JavaScript target in bastion_sw.march.  Here
+-- they mean that preventDefault must come before anything the handler waits for.
+
+mod FormEnhance do
+  needs IO.Foreign
+  needs IO.Foreign.Blocking
+
+  alias Bastion.FormRules, as: Rules
+
+  resource Event
+  resource Listener
+  resource Element
+  resource Headers
+  resource Body
+  resource Response
+
+  -- What JavaScript code threw, kept whole to log it or throw it again.
+  resource Thrown
+
+  extern "./form_enhance_host.mjs" : Cap(IO.Foreign) do
+    blocking fn try_submit(work : () -> FormReply) : Result(FormReply, Thrown) = "attempt"
+    blocking fn try_fetch(work : () -> Response) : Result(Response, Thrown) = "attempt"
+    blocking fn try_read(work : () -> String) : Result(String, Thrown) = "attempt"
+    blocking fn try_visit(work : () -> Unit) : Result(Unit, Thrown) = "attempt"
+    fn throw_again(error : Thrown) : Unit = "rethrow"
+    fn log_warning(message : String, error : Thrown) : Unit = "warn"
+    fn log_error(message : String, detail : String) : Unit = "error"
+
+    fn is_loaded(name : String) : Bool = "hasGlobal"
+    fn global_member_type(name : String, member : String) : String = "globalMemberType"
+    fn expose_init(name : String, work : () -> Unit) : Unit = "exposeInit"
+    fn ready_state() : String = "readyState"
+    fn new_listener(handler : Event -> Unit) : Listener = "listener"
+    fn listen(name : String, listener : Listener, capture : Bool) : Unit = "listen"
+    fn on_page_show_once(work : () -> Unit) : Unit = "onPageShowOnce"
+    fn event_target(event : Event) : Element = "target"
+    fn prevent_default(event : Event) : Unit = "preventDefault"
+    fn dispatch_failure(form : Element, name : String, reason : String, status : Int) : Bool = "dispatchFailure"
+
+    fn location_path() : String = "pagePath"
+    fn location_origin() : String = "pageOrigin"
+    fn origin_of(url : String) : String = "originOf"
+    fn visit(url : String) : Unit = "visit"
+
+    fn new_headers(pairs : List((String, String))) : Headers = "newHeaders"
+    fn form_data(form : Element) : Body = "formData"
+    fn url_encoded(body : Body) : Body = "urlEncoded"
+    blocking fn fetch_reply(url : String, method : String, headers : Headers, body : Body) : Response = "fetchReply"
+    fn response_kind(response : Response) : String = "kind"
+    fn response_status(response : Response) : Int = "status"
+    fn response_header(response : Response, name : String) : String = "header"
+    blocking fn response_text(response : Response) : String = "text"
+
+    fn tag_name(element : Element) : String = "tagName"
+    fn has_attribute(element : Element, name : String) : Bool = "hasAttribute"
+    fn get_attribute(element : Element, name : String) : String = "getAttribute"
+    fn set_attribute(element : Element, name : String, value : String) : Unit = "setAttribute"
+    fn remove_attribute(element : Element, name : String) : Unit = "removeAttribute"
+    fn set_disabled(button : Element, disabled : Bool) : Unit = "setDisabled"
+    fn set_text(element : Element, text : String) : Unit = "setText"
+    fn set_trimmed_html(element : Element, html : String) : Unit = "setTrimmedHtml"
+    fn focus_on(element : Element) : Unit = "focus"
+
+    fn closest_match(element : Element, selector : String) : Option(Element) = "closest"
+    fn first_match(element : Element, selector : String) : Option(Element) = "query"
+    fn all_matches(element : Element, selector : String) : List(Element) = "queryAll"
+    fn first_child(element : Element) : Option(Element) = "firstChild"
+    fn new_element(tag : String) : Element = "newElement"
+    fn prepend_to(parent : Element, child : Element) : Unit = "prepend"
+    fn remove_element(element : Element) : Unit = "remove"
+    fn morph_into(element : Element, replacement : Element) : Unit = "morph"
+    fn swap_for(element : Element, replacement : Element) : Unit = "swap"
+  end
+
+  -- ── Submitting ────────────────────────────────────────────────────
+
+  pfn on_submit(event : Event) : Unit do
+    let form = event_target(event)
+    if is_ours(form) do
+      let method = Rules.method_of(get_attribute(form, "method"))
+      if Rules.is_browser_method(method) do ()
+      else
+        let action = Rules.action_of(get_attribute(form, "action"), location_path())
+        if Rules.is_other_origin(origin_of(action), location_origin()) do ()
+        else
+          prevent_default(event)
+          submit_form(form, method, action)
+        end
+      end
+    else () end
+  end
+
+  -- The target of a submit event need not be an element, so ask it for an
+  -- attribute only once it is known to be a form.
+  pfn is_ours(form : Element) : Bool do
+    if Rules.is_form(tag_name(form)) do has_attribute(form, "data-enhance") else false end
+  end
+
+  pfn submit_form(form : Element, method : String, action : String) : Unit do
+    let target = Option.unwrap_or(closest_match(form, "[data-enhance-target]"), form)
+    List.each(all_matches(form, "[data-enhance-message]"), fn message -> remove_element(message))
+    set_submitting(form, true)
+    match try_submit(fn () -> send_form(form, target, method, action)) do
+    Ok(reply) -> if Rules.enables_form(reply) do set_submitting(form, false) else () end
+    Err(error) ->
+      -- A fault in the page, such as in Idiomorph, not in the connection.
+      set_submitting(form, false)
+      throw_again(error)
+    end
+  end
+
+  -- Disable the submit buttons, or enable them again.
+  pfn set_submitting(form : Element, submitting : Bool) : Unit do
+    List.each(all_matches(form, "[type='submit']"), fn button -> mark_button(button, submitting))
+  end
+
+  pfn mark_button(button : Element, submitting : Bool) : Unit do
+    if submitting do set_attribute(button, "data-submitting", "true")
+    else remove_attribute(button, "data-submitting") end
+    set_disabled(button, submitting)
+  end
+
+  pfn send_form(form : Element, target : Element, method : String, action : String) : FormReply do
+    let enctype = Rules.enctype_of(get_attribute(form, "enctype"))
+    let headers = new_headers(Rules.request_headers(enctype))
+    let fields = form_data(form)
+    let body = if Rules.is_multipart(enctype) do fields else url_encoded(fields) end
+    match try_fetch(fn () -> fetch_reply(action, method, headers, body)) do
+    Err(error) -> report_lost(form, error)
+    Ok(response) ->
+      let status = response_status(response)
+      match Rules.answer(response_kind(response), status) do
+      LeavePage -> leave_page(form, Rules.redirect_url(response_header(response, "location"), action))
+      ReportProblem ->
+        let text = match try_read(fn () -> response_text(response)) do
+          Ok(body_text) -> body_text
+          Err(_) -> ""
+          end
+        log_error("[form-enhance] server error " ++ int_to_string(status) ++ ":", text)
+        report_failure(form, Rules.server_failure(status))
+        ReportProblem
+      ShowReply ->
+        match try_read(fn () -> response_text(response)) do
+        Ok(html) ->
+          show_reply(target, html)
+          ShowReply
+        Err(error) -> report_lost(form, error)
+        end
+      end
+    end
+  end
+
+  pfn leave_page(form : Element, url : String) : FormReply do
+    -- Coming back with the Back button can restore this page as it was.
+    on_page_show_once(fn () -> set_submitting(form, false))
+    match try_visit(fn () -> visit(url)) do
+    Ok(_) -> ()
+    Err(error) ->
+      let _ = report_lost(form, error)
+      ()
+    end
+    LeavePage
+  end
+
+  -- ── Showing the outcome ───────────────────────────────────────────
+
+  pfn show_reply(target : Element, html : String) : Unit do
+    let holder = new_element("div")
+    set_trimmed_html(holder, html)
+    let fragment = Option.unwrap_or(first_child(holder), holder)
+    -- Idiomorph changes only what differs, which keeps focus and input.
+    if is_loaded("Idiomorph") do morph_into(target, fragment) else swap_for(target, fragment) end
+    match first_match(target, "form[data-enhance]") do
+    Some(form) ->
+      match first_match(form, "[aria-invalid='true']") do
+      Some(field) -> focus_on(field)
+      None -> ()
+      end
+    None -> ()
+    end
+  end
+
+  pfn report_lost(form : Element, error : Thrown) : FormReply do
+    log_warning("[form-enhance] request failed:", error)
+    report_failure(form, Rules.network_failure())
+    ReportProblem
+  end
+
+  -- Show the message, unless a listener cancels the event.
+  pfn report_failure(form : Element, failure : FormFailure) : Unit do
+    if dispatch_failure(form, "bastion:form-error", failure.reason, failure.status) do
+      let message = new_element("p")
+      set_attribute(message, "data-enhance-message", "")
+      set_attribute(message, "role", "alert")
+      set_text(message, failure.message)
+      prepend_to(form, message)
+    else () end
+  end
+
+  -- ── Starting ──────────────────────────────────────────────────────
+
+  -- One listener however often this runs: the browser ignores adding the
+  -- same one again.
+  pfn start_script() : Unit do
+    let submits = new_listener(fn event -> on_submit(event))
+    let watch_forms = fn () -> listen("submit", submits, true)
+    if ready_state() == "loading" do
+      listen("DOMContentLoaded", new_listener(fn _ -> watch_forms()), false)
+    else watch_forms() end
+    -- For apps that call BastionForms.init() after adding content.
+    expose_init("BastionForms", watch_forms)
+  end
+
+  fn main() : Unit do
+    -- Loaded twice, the script would send each form twice.  An element with the
+    -- id BastionForms is a global of that name too, but has no init function.
+    if global_member_type("BastionForms", "init") == "function" do () else start_script() end
+  end
+end

@@ -34,10 +34,10 @@ pfn list_files(dir, rel_prefix) do
   Ok(entries) ->
     List.flat_map(entries, fn name -> do
       let p = dir ++ "/" ++ name
-      if Authority.must(Dir.exists(p)) do
-        list_files(p, rel_prefix ++ name ++ "/")
-      else
-        if Authority.must(File.exists(p)) do [rel_prefix ++ name] else [] end
+      match do
+        Authority.must(Dir.exists(p)) -> list_files(p, rel_prefix ++ name ++ "/")
+        Authority.must(File.exists(p)) -> [rel_prefix ++ name]
+        _ -> []
       end
     end)
   Err(_) -> []
@@ -237,13 +237,14 @@ fn main() needs IO.Console, IO.FileRead, IO.FileWrite, IO.Process do
     Authority.must(println("  watch   — rebuild on file changes"))
   end
   Cons(cmd, _) ->
-    let _ = if cmd == "build" do build()
-            else if cmd == "deploy" do deploy()
-            else if cmd == "watch" do watch()
-            else do
-              println("Unknown assets command: " ++ cmd)
-              Err("unknown command: " ++ cmd)
-            end end end end
+    let _ = match do
+      cmd == "build" -> build()
+      cmd == "deploy" -> deploy()
+      cmd == "watch" -> watch()
+      _ ->
+        println("Unknown assets command: " ++ cmd)
+        Err("unknown command: " ++ cmd)
+    end
     ()
   end
 end

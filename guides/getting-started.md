@@ -11,7 +11,7 @@ By the end of this page you'll have a Bastion app running on your machine, with 
 
 Bastion apps are written in [March](https://march-lang.org), a statically typed language. You need two of its tools: `march`, the compiler, and `forge`, which creates, builds and runs projects.
 
-> **You need a very recent March.** The current stable release, 0.10.0, is too old for the current Bastion, and so is the nightly from 21 December 2026. Use a nightly dated 22 December 2026 or later.
+> **You need a very recent March.** The current stable release, 0.10.0, is too old for the current Bastion, and so is the nightly from 21 December 2026. Use a nightly dated 23 December 2026 or later. If the installer gives you an older one, a new enough nightly hasn't been published yet.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/march-language/march/main/install.sh | MARCH_VERSION=nightly sh

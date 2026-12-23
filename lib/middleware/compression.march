@@ -46,7 +46,11 @@ mod Bastion.Compression do
   end
 
   pfn clamp(n : Int, low : Int, high : Int) : Int do
-    if n < low do low else if n > high do high else n end end
+    match do
+      n < low -> low
+      n > high -> high
+      _ -> n
+    end
   end
 
   doc """
@@ -158,9 +162,11 @@ mod Bastion.Compression do
     None -> None
     Some(value) ->
       let offered = List.map(Compress.accept_encoding(value), String.to_lowercase)
-      if List.member(offered, "br") do Some("br")
-      else if List.member(offered, "gzip") do Some("gzip")
-      else None end end
+      match do
+        List.member(offered, "br") -> Some("br")
+        List.member(offered, "gzip") -> Some("gzip")
+        _ -> None
+      end
     end
   end
 

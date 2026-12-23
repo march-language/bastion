@@ -79,6 +79,10 @@ example, then run `sh ci/check_guides.sh`.**
 
 **After editing any `.march` file, run `forge check` to typecheck the whole project quickly before proceeding.**
 
+After editing `priv/march/`, `lib/pwa/pwa_rules.march` or `lib/view/form_rules.march`, run
+`python3 scripts/build_march_js.py`, then `python3 scripts/gen_island_runtime.py` (run the
+latter after any `priv/js` edit). The built files are committed; see `specs/pwa.md`.
+
 ---
 
 ## Project Layout
@@ -101,7 +105,8 @@ bastion/
 │   ├── islands/              # islands, island_view/_assets/_css/_server/_socket,
 │   │                          #   island_runtime_js, json_escape
 │   ├── channels/             # channel, channel_server, pubsub, pubsub_model, topic_subs
-│   ├── view/                 # html, css, js, form, flash, error_view, error_overlay
+│   ├── view/                 # html, css, js, form, flash, error_view, error_overlay, form_rules
+│   ├── pwa/                  # pwa (manifest, worker routes, seal), pwa_rules
 │   ├── assets/               # static.march, upload.march
 │   ├── cache/                # cache, etag, idempotency
 │   ├── observability/        # logger, metrics, otel, telemetry(+_aggregator), health
@@ -110,6 +115,8 @@ bastion/
 │   └── forge/                # forge CLI tasks, one file per `bastion.*` command
 ├── guides/                    # user guides; every sample compiles (guides/examples/)
 ├── priv/
+│   ├── march/                 # March sources of the service worker, page and form scripts
+│   ├── js/                    # browser scripts; bastion-sw, bastion-pwa, form-enhance are generated
 │   └── static/                # static assets (JS runtime, WASM bundles)
 ├── specs/                     # design specs (source of truth for unimplemented features)
 │   ├── README.md              # spec index
@@ -127,6 +134,7 @@ bastion/
 │   ├── csp.md
 │   ├── vault.md
 │   ├── caching.md
+│   ├── pwa.md
 │   ├── depot-integration.md
 │   ├── static-files.md · uploads.md
 │   ├── css-styling.md

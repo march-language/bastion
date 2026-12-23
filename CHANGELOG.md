@@ -8,13 +8,48 @@ All notable changes to Bastion are listed here, newest first.
   values weren't escaped, so a value containing `;current_user_id=1` was read
   back as that key. `Auth.require_auth` stores the requested path, so a crafted
   path could log a visitor in as another user. Keys and values are now escaped.
-  Existing sessions keep working, including any forged before the upgrade:
-  change your `secret_key_base` when you deploy this, which logs everyone out.
+  Existing sessions keep working, including any forged before the upgrade. To
+  end them, change your `secret_key_base`, which logs everyone out. Check first
+  whether your app uses that key for anything else: data encrypted with the old
+  key can't be read with a new one.
 - Fixed: a flash message containing the characters Flash uses as separators was
   read back as several messages. They are now removed.
 - Fixed: a component template (`.march.html`) built by `forge build` was named
   after its full path on disk, so it couldn't be imported.
   `src/ui/card.march.html` is now `Ui.Card`.
+- **Offline support (PWA), opt-in.** `Bastion.Pwa.plug` serves a web manifest,
+  a service worker, its registration script and an offline page. A page is
+  saved for offline use only when its handler calls `Bastion.Pwa.cacheable`
+  or `cacheable_trusted`, and `Bastion.Pwa.seal` (run by `BastionServer`)
+  agrees. An app that does not add the plug saves nothing. See
+  [specs/pwa.md](specs/pwa.md).
+- **Saved pages expire.** The service worker deletes a saved page after 30 days
+  and never shows it again. `Bastion.Pwa.with_max_age(cfg, seconds)` sets another
+  age.
+- **Saved pages are deleted when a visitor signs out.** With the plug in use,
+  `Bastion.Session.clear` makes the response send the cookie
+  `bastion_pwa_clear`, and the next page deletes the saved pages.
+  `Bastion.Pwa.clear_saved(conn)` does the same for an app that signs visitors
+  out in another way. `Bastion.Session.was_cleared`, `rotate` (a new
+  session without a sign-out) and `secure_attribute` are new.
+- **Islands reconnect as soon as the network returns**, when the tab is shown
+  after 30 seconds or more hidden or with its socket closed, and when the page
+  comes back from the back/forward cache. The state is on
+  `<html data-bastion-connection>` and in a `bastion:connection` event:
+  `connected`, `offline`, `reconnecting` or `closed`. An app with its own `priv/js/march-islands.js` does not get this,
+  because that file is served in preference to the bundled one.
+- **`form-enhance.js` is served at `/_bastion/form-enhance.js`** by
+  `IslandAssets.plug`.
+- The service worker, the registration script and the form script are built
+  from March (`scripts/build_march_js.py`).
+- Build against March main `552d344e`. HTTP/2 requests cost about half the CPU
+  on a busy connection (repeated request and response headers are reused), and
+  many concurrent `Actor.call`s no longer slow each other down.
+- Fixed: in the code `forge bastion.gen.auth` writes, `Accounts.confirm_user`
+  returned a `String` error on two paths and a `Gate` on a third, which the new
+  March rejects; it now always returns a `String`. It also stored the `Result`
+  of `DateTime.now()` as `confirmed_at`, not the timestamp, as did the
+  generated `user_fixture`. Apps generated earlier need the same edits.
 - Fixed: after `forge bastion.assets deploy`, `Static.path`, `css_tag` and
   `js_tag` returned `/static/<name>`, where there is no file. They now read
   the manifest deploy writes, `priv/static/assets/manifest.json`, and return
@@ -61,6 +96,47 @@ All notable changes to Bastion are listed here, newest first.
   few dozen concurrent requests. Its counter's handler declared a message
   parameter the untyped call never sent; it is now a typed call handler,
   `on NextId(reply_to : Reply(Int))`.
+
+### Behavior changes: enhanced forms
+
+These apply to every app that uses `data-enhance`, with or without
+`Bastion.Pwa`. An app that keeps its own `priv/js/form-enhance.js` keeps the
+old behavior until it removes the copy.
+
+| Case | Before | Now |
+|---|---|---|
+| The request fails (offline, reply lost) | Submitted again as a page load | A message; input kept; nothing sent again |
+| Status 500 or above | Submitted again as a page load | A message; nothing sent again; the body goes to the console, so the dev error overlay is not shown |
+| `method="get"` | Worked only through the resubmit | Left to the browser |
+| Action on another origin | Worked only through the resubmit | Left to the browser |
+| A redirect | Buttons enabled again at once | Buttons stay disabled while the next page loads |
+| Script loaded twice | Each form sent twice | Sent once |
+
+A form with no `method` is still sent as a POST by the script. A cancelable
+`bastion:form-error` event lets an app show its own message.
+
+The script still cannot read where a redirect leads, so it loads the form's
+action URL with `GET`: the action needs a `GET` route that leads where the
+redirect would. This has not changed.
+
+A form whose redirect ends in a download or a 204 now stays disabled until the
+page is reloaded.
+
+`form-enhance.js` is now about 38.9 KB (7.6 KB gzipped); it was 6.9 KB (2.6 KB
+gzipped).
+
+### Behavior changes: islands and static files
+
+These too apply with or without `Bastion.Pwa`.
+
+- A tab shown again after 30 seconds or more hidden, and an `online` event, now
+  replace an island socket that is still open, and the islands register again.
+  An app that broadcasts when a channel is joined or left may see presence
+  flap.
+- `Static` serves a file as `immutable` only when its name ends in 8 hex
+  digits, as `forge bastion.assets deploy` writes. Names such as
+  `site-settings.css` and `cart-checkout.js` were taken for fingerprinted ones,
+  and cached for a year; they now get one hour.
 
 ## 0.10.0 (2026-12-17)
 
