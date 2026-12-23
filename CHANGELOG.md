@@ -17,6 +17,12 @@ All notable changes to Bastion are listed here, newest first.
 - Fixed: a component template (`.march.html`) built by `forge build` was named
   after its full path on disk, so it couldn't be imported.
   `src/ui/card.march.html` is now `Ui.Card`.
+- Fixed: `forge bastion.server` never served a page in a new app, because it left
+  out indirect dependencies such as Depot. It now starts the app with
+  `forge run`. It also exited after the first edit, hid what the app printed, and
+  ignored its port argument. If the app stops, it now waits for an edit instead
+  of retrying. It rebuilds `.march.html` components too.
+- New apps read `PORT` in development, as they already did in production.
 - **Offline support (PWA), opt-in.** `Bastion.Pwa.plug` serves a web manifest,
   a service worker, its registration script and an offline page. A page is
   saved for offline use only when its handler calls `Bastion.Pwa.cacheable`

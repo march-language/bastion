@@ -46,11 +46,11 @@ The `MARCH_ENV` variable chooses the settings file:
 
 | `MARCH_ENV` | File | Port |
 |---|---|---|
-| not set, or `dev` | `config/dev.march` | 4000 |
+| not set, or `dev` | `config/dev.march` | the `PORT` variable, or 4000 |
 | `test` | `config/test.march` | 4001 |
 | `prod` or `production` | `config/prod.march` | the `PORT` variable, or 4000 |
 
-Development settings are plain values in `dev.march`. Setting `PORT` has no effect there: edit the file instead. Read a setting with a function call, such as `Config.port()`.
+Apart from the port, development settings are plain values in `dev.march`, so edit the file to change them. Read a setting with a function call, such as `Config.port()`.
 
 ## The database is optional
 

@@ -1,16 +1,17 @@
--- Forge.Server — forge bastion server
+-- Forge.Server — forge bastion.server
 --
--- Starts the Bastion dev server with file-watching and auto-restart.
+-- Runs the app with `forge run` and restarts it when a source file changes.
 --
--- Behaviour:
--- - Builds a shell watch-loop script that restarts `march <entry>` on crash.
--- - Optionally starts esbuild --watch for the assets pipeline (in background).
--- - Watches lib/ and config/ for .march file changes via a polling shell loop.
--- - On SIGINT: shell trap handler kills child processes and exits.
+-- - `forge run` works out the module search path, so the dev server sees the
+--   same dependencies (including indirect ones) as every other command.
+-- - Watches .march and .march.html files in lib/, src/ and config/, and
+--   forge.toml.
+-- - If the app stops by itself, for example because it doesn't compile, waits
+--   for a change instead of retrying.
+-- - Starts esbuild --watch when the app has an assets/ folder.
 --
--- Ported from cmd_bastion_server.ml.
--- Note: the March stdlib does not expose async process management primitives;
--- file-watching and process supervision are delegated to a shell script.
+-- March has no file watcher and Process.run returns output only at exit, so
+-- the loop is a shell script. ci/check_dev_server.py tests it in a real app.
 
 mod Forge.Server do
 
@@ -27,18 +28,6 @@ pfn existing_file(path) do
   if Authority.must(File.exists(path)) do Some(path) else None end
 end
 
--- Locate the `march` binary in PATH.
-pfn find_march_exe() do
-  let path_dirs = match Authority.must(Process.env("PATH")) do
-    None    -> ["/usr/local/bin", "/usr/bin", "/bin"]
-    Some(p) -> String.split(p, ":")
-  end
-  match List.filter_map(path_dirs, fn d -> existing_file(d ++ "/march")) do
-  Cons(exe, _) -> exe
-  Nil          -> "march"   -- will fail at exec, but let the OS report it
-  end
-end
-
 pfn find_esbuild() do
   let path_dirs = match Authority.must(Process.env("PATH")) do
     None    -> ["/usr/local/bin", "/usr/bin", "/bin"]
@@ -49,16 +38,12 @@ end
 
 -- ── Banner ───────────────────────────────────────────────────────────────────
 
-pfn print_banner(app_name, port, has_assets) do
+pfn print_banner(app_name, has_assets) do
   println("")
-  println("==> Bastion dev server starting")
-  println("    App:       " ++ app_name)
-  println("    URL:       http://localhost:" ++ String.from_int(port))
-  println("    Dashboard: http://localhost:" ++ String.from_int(port) ++ "/_bastion")
-  println("    Env:       dev")
-  println("    Watching:  lib/  config/")
+  println("==> Bastion dev server: " ++ app_name)
+  println("    Restarts when a file changes in lib/, src/ or config/")
   if has_assets do
-    Authority.must(println("    Assets:    assets/ -> priv/static/assets/ (esbuild)"))
+    Authority.must(println("    Assets: assets/ -> priv/static/assets/ (esbuild)"))
   else
     ()
   end
@@ -66,82 +51,98 @@ pfn print_banner(app_name, port, has_assets) do
   Authority.must(println(""))
 end
 
--- ── Build lib path ────────────────────────────────────────────────────────────
-
-pfn build_lib_path(proj) do
-  let root       = proj.root
-  let lib_dir    = root ++ "/lib"
-  let config_dir = root ++ "/config"
-  let dep_paths = List.filter_map(proj.deps, fn pair -> do
-    let (_, dep) = pair
-    match dep do
-    PathDep(rel) ->
-      let abs = if Path.is_absolute(rel) do rel else root ++ "/" ++ rel end
-      let d = abs ++ "/lib"
-      if Authority.must(Dir.exists(d)) do Some(d) else None end
-    _ -> None
-    end
-  end)
-  let all_paths = List.concat([
-    dep_paths,
-    [lib_dir],
-    if Authority.must(Dir.exists(config_dir)) do [config_dir] else [] end
-  ])
-  String.join(all_paths, ":")
-end
-
 -- ── Watch script ──────────────────────────────────────────────────────────────
---
--- Builds a shell script that:
---   1. Starts esbuild --watch in the background (if assets/ exists)
---   2. Runs a file-watching loop that restarts `march` on .march changes
---   3. Cleans up child processes on SIGINT/SIGTERM
 
-pfn build_watch_script(march_exe, entry, lib_path_str, port_str, esbuild_cmd_opt, lib_dir, config_dir) do
-  let env_prefix = "MARCH_ENV=dev MARCH_LIB_PATH=\"" ++ lib_path_str ++ "\" BASTION_PORT=" ++ port_str
-  let server_cmd = env_prefix ++ " " ++ march_exe ++ " \"" ++ entry ++ "\""
+-- Arguments: $1 project root, $2 port or "", $3 esbuild command or "".
+pfn watch_script() : String do
+  """
+# Process.run keeps stdout until the script exits; stderr reaches the terminal.
+exec 1>&2
+parent=$PPID
+cd "$1" || exit 1
+if [ -n "$2" ]; then export PORT="$2"; fi
+export MARCH_ENV=dev
+# Set by forge for this task. The app needs its own path, which forge run sets.
+unset MARCH_LIB_PATH FORGE_TASK_ARGS
 
-  let esbuild_start = match esbuild_cmd_opt do
-    None -> ""
-    Some(cmd) -> cmd ++ " &\nESBUILD_PID=$!\n"
-  end
+server=
+assets=
 
-  let esbuild_kill = match esbuild_cmd_opt do
-    None -> ""
-    Some(_) -> "[ -n \"$ESBUILD_PID\" ] && kill \"$ESBUILD_PID\" 2>/dev/null\n"
-  end
+tree() {
+  echo "$1"
+  for child in $(pgrep -P "$1"); do tree "$child"; done
+}
 
-  "#!/bin/sh\nset -e\n\n" ++
-  esbuild_start ++
-  "\nSERVER_PID=''\n\n" ++
-  "cleanup() {\n" ++
-  "  [ -n \"$SERVER_PID\" ] && kill \"$SERVER_PID\" 2>/dev/null\n" ++
-  esbuild_kill ++
-  "  echo ''\n  echo '--> Stopped.'\n  exit 0\n}\n\n" ++
-  "trap cleanup INT TERM\n\n" ++
-  "# Collect initial mtimes\nget_mtimes() {\n" ++
-  "  find \"" ++ lib_dir ++ "\" \"" ++ config_dir ++ "\" -name '*.march' -newer /tmp/.forge_mtimes 2>/dev/null | head -1\n" ++
-  "}\n\ntouch /tmp/.forge_mtimes\n\n" ++
-  "start_server() {\n  " ++ server_cmd ++ " &\n  SERVER_PID=$!\n}\n\n" ++
-  "start_server\n\n" ++
-  "while true; do\n" ++
-  "  sleep 1\n" ++
-  "  # Check if server is still running\n" ++
-  "  if ! kill -0 \"$SERVER_PID\" 2>/dev/null; then\n" ++
-  "    echo '--> Server exited unexpectedly. Restarting in 1s...'\n" ++
-  "    sleep 1\n" ++
-  "    start_server\n" ++
-  "  fi\n" ++
-  "  # Check for file changes\n" ++
-  "  CHANGED=$(get_mtimes)\n" ++
-  "  if [ -n \"$CHANGED\" ]; then\n" ++
-  "    echo \"--> change detected, restarting...\"\n" ++
-  "    kill \"$SERVER_PID\" 2>/dev/null\n" ++
-  "    wait \"$SERVER_PID\" 2>/dev/null\n" ++
-  "    touch /tmp/.forge_mtimes\n" ++
-  "    start_server\n" ++
-  "  fi\n" ++
-  "done\n"
+any_alive() {
+  for pid in "$@"; do
+    if kill -0 "$pid" 2>/dev/null; then return 0; fi
+  done
+  return 1
+}
+
+# forge run starts the app as a child, and stopping only forge would leave the
+# app holding the port.
+stop() {
+  if [ -z "$1" ]; then return; fi
+  pids=$(tree "$1")
+  kill $pids 2>/dev/null
+  tries=0
+  while any_alive $pids && [ "$tries" -lt 25 ]; do
+    sleep 0.2
+    tries=$((tries + 1))
+  done
+  kill -9 $pids 2>/dev/null
+  wait "$1" 2>/dev/null
+}
+
+cleanup() {
+  trap '' INT TERM
+  stop "$server"
+  stop "$assets"
+  echo "--> Stopped."
+  exit 0
+}
+trap cleanup INT TERM
+
+# Checksums, so a deleted file or two edits within a second still count.
+snapshot() {
+  find lib src config forge.toml -type f '(' -name '*.march' -o -name '*.march.html' -o -name forge.toml ')' -exec cksum {} + 2>/dev/null
+}
+
+# Only forge build turns .march.html files into modules.
+run_app() {
+  if [ -n "$(find lib src -name '*.march.html' 2>/dev/null | head -1)" ]; then
+    forge build || return 1
+  fi
+  forge run
+}
+
+start() {
+  seen=$(snapshot)
+  run_app &
+  server=$!
+}
+
+if [ -n "$3" ]; then
+  sh -c "exec $3" &
+  assets=$!
+fi
+
+start
+while true; do
+  sleep 1
+  if ! kill -0 "$parent" 2>/dev/null; then cleanup; fi
+  if [ -n "$server" ] && ! kill -0 "$server" 2>/dev/null; then
+    server=
+    echo "--> The app stopped. Waiting for a change..."
+  fi
+  if [ "$(snapshot)" != "$seen" ]; then
+    echo "--> Change detected, restarting..."
+    stop "$server"
+    start
+  fi
+done
+"""
 end
 
 -- ── Run ──────────────────────────────────────────────────────────────────────
@@ -149,7 +150,8 @@ end
 doc """
 Start the Bastion dev server.
 
-`port_override` is Some(port) to use a specific port, or None for the default (4000).
+`port_override` is Some(port) to pass the app a port as `PORT`, or None to use
+the one in its config.
 """
 fn run(port_override) do
   match Forge.Project.load() do
@@ -157,40 +159,35 @@ fn run(port_override) do
   Ok(proj) ->
     let root       = proj.root
     let lib_dir    = root ++ "/lib"
-    let config_dir = root ++ "/config"
     let entry      = lib_dir ++ "/" ++ proj.name ++ ".march"
     if !Authority.must(File.exists(entry)) do
       Err("entry point not found: " ++ entry)
     else
-      let port        = match port_override do Some(p) -> p | None -> 4000 end
-      let port_str    = String.from_int(port)
-      let lib_path    = build_lib_path(proj)
-      let march_exe   = find_march_exe()
+      let port_str    = match port_override do Some(p) -> String.from_int(p) | None -> "" end
       let has_assets  = Authority.must(Dir.exists(root ++ "/assets"))
 
       -- Build optional esbuild watch command
       let js_entry    = root ++ "/assets/js/app.js"
       let css_entry   = root ++ "/assets/css/app.css"
-      let esbuild_cmd_opt = if !has_assets do
-        None
+      let esbuild_cmd = if !has_assets do
+        ""
       else
         match find_esbuild() do
         Nil ->
-          println("    Assets:    esbuild not found — run `forge assets build` manually")
-          None
+          println("    Assets:    esbuild not found — run `forge bastion.assets build` manually")
+          ""
         Cons(esbuild, _) ->
           let out_dir = root ++ "/priv/static/assets"
           let _ = Authority.must(Dir.mkdir_p(out_dir))
           let entries = List.filter_map([js_entry, css_entry], existing_file)
           let args_str = String.join(entries, " ")
-          Some(esbuild ++ " " ++ args_str ++ " --bundle --outdir=\"" ++ out_dir ++ "\" --sourcemap --watch")
+          esbuild ++ " " ++ args_str ++ " --bundle --outdir=\"" ++ out_dir ++ "\" --sourcemap --watch"
         end
       end
 
-      print_banner(proj.name, port, has_assets)
+      print_banner(proj.name, has_assets)
 
-      let script = build_watch_script(march_exe, entry, lib_path, port_str, esbuild_cmd_opt, lib_dir, config_dir)
-      match Authority.must(Process.run("sh", ["-c", script])) do
+      match Authority.must(Process.run("sh", ["-c", watch_script(), "bastion.server", root, port_str, esbuild_cmd])) do
       Ok(_) -> Ok(())
       Err(e) -> Err("server failed: " ++ e)
       end
@@ -209,8 +206,10 @@ fn main() needs IO.Console, IO.FileRead, IO.FileWrite, IO.Process do
       end
     Nil -> None
     end
-  let _ = run(port_override)
-  ()
+  match run(port_override) do
+  Ok(_)    -> ()
+  Err(msg) -> Authority.must(println("Error: " ++ msg))
+  end
 end
 
 end

@@ -140,7 +140,7 @@ A component with nothing inside closes itself: `<.Ui.Badge label="New" />`.
 
 These files also have their own conditions and loops: `{#if}`, `{:else}` and `{/if}`, and `{#for item in list}` with `{/for}`. The part after `#if` or `in` is ordinary March.
 
-After you add or change a `.march.html` file, build before you run or check the app:
+`forge bastion.server` rebuilds these files when you save them. If you use `forge run` or `forge check` instead, build first:
 
 ```sh
 forge build

@@ -78,7 +78,7 @@ Scaffold a brand-new application with the generator:
 ```bash
 forge bastion.new my_app
 cd my_app
-forge bastion.server        # dev server with live reload, on http://localhost:4000
+forge bastion.server        # restarts on every edit, on http://localhost:4000
 ```
 
 ---
@@ -217,7 +217,7 @@ Bastion's tooling is registered as `forge bastion.*` tasks (see `forge.toml`):
 | `forge check` | Fast typecheck of the whole project |
 | `forge test` | Run the test suite |
 | `forge bastion.new <app>` | Scaffold a new Bastion application |
-| `forge bastion.server` | Dev server with live reload |
+| `forge bastion.server` | Dev server that restarts when you edit a file |
 | `forge bastion.console` | Interactive REPL with app context loaded |
 | `forge bastion.routes` | Print the route table (`--gen` emits typed path helpers) |
 | `forge bastion.gen.handler` | Generate a request handler |

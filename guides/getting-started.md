@@ -41,7 +41,7 @@ The first command writes a complete project. `forge deps` downloads the librarie
 ## Run it
 
 ```sh
-forge run
+forge bastion.server
 ```
 
 Your app is ready when you see this line. Compiler hints about the libraries may appear around it; you can ignore them.
@@ -51,6 +51,8 @@ Hello listening on http://localhost:4000
 ```
 
 Open <http://localhost:4000>. Try the counter: each click goes to your server, which sends back the updated HTML.
+
+Leave this running while you work. It restarts your app each time you save a file.
 
 ## Add a page
 
@@ -85,9 +87,13 @@ end
 
 > **March note:** code lives in modules, written `mod Name do ... end`. `PageController.greet` means the `greet` function in the `PageController` module. `pfn` defines a function that only its own module can call.
 
-Stop the app with Ctrl+C, run `forge run` again, and open <http://localhost:4000/greet>.
+Save both files. The server prints `Change detected, restarting...`, and after some seconds the "listening" line again. Then open <http://localhost:4000/greet>. The browser doesn't refresh by itself, so reload the page after later edits.
+
+If you made a mistake, the server prints the error and waits. Fix it and save, and it tries again. Press Ctrl+C to stop.
 
 ## Check your work
+
+In a second terminal, in the same folder:
 
 ```sh
 forge check   # look for type errors, in a few seconds
@@ -104,7 +110,7 @@ Run `forge check` after each edit. It finds most mistakes before you open a brow
 Fatal error: exception Unix.Unix_error(Unix.EADDRINUSE, "bind", "")
 ```
 
-Another program is using port 4000, often an earlier copy of your app. Stop it, or change `port` in `config/dev.march`.
+Another program is using port 4000, often an earlier copy of your app. Stop it, or choose another port: `forge bastion.server 4001`.
 
 **There is no C compiler.** `forge test` stops with:
 
