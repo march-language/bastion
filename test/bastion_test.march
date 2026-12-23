@@ -489,6 +489,33 @@ end
     )
   end
 
+  -- `forge test` runs only `test` blocks, so these are written as such.
+  describe "IslandAssets.wasm_cache_control fingerprint rule" do
+    test "an 8-letter word is not a content hash" do
+      Bastion.Test.assert_eq_str(
+        IslandAssets.wasm_cache_control("counter-settings.wasm"),
+        "public, max-age=60",
+        "'settings' is not hex → short cache"
+      )
+    end
+
+    test "8 letters outside a-f are not a content hash" do
+      Bastion.Test.assert_eq_str(
+        IslandAssets.wasm_cache_control("counter-ABCDEFGH.wasm"),
+        "public, max-age=60",
+        "G and H are not hex → short cache"
+      )
+    end
+
+    test "uppercase hex digits are a content hash" do
+      Bastion.Test.assert_eq_str(
+        IslandAssets.wasm_cache_control("counter-A1B2C3D4.wasm"),
+        "public, max-age=31536000, immutable",
+        "uppercase hex, as Static.looks_fingerprinted accepts → immutable"
+      )
+    end
+  end
+
   -- ── ErrorView ─────────────────────────────────────────────────────
 
 -- ── RateLimit ──

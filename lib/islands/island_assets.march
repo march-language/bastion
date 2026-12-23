@@ -42,6 +42,7 @@ mod IslandAssets do
   needs IO.NetListen
   import HttpServer
   import IslandRuntimeJs
+  import Static
 
   -- AssetConfiguration for the asset server.
   --   base_path — URL prefix for island assets (e.g. "/_bastion")
@@ -371,31 +372,13 @@ mod IslandAssets do
 
   -- ── Cache control ─────────────────────────────────────────────────
 
-  -- Files with an 8-char hash before the extension get immutable caching.
-  -- Unhashed files (e.g. during development) get a short 60-second cache.
+  -- Files with an 8-hex-digit content hash before the extension get immutable
+  -- caching (the rule of Static.looks_fingerprinted). Unhashed files (e.g.
+  -- during development) get a short 60-second cache.
   fn wasm_cache_control(filename : String) : String do
-    -- Strip .wasm extension to isolate the stem, e.g. "counter-a1b2c3d4"
-    let stem = match String.split_first(filename, ".") do
-      Some((s, _)) -> s
-      None       -> filename
-      end
-    -- Check if the last hyphen-segment of the stem is 8 bytes (content hash).
-    let parts = String.split(stem, "-")
-    let hashed = match List.length(parts) > 1 do
-      false -> false
-      true  -> String.byte_size(last_segment(parts)) == 8
-      end
-    match hashed do
+    match Static.looks_fingerprinted(filename) do
     true  -> "public, max-age=31536000, immutable"
     false -> "public, max-age=60"
-    end
-  end
-
-  pfn last_segment(parts) do
-    match parts do
-    Nil -> ""
-    Cons(part, Nil) -> part
-    Cons(_, rest) -> last_segment(rest)
     end
   end
 
