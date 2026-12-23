@@ -6,7 +6,7 @@
 --
 --   {
 --     "MyApp.Islands.Counter":   { "file": "counter-a1b2c3d4.wasm",   "hash": "a1b2c3d4" },
---     "MyApp.Islands.SearchBar": { "file": "search_bar-e5f6g7h8.wasm", "hash": "e5f6g7h8" }
+--     "MyApp.Islands.SearchBar": { "file": "search_bar-e5f6a7b8.wasm", "hash": "e5f6a7b8" }
 --   }
 --
 -- URL routes (under the configured base_path, default "/_bastion"):

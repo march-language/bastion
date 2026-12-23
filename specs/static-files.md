@@ -51,9 +51,9 @@ Forge compiles WASM islands and generates a manifest with content hashes for cac
     "hash": "a1b2c3d4"
   },
   "MyApp.Islands.ChatWidget": {
-    "wasm": "/static/islands/chat_widget-e5f6g7h8.wasm",
+    "wasm": "/static/islands/chat_widget-e5f6a7b8.wasm",
     "size": 62100,
-    "hash": "e5f6g7h8"
+    "hash": "e5f6a7b8"
   }
 }
 ```
