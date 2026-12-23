@@ -7,32 +7,55 @@
 ## Overview
 
 A Bastion app can opt in to staying usable in a mobile browser when the
-connection drops. `Bastion.Pwa` serves a web manifest, a service worker, a
-registration script and an offline page.
+connection drops. Add `Bastion.Pwa` and the app can be installed to the Home
+Screen, pages you choose open without a network, and a page nobody saved shows
+an offline page instead of the browser's error.
+
+| Situation | What the visitor sees |
+|---|---|
+| A saved page is opened offline | The saved copy |
+| A page that was never saved is opened offline | The offline page |
+| The connection or the server is slow | The saved copy after 3 seconds, if there is one |
+| A saved copy is older than 30 days | It is not shown, and is deleted |
+| The visitor signs out | The saved pages are deleted when the next page loads |
+
+Three more changes come with this work and apply to **every** Bastion app,
+with or without `Bastion.Pwa`:
 
 | Situation | What happens |
 |---|---|
-| A saved public page is opened offline | The saved copy, with `<html data-bastion-page="saved">` |
-| A page that was never saved is opened offline | The offline page |
-| The connection or the server is slow | The saved copy after 3 seconds, if there is one; otherwise the browser keeps waiting |
-| A visitor signs out | The saved pages are deleted when the next page loads |
-| An enhanced form is submitted offline | The form stays as typed, with a message. Nothing is sent again on its own |
-| The network returns | Islands reconnect at once |
-| The visitor returns to the tab after 30 seconds or more, or its socket is closed | Islands reconnect at once |
+| An enhanced form is submitted offline | The form stays as typed, with a message. Nothing is sent again on its own. See [Forms](#forms) |
+| The network returns | Islands reconnect at once. See [Island connection state](#island-connection-state) |
+| The visitor returns to the tab after 30 seconds or more | Islands reconnect at once |
 
-No page is saved unless a handler asks. The last three rows apply to every
-Bastion app, with or without this feature (see [Forms](#forms) and
-[Island connection state](#island-connection-state)). Islands do not reconnect
-in either case after the server has closed the socket cleanly.
+### How it works
+
+Three pieces decide whether a page is saved. Each can only say no to the one
+before it.
+
+1. **Your handler asks.** `Bastion.Pwa.cacheable(conn)` records that this page
+   may be saved. A handler that does not ask is never saved.
+2. **The server decides.** As the last step of every response,
+   `Bastion.Pwa.seal` checks that the page belongs to nobody in particular: no
+   cookie is being set, the session is empty, and so on. Only then does it add
+   the response header `Bastion-Offline: cache`.
+3. **The service worker saves.** It is a script the browser keeps running for
+   your site. It saves a page only when it sees that header, and shows the copy
+   when the network fails.
+
+The rule behind every check: **a saved page can be opened by whoever uses this
+browser next.** So only pages that look the same to everyone are saved, unless
+you say otherwise with [`cacheable_trusted`](#cacheable_trusted).
 
 Browsers run service workers only over HTTPS, or on `localhost`.
 
 ---
 
-## Setup
+## Quick start
 
-Keep the settings in one module, so that the plug and the layout use the same
-ones.
+### 1. Write the settings once
+
+Keep them in one module, so that the plug and the layout use the same ones.
 
 ```march
 mod Offline do
@@ -58,20 +81,28 @@ mod Offline do
 end
 ```
 
-`Config.is_prod()` is the function a generated app has in `config/config.march`.
-A module that imports `Offline` must declare `needs IO.Process`.
+`config` takes the app's name and a short name for the Home Screen. The icons
+are files your app serves. `Config.is_prod()` is the function a generated app
+has in `config/config.march`; it is true when `MARCH_ENV` is `prod` or
+`production`. A module that imports `Offline` must declare `needs IO.Process`.
 
-In the main module, build the plug once and put it before `Static.serve`:
+### 2. Add the plug
+
+In the main module, build the plug once and call it before `Static.serve`.
+In a generated app, `let c = island_assets(c)` becomes
+`let c = pwa(island_assets(c))`:
 
 ```march
 let pwa = Bastion.Pwa.plug(Offline.config())
 
--- in the handler, after island_assets and before static_files:
-let c = pwa(c)
+-- in the handler:
+let c = pwa(island_assets(c))
 ```
 
-In a generated app, `let c = island_assets(c)` becomes
-`let c = pwa(island_assets(c))`.
+The plug serves the [four routes](#routes) the browser needs and passes every
+other request through.
+
+### 3. Add the tags to the layout
 
 In the layout's `<head>`:
 
@@ -80,8 +111,12 @@ ${IOList.from_string(Bastion.Pwa.head_tags(Offline.config()))}
 ```
 
 `head_tags` returns a `String`. Wrap it in an `IOList`, or `~H` escapes it.
+It adds the manifest link, the theme color and the script that registers the
+service worker.
 
-In each public handler that may be saved:
+### 4. Mark the pages to save
+
+In each handler whose page may be saved:
 
 ```march
 conn
@@ -92,14 +127,67 @@ conn
 Mark the start URL (`/` unless you call `with_start_url`). If it is not
 saved, the installed app opens on the offline page when there is no network.
 
-**Route public pages outside the session pipeline.** `cacheable` saves nothing
-for a request that went through the usual `Session.load |> CSRF.ensure_token`:
-the first response sets a cookie, and every later request has a session with a
-CSRF token in it. `cacheable_trusted` is not the fix. It would save that
-visitor's CSRF token and signed-in layout for whoever uses the browser next.
-`seal` knows only `Bastion.Session`. If your app tells visitors apart in
-another way, such as a cookie of its own, do not call `cacheable` on a page
-that depends on it.
+### 5. Check that it works
+
+The settings above turn the feature on only in production, so build a release
+and run it with `MARCH_ENV=prod`. `http://localhost` is enough for a service
+worker.
+
+```bash
+forge build --release
+```
+
+```bash
+MARCH_ENV=prod .march/build/release/my_app
+```
+
+Then:
+
+1. Ask for a marked page and look for the header. Use a `GET`: `seal` does not
+   mark the answer to a `HEAD`, so `curl -I` shows nothing.
+
+   ```bash
+   curl -s -o /dev/null -D - http://localhost:4000/ | grep -i bastion-offline
+   ```
+
+   It should print `bastion-offline: cache`. If it prints nothing, see
+   [A page is not saved](#a-page-is-not-saved).
+2. Open the page in a browser and open the developer tools. In Chrome, look
+   under Application: "Service workers" should list `/sw.js` as activated, and
+   "Cache storage" should show `bastion-pages` with your page in it.
+3. Turn the network off (in Chrome: Network, then "Offline") and reload. The
+   page still opens, and its `<html>` tag now has `data-bastion-page="saved"`.
+4. Still offline, open a page you did not mark. You get the offline page.
+
+In production the session cookie is `Secure`. Chrome accepts such a cookie on
+`http://localhost`. Safari does not, so there, test anything that signs in
+over HTTPS.
+
+When you are done, remove the worker from that browser (in Chrome: Application,
+"Service workers", "Unregister", then "Clear site data"), or it keeps answering
+for `localhost` on that port.
+
+### A page is not saved
+
+Work down this list. `seal` makes the first six checks, so the `curl` command
+above shows the result without a browser.
+
+| Cause | Fix |
+|---|---|
+| The handler does not call `cacheable` | Add it. Nothing is saved unless a handler asks |
+| The app does not use `BastionServer` | Call `seal` yourself. See [Without `BastionServer`](#without-bastionserver) |
+| The response sets a cookie, or the session holds anything, a CSRF token included | See [Pages and sessions](#pages-and-sessions) |
+| The URL has a query string, or the request has an `Authorization` header | Drop it, or see [`cacheable_trusted`](#cacheable_trusted) |
+| The status is not 200 | Only a 200 is saved. A redirect is not; mark the page it leads to |
+| `Cache-Control` contains `private` or `no-store` | Remove it from this page |
+| The header is there, but the page has no styles offline | The stylesheet's `Cache-Control` lacks `public`. See [Everything else](#everything-else) |
+| The header is there, but nothing is in `bastion-pages` | The worker is not installed. Check that the layout has `head_tags`, that `with_enabled` is true, and the console for a line starting `[bastion]` |
+| The worker does not install | The offline page did not answer 200 to a visitor with no cookies. See [The offline page](#the-offline-page) |
+| The copy was there and is gone | It [expired](#expiry), the visitor [signed out](#signing-out), a later visit got an answer that may not be saved, or more than 50 pages were saved |
+
+---
+
+## Settings and routes
 
 ### Settings
 
@@ -113,7 +201,10 @@ that depends on it.
 | `with_assets_url(prefix)` | `/assets` | Prefix for the files in `priv/static/assets/manifest.json` |
 | `with_offline_path(path)` | `/_bastion/offline` | See [The offline page](#the-offline-page) |
 | `with_max_age(seconds)` | `2592000` (30 days) | How long a saved page may be shown. See [Expiry](#expiry) |
-| `with_enabled(on)` | `true` | `false` removes an installed worker |
+| `with_enabled(on)` | `true` | `false` removes an installed worker. See [Running it](#running-it) |
+
+Each `with_*` function takes the config as its first argument and returns a
+new one, so they chain with `|>`.
 
 The precache list is `/_bastion/pwa.js`, the URLs you give, and every file in
 `priv/static/assets/manifest.json` except source maps. A URL whose answer may
@@ -134,8 +225,9 @@ The plug answers `GET` requests only. Everything else passes through.
 
 `/sw.js` has an `ETag` and answers a matching `If-None-Match` with 304. The
 worker's version changes when the offline path, the maximum age, the precache
-list or the worker's code changes. The plug reads the asset manifest once, when it is
-built, so restart the server after building assets.
+list or the worker's code changes; browsers then install the new worker on
+their own. The plug reads the asset manifest once, when it is built, so restart
+the server after building assets.
 
 ### Without `BastionServer`
 
@@ -180,6 +272,44 @@ session cookie is sent only when the session changes, so `seal` also looks at
 the session itself. Anything in the session counts, a CSRF token included. It
 can look only at a session that was loaded on this request: a handler that
 never loads the session must not show anything that belongs to the visitor.
+
+### Pages and sessions
+
+`cacheable` saves a page only for a visitor whose session is empty. A newly
+generated app loads no session, so there it works as it is.
+
+It stops working once every request goes through `Session.load` and
+`CSRF.ensure_token`: the first response sets a cookie, and every later request
+has a session with a CSRF token in it. Nothing is saved, and no error says why.
+
+The fix is to load the session only for the routes that need it, and leave the
+public pages without one:
+
+```march
+pfn with_session(handler) do
+  fn conn -> handler(Bastion.Session.load(conn, session_secret()))
+end
+
+pfn build_router() : Router do
+  Router.new()
+  |> Router.get("/", home)                          -- no session: may be saved
+  |> Router.get("/pricing", pricing)                -- no session: may be saved
+  |> Router.get("/account", with_session(account))  -- never saved
+end
+```
+
+`session_secret()` stands for wherever your app keeps its session secret.
+
+A page without a session cannot show who is signed in, and cannot hold a form
+with a CSRF token. That is the price of a page that is the same for everyone.
+
+`cacheable_trusted` is not the fix. On a page that shows the session it would
+save that visitor's CSRF token and signed-in layout for whoever uses the
+browser next.
+
+`seal` knows only `Bastion.Session`. If your app tells visitors apart in
+another way, such as a cookie of its own, do not call `cacheable` on a page
+that depends on it.
 
 ### `cacheable_trusted`
 
@@ -239,6 +369,31 @@ cookie is not a sign-out: `Auth.load_current_user_with_remember` uses
 
 ---
 
+## Expiry
+
+A saved page is shown for 30 days at most, counted from when it was last
+saved. Change that with `with_max_age(cfg, seconds)`.
+
+Each saved page carries a `Bastion-Saved-At` header: when it was saved, in
+seconds since 1970, by the browser's clock. The worker sets it, in place of any
+the server sent. A saved page has expired when its age has reached
+`with_max_age`, or when its stamp is missing, cannot be read or is in the
+future. With a maximum age of 0 or less, every saved page has expired.
+
+- An expired page is never shown. The worker deletes it when it looks it up, and
+  goes on as if the page had not been saved: it waits for the network as long as
+  that takes, and shows the offline page if the request fails.
+- Each time the browser starts the worker, and when a new version activates, the
+  worker deletes every expired page.
+- A page's age counts from the last time its content was saved. A 5xx answer
+  keeps the copy and does not make it younger.
+- Every online visit to a marked page saves it again, so a page in regular use
+  does not expire.
+
+Saved files and the offline page do not expire.
+
+---
+
 ## What the worker does
 
 The worker handles only `GET` requests to its own origin that have no `Range`
@@ -268,24 +423,7 @@ tag, and with its other headers as stored, so the page's CSP still applies.
 The attribute is added only when `Content-Type` names UTF-8 and nothing but
 whitespace, comments and a doctype comes before `<html`.
 
-#### Expiry
-
-Each saved page carries a `Bastion-Saved-At` header: when it was saved, in
-seconds since 1970, by the browser's clock. The worker sets it, in place of any
-the server sent. A saved page has expired when its age has reached
-`with_max_age`, or when its stamp is missing, cannot be read or is in the
-future. With a maximum age of 0 or less, every saved page has expired.
-
-- An expired page is never shown. The worker deletes it when it looks it up, and
-  goes on as if the page had not been saved: it waits for the network as long as
-  that takes, and shows the offline page if the request fails.
-- Each time the browser starts the worker, and when a new version activates, the
-  worker deletes every expired page.
-- A page's age counts from the last time its content was saved. A 5xx answer
-  keeps the copy and does not make it younger.
-- Pages saved before expiry was added have no stamp. They are deleted.
-
-Saved files and the offline page do not expire.
+#### The first visit
 
 The first page a visitor opens loads before the worker exists.
 `/_bastion/pwa.js` asks the worker to fetch and save that page and the
@@ -496,7 +634,7 @@ back.
 
 ## Running it
 
-**Turn it on only in production**, as the [setup](#setup) does. In
+**Turn it on only in production**, as the [quick start](#quick-start) does. In
 development a worker can keep serving old files.
 
 **To remove it**, deploy with `with_enabled(cfg, false)` and keep the plug.
@@ -565,11 +703,14 @@ saved data, separate from Safari's.
 
 Also not verified:
 
-- Three behaviours in Safari, whose tests are skipped in WebKit under
-  Playwright: a 304 keeps a page saved; a page rendered for a signed-in visitor
-  is never saved; and the offline page is saved as a signed-out visitor sees it.
-- That the generated scripts are byte for byte the same when built on Linux.
-  Only macOS has been tried; the first CI run will show.
+- Five browser tests are skipped in WebKit, so Safari's behaviour in these
+  cases is untested: a 304 keeps a page saved; a page rendered for a signed-in
+  visitor is never saved; the offline page is saved as a signed-out visitor
+  sees it; and the server's sign-out cookie reaches the browser and clears the
+  saved pages (two tests). The first is skipped because WebKit has no HTTP
+  cache under Playwright, the others because it drops `Secure` cookies on
+  `http://localhost`. What the page script does once it has the sign-out
+  cookie is tested in both browsers.
 
 ## Not yet checked on real devices
 
@@ -585,6 +726,9 @@ phone yet. On an iPhone and on an Android phone, over HTTPS:
 ---
 
 ## How the browser scripts are built
+
+This section is for people who change Bastion itself. Nothing in it is needed
+to use the feature.
 
 The service worker, the registration script and the form script are written in
 March and compiled to JavaScript.
