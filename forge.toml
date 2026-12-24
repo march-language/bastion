@@ -13,7 +13,7 @@ doc     = "Scaffold a new Bastion application"
 [archive.task.bastion.server]
 command = "bastion.server"
 module  = "lib/forge/server.march"
-doc     = "Start the development server with live reload"
+doc     = "Start the development server; it restarts when a file changes"
 
 [archive.task.bastion.routes]
 command = "bastion.routes"

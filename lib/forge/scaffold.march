@@ -313,7 +313,8 @@ end
 
 pfn config_dev(name) do
   "mod Config.Dev do\n"
-  ++ "  let port         : Int    = 4000\n"
+  ++ "  needs IO.Process\n"
+  ++ "  let port         : Int    = match Authority.must(Process.env(\"PORT\")) do Some(p) -> (match string_to_int(p) do Some(n) -> n | None -> 4000 end) | None -> 4000 end\n"
   ++ "  let debug        : Bool   = true\n"
   ++ "  let log_level    : String = \"debug\"\n"
   ++ "  let log_format   : String = \"text\"\n"
@@ -559,7 +560,7 @@ pfn readme(name, pascal) do
   "## Getting started\n\n" ++
   "```bash\n" ++
   "forge deps\n" ++
-  "forge run\n" ++
+  "forge bastion.server   # restarts when you edit a file\n" ++
   "```\n\n" ++
   "Visit http://localhost:4000\n\n" ++
   "## Structure\n\n" ++

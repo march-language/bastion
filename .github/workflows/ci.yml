@@ -169,6 +169,11 @@ jobs:
       - name: Smoke test a generated app release
         run: ci/check_new_app.sh
 
+      # forge bastion.server: serves, restarts after an edit, waits while the app
+      # is broken, and leaves nothing running after Ctrl+C.
+      - name: Test the dev server in a new app
+        run: python3 ci/check_dev_server.py
+
       - name: Run every generator on a new app and check the output
         run: ci/check_generators.sh
 
