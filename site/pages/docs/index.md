@@ -13,6 +13,8 @@ Bastion is the web framework for March, a statically typed language that compile
 2. [March for web developers](march-for-web-developers.html): just enough of the language.
 3. [Project structure](project-structure.html): what each file is for.
 
+Know Phoenix already? [Coming from Phoenix](coming-from-phoenix.html) maps what you know onto Bastion.
+
 ## How an app works
 
 - [Request lifecycle](request-lifecycle.html): how a request becomes a response.

@@ -2,33 +2,35 @@
 -- appear in the sidebar, the previous and next links, and search.
 mod SiteNav do
 
-  type Entry = { slug : String, label : String }
+  -- source is the file to edit, from the top of the repository.
+  type Entry = { slug : String, label : String, source : String }
 
   fn sections() : List((String, List(Entry))) do
     [
       ("Start here", [
-        entry("index", "Overview"),
-        entry("getting-started", "Getting started"),
-        entry("march-for-web-developers", "March for web developers"),
-        entry("project-structure", "Project structure")
+        entry("index", "Overview", "site/pages/docs/index.md"),
+        entry("getting-started", "Getting started", "guides/getting-started.md"),
+        entry("march-for-web-developers", "March for web developers", "guides/march-for-web-developers.md"),
+        entry("project-structure", "Project structure", "guides/project-structure.md"),
+        entry("coming-from-phoenix", "Coming from Phoenix", "site/pages/docs/coming-from-phoenix.md")
       ]),
       ("Guides", [
-        entry("request-lifecycle", "Request lifecycle"),
-        entry("routing", "Routing"),
-        entry("controllers", "Controllers"),
-        entry("templates", "Templates"),
-        entry("forms", "Forms")
+        entry("request-lifecycle", "Request lifecycle", "guides/request-lifecycle.md"),
+        entry("routing", "Routing", "guides/routing.md"),
+        entry("controllers", "Controllers", "guides/controllers.md"),
+        entry("templates", "Templates", "guides/templates.md"),
+        entry("forms", "Forms", "guides/forms.md")
       ]),
       ("Reference", [
-        entry("commands", "Commands"),
-        entry("status", "What works today"),
-        entry("performance", "Performance")
+        entry("commands", "Commands", "forge.toml"),
+        entry("status", "What works today", "site/pages/docs/status.md"),
+        entry("performance", "Performance", "site/pages/docs/performance.md")
       ])
     ]
   end
 
-  pfn entry(slug : String, label : String) : Entry do
-    { slug: slug, label: label }
+  pfn entry(slug : String, label : String, source : String) : Entry do
+    { slug: slug, label: label, source: source }
   end
 
   fn entries() : List(Entry) do
@@ -40,6 +42,10 @@ mod SiteNav do
 
   fn listed(slug : String) : Bool do
     List.any(entries(), fn e -> e.slug == slug)
+  end
+
+  fn find(slug : String) : Option(Entry) do
+    List.head_opt(List.filter(entries(), fn e -> e.slug == slug))
   end
 
   doc "The pages before and after this one."

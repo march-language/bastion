@@ -84,7 +84,9 @@ def hero():
     for name, _, _, drop in WALLS:
         y = CY + drop
         parts.append(f'<path class="gate" d="M{CX - 19} {y - 11:.1f}v22M{CX + 19} {y - 11:.1f}v22"/>')
-        parts.append(f'<text x="{CX + 30}" y="{y - 17:.1f}">{name}</text>')
+        width = len(name) * 10.8 + 22
+        parts.append(f'<g class="sign"><rect x="{CX + 30}" y="{y - 15:.1f}" width="{width:.0f}" height="30" rx="3"/>'
+                     f'<text x="{CX + 41}" y="{y + 6:.1f}">{name}</text></g>')
     stop = CY + WALLS[1][3] + 22
     parts.append(f'<g id="runner" class="runner" style="--y:{stop:.0f}px"><circle r="12" cx="{CX}"/></g>')
     parts.append("</svg>")

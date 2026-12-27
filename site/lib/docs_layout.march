@@ -14,6 +14,9 @@ mod SiteDocs do
     <title>${title}</title>
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="description" content="${description}">
+    <meta property="og:title" content="${title}">
+    <meta property="og:description" content="${description}">
+    <meta property="og:type" content="website">
     <link rel="icon" href="${root}favicon.svg" type="image/svg+xml">
     <link rel="stylesheet" href="${root}site.css">
     <script src="${root}theme.js"></script>
@@ -43,6 +46,7 @@ mod SiteDocs do
     let bar  = top_bar("../", docs_buttons())
     let side = sidebar(slug)
     let turn = neighbours(slug)
+    let edit = edit_link(slug)
     let body = ~H"""
     ${bar}
     <div class="shell">
@@ -50,6 +54,7 @@ mod SiteDocs do
     <div class="page">
     <main class="prose" id="main">
     ${content}
+    ${edit}
     ${turn}
     </main>
     <nav class="toc" aria-label="On this page"></nav>
@@ -61,6 +66,15 @@ mod SiteDocs do
     </dialog>
     """
     document("../", title ++ " · Bastion", description, "docs", body)
+  end
+
+  pfn edit_link(slug : String) : IOList do
+    match SiteNav.find(slug) do
+    None -> IOList.empty()
+    Some(item) ->
+      let href = "https://github.com/march-language/bastion/edit/main/" ++ item.source
+      ~H"""<p class="edit"><a href="${href}">Edit this page on GitHub</a></p>"""
+    end
   end
 
   pfn docs_buttons() : IOList do

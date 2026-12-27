@@ -1,21 +1,40 @@
 // Shared by every page. Nothing here is needed to read the site.
 
-// Colour March code: keywords, types, strings and comments.
-const TOKEN = /(--.*)|(~H"""[\s\S]*?"""|"""[\s\S]*?"""|~?H?"(?:\\.|[^"\\])*")|\b(mod|fn|pfn|do|end|let|match|if|else|with|import|type|needs|test|describe|assert|true|false)\b|\b([A-Z]\w*)\b/g;
+// Colour code. Each language lists its patterns as [class, regex source].
 const escape = (text) => text.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
-for (const code of document.querySelectorAll("code.language-march, code.language-march-error")) {
-  const text = code.textContent;
-  let html = "", at = 0;
-  for (const m of text.matchAll(TOKEN)) {
-    const kind = m[1] ? "c" : m[2] ? "s" : m[3] ? "k" : "t";
-    html += escape(text.slice(at, m.index)) + `<span class="${kind}">${escape(m[0])}</span>`;
-    at = m.index + m[0].length;
+const march = [
+  ["c", String.raw`--.*`],
+  ["s", String.raw`~H"""[\s\S]*?"""|"""[\s\S]*?"""|~?H?"(?:\\.|[^"\\])*"`],
+  ["k", String.raw`\b(?:mod|fn|pfn|do|end|let|match|if|else|with|import|type|needs|test|describe|assert|true|false)\b`],
+  ["t", String.raw`\b[A-Z]\w*\b`],
+];
+const LANGUAGES = {
+  march,
+  "march-error": march,
+  html: [
+    ["c", String.raw`<!--[\s\S]*?-->`],
+    ["t", String.raw`\{[^{}\n]*\}`],
+    ["s", String.raw`"[^"\n]*"`],
+    ["k", String.raw`<\/?[\w.:]+|\/?>`],
+  ],
+  toml: [["c", String.raw`#.*`], ["s", String.raw`"[^"\n]*"`], ["k", String.raw`^\[.*\]$`]],
+};
+for (const [name, patterns] of Object.entries(LANGUAGES)) {
+  const all = new RegExp(patterns.map(([, source]) => `(${source})`).join("|"), "gm");
+  for (const code of document.querySelectorAll(`code.language-${name}`)) {
+    const text = code.textContent;
+    let html = "", at = 0;
+    for (const m of text.matchAll(all)) {
+      const kind = patterns[m.findIndex((group, i) => i > 0 && group !== undefined) - 1][0];
+      html += escape(text.slice(at, m.index)) + `<span class="${kind}">${escape(m[0])}</span>`;
+      at = m.index + m[0].length;
+    }
+    code.innerHTML = html + escape(text.slice(at));
   }
-  code.innerHTML = html + escape(text.slice(at));
 }
 
-// Copy buttons on shell commands.
-for (const code of document.querySelectorAll("code.language-sh")) {
+// Copy buttons: on every code block in the documentation, and on commands elsewhere.
+for (const code of document.querySelectorAll(".prose pre > code, code.language-sh")) {
   const pre = code.parentElement;
   const box = document.createElement("div");
   const button = document.createElement("button");
@@ -64,6 +83,7 @@ if (runner) {
     timer = setTimeout(() => answer.replaceChildren(document.getElementById(button.dataset.answer).content.cloneNode(true)), wait);
   };
   for (const button of buttons) button.addEventListener("click", () => send(button));
+  send(buttons[0]);
 }
 
 // Documentation pages.
@@ -89,6 +109,15 @@ if (prose && side) {
     h.append(a);
   }
 
+  // Mark the section being read in the list on the right.
+  const mark = () => {
+    const now = sections.findLast((h) => h.getBoundingClientRect().top < 140) || sections[0];
+    for (const a of toc.querySelectorAll("a")) a.toggleAttribute("aria-current", !!now && a.hash === "#" + now.id);
+  };
+  if (sections.length > 1) { addEventListener("scroll", mark, { passive: true }); mark(); }
+
+  if (/Mac|iPhone|iPad/.test(navigator.platform)) for (const key of document.querySelectorAll("kbd")) key.textContent = "⌘K";
+
   const menu = document.querySelector("#menu");
   menu.addEventListener("click", () => menu.setAttribute("aria-expanded", side.classList.toggle("open")));
 
@@ -103,7 +132,7 @@ if (prose && side) {
     const parts = [{ href: a.href, title: a.textContent, text: "" }];
     for (const node of page.children) {
       if (/^H[23]$/.test(node.tagName)) parts.push({ href: a.href + "#" + node.id, title: a.textContent + ": " + node.textContent, text: "" });
-      else if (!node.matches(".turn")) parts.at(-1).text += " " + node.textContent;
+      else if (!node.matches(".turn, .edit")) parts.at(-1).text += " " + node.textContent;
     }
     return parts;
   })).then((pages) => pages.flat());

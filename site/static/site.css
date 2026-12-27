@@ -79,8 +79,9 @@ pre { margin: 0; overflow-x: auto; font-size: 14px; line-height: 1.65; tab-size:
 .fort .keep { fill: var(--keep); }
 .fort .roof { fill: none; stroke: light-dark(#c9304f, #ea6079); stroke-width: 3; }
 .fort .gate { stroke: var(--keep); stroke-width: 7; }
-.fort text { font: 600 18px var(--mono); fill: var(--ink); paint-order: stroke; stroke: var(--yard2); stroke-width: 5; }
-.fort .on-keep { fill: #fff; stroke: none; font-size: 17px; }
+.fort text { font: 600 18px var(--mono); fill: var(--paper); }
+.fort .sign rect { fill: var(--ink); }
+.fort .on-keep { fill: #fff; font-size: 17px; }
 .runner { transform: translateY(var(--y)); transition: transform .7s cubic-bezier(.4, 0, .3, 1); }
 .runner circle { fill: light-dark(#0f2a30, #ffffff); stroke: light-dark(#fff, #0b2126); stroke-width: 4; }
 
@@ -163,10 +164,10 @@ pre { margin: 0; overflow-x: auto; font-size: 14px; line-height: 1.65; tab-size:
 .steps ol { margin: 0; padding: 0; list-style: none; }
 .steps li + li { margin-top: 20px; }
 .steps li > span { display: block; font-weight: 600; margin-bottom: 6px; }
-.cmd { position: relative; background: light-dark(#f4fbfa, #0a272c); border-radius: 4px; }
+.cmd { display: flex; align-items: flex-start; background: light-dark(#f4fbfa, #0a272c); border-radius: 4px; }
 .docs .cmd { background: var(--code); }
-.cmd pre { background: none; padding: 14px 84px 14px 18px; border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.copy { position: absolute; top: 5px; right: 6px; min-height: 38px; padding: 4px 12px; border: 0; border-radius: 3px; background: inherit; font-size: 14px; font-weight: 600; color: var(--soft); }
+.cmd pre { flex: 1; background: none; padding: 14px 4px 14px 18px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.copy { flex: none; margin: 5px 6px; min-height: 38px; padding: 4px 12px; border: 0; border-radius: 3px; background: inherit; font-size: 14px; font-weight: 600; color: var(--soft); }
 .copy:hover { background: var(--line); color: var(--ink); }
 
 .foot { display: flex; flex-wrap: wrap; gap: 8px 28px; padding: 32px max(20px, calc((100vw - 1200px) / 2)); background: var(--deep); color: #a9cdcd; font-size: 15px; }
@@ -199,7 +200,8 @@ kbd { font: 500 13px var(--mono); }
 .prose :not(pre) > code { font-size: .88em; padding: .12em .35em; border-radius: 3px; background: var(--code); overflow-wrap: anywhere; }
 .prose blockquote :not(pre) > code { background: light-dark(#fff, #0b2126); }
 .prose pre { padding: 18px 20px; border-radius: 4px; background: var(--code); }
-.prose .cmd pre { padding-right: 84px; white-space: pre; }
+.prose .cmd pre { background: none; padding-right: 4px; white-space: pre; }
+.edit { margin-top: 48px; font-size: 15px; }
 .prose hr { border: 0; border-top: 1px solid var(--line); margin: 40px 0; }
 .table { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 16px; font-variant-numeric: tabular-nums; }
@@ -211,7 +213,8 @@ td:first-child code { white-space: nowrap; }
 .toc b { display: block; margin-bottom: 8px; }
 .toc a { display: block; padding: 5px 0; color: var(--soft); text-decoration: none; }
 .toc a:hover { color: var(--ink); text-decoration: underline; }
-.turn { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px; margin-top: 64px; padding-top: 24px; border-top: 1px solid var(--line); }
+.toc a[aria-current] { color: var(--ink); font-weight: 600; }
+.turn { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px; margin-top: 20px; padding-top: 24px; border-top: 1px solid var(--line); }
 .turn a { font-weight: 600; } .turn a:last-child:not(:first-child) { text-align: right; }
 .turn small { display: block; font-size: 14px; font-weight: 400; color: var(--soft); }
 .only-small { display: none; }
@@ -238,6 +241,7 @@ dialog p { padding: 20px; color: var(--soft); }
 @media (max-width: 860px) {
   .hero, .pair, .owners, .works, .steps { grid-template-columns: minmax(0, 1fr); }
   .hero-text { padding-bottom: 0; }
+  .answer { min-height: 0; }
   .fort { width: 620px; margin-left: 50%; transform: translateX(-50%); }
   .shell { display: block; }
   .only-small { display: grid; }
@@ -247,6 +251,7 @@ dialog p { padding: 20px; color: var(--soft); }
   .page { padding: 32px 20px 64px; }
 }
 @media (max-width: 560px) {
+  .answer { min-height: 5.2em; }
   .top { gap: 6px 18px; }
   .hits li { grid-template-columns: minmax(0, 1fr); }
   .works .built ul { columns: 1; }

@@ -19,10 +19,10 @@
 <path class="roof" d="M466.0 400.0L433.0 457.2L367.0 457.2L334.0 400.0L367.0 342.8L433.0 342.8ZM334 400H343M457 400H466"/>
 <text class="on-keep" x="400" y="406" text-anchor="middle">SignupForm</text>
 <path class="gate" d="M381 610.2v22M419 610.2v22"/>
-<text x="430" y="604.2">Session.load</text>
+<g class="sign"><rect x="430" y="606.2" width="152" height="30" rx="3"/><text x="441" y="627.2">Session.load</text></g>
 <path class="gate" d="M381 550.0v22M419 550.0v22"/>
-<text x="430" y="544.0">CSRF.protect</text>
+<g class="sign"><rect x="430" y="546.0" width="152" height="30" rx="3"/><text x="441" y="567.0">CSRF.protect</text></g>
 <path class="gate" d="M381 494.7v22M419 494.7v22"/>
-<text x="430" y="488.7">Router</text>
+<g class="sign"><rect x="430" y="490.7" width="87" height="30" rx="3"/><text x="441" y="511.7">Router</text></g>
 <g id="runner" class="runner" style="--y:583px"><circle r="12" cx="400"/></g>
 </svg>

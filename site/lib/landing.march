@@ -39,7 +39,7 @@ mod SiteLanding do
       <div class="hero-text">
         <h1>The web framework for March</h1>
         <p class="lead">Server-rendered pages, forms, sessions and live updates, written in one statically typed language and shipped as one native program.</p>
-        <p class="actions"><a class="button" href="docs/getting-started.html">Get started</a><a href="docs/index.html">Read the docs</a></p>
+        <p class="actions"><a class="button" href="docs/getting-started.html">Get started</a><a href="docs/index.html">Read the docs</a><a href="docs/coming-from-phoenix.html">Coming from Phoenix?</a></p>
         <fieldset class="requests">
           <legend>Send a request to a sign-up form</legend>
           <div>
