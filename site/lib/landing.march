@@ -10,7 +10,7 @@ mod SiteLanding do
     let bar     = SiteDocs.top_bar("", IOList.empty())
     let hero    = hero(IOList.from_string(SiteSamples.read("partials/fort.svg")))
     let hits    = quick_hits()
-    let code    = source_code(SiteSamples.read("../guides/examples/forms/signup_form.march"))
+    let code    = source_code(SiteSamples.read("../guides/examples/invoices/invoices.march"))
     let islands = islands(SiteSamples.read("../guides/examples/islands/quantity.march"))
     let numbers = measurements()
     let status  = status()
@@ -42,19 +42,19 @@ mod SiteLanding do
         <p class="lead">Server-rendered pages, forms, sessions and live updates, written in one statically typed language and shipped as one native program.</p>
         <p class="actions"><a class="button" href="docs/getting-started.html">Get started</a><a href="docs/index.html">Read the docs</a><a href="docs/coming-from-phoenix.html">Coming from Phoenix?</a></p>
         <fieldset class="requests">
-          <legend>Send a request to a sign-up form</legend>
+          <legend>Try to steal an invoice</legend>
           <div>
-            <button type="button" data-stop="583" data-answer="a-token" aria-pressed="true">Post without a token</button>
-            <button type="button" data-stop="528" data-answer="a-lost" aria-pressed="false">Wrong address</button>
-            <button type="button" data-stop="474" data-answer="a-email" aria-pressed="false">Bad email</button>
-            <button type="button" data-stop="474" data-answer="a-ok" aria-pressed="false">Valid sign-up</button>
+            <button type="button" data-stop="643" data-answer="a-guess" aria-pressed="true">Guess passwords</button>
+            <button type="button" data-stop="583" data-answer="a-login" aria-pressed="false">Skip login</button>
+            <button type="button" data-stop="528" data-answer="a-passwd" aria-pressed="false">Read /etc/passwd</button>
+            <button type="button" data-stop="474" data-answer="a-ok" aria-pressed="false">Open invoice</button>
           </div>
-          <p class="answer" id="answer" aria-live="polite"><b>403</b><span>Stopped by <code>CSRF.protect</code>. The form had no token, so your code never ran.</span></p>
+          <p class="answer" id="answer" aria-live="polite"><b>429</b><span>Stopped by <code>RateLimit</code>. An address gets ten login attempts a minute.</span></p>
         </fieldset>
-        <template id="a-token"><b>403</b><span>Stopped by <code>CSRF.protect</code>. The form had no token, so your code never ran.</span></template>
-        <template id="a-lost"><b>404</b><span>Stopped by <code>Router</code>. No route matches, so it answers with an error page.</span></template>
-        <template id="a-email"><b>422</b><span>Reached <code>SignupForm</code>. The page comes back with the error beside the field and the visitor's text kept.</span></template>
-        <template id="a-ok"><b>302</b><span>Reached <code>SignupForm</code>. The visitor goes back to the form and sees “Thanks for signing up!”</span></template>
+        <template id="a-guess"><b>429</b><span>Stopped by <code>RateLimit</code>. An address gets ten login attempts a minute.</span></template>
+        <template id="a-login"><b>302</b><span>Stopped by <code>Auth</code>. The visitor is sent to the login page.</span></template>
+        <template id="a-passwd"><b>404</b><span>The page has a bug and tries to open it. March refuses: this code may only read <code>/srv/invoices</code>.</span></template>
+        <template id="a-ok"><b>200</b><span>Logged in, and the file is in the right folder. Here is the invoice.</span></template>
       </div>
       ${fort}
     </section>
@@ -85,40 +85,46 @@ mod SiteLanding do
     ~H"""<li><h3>${title}</h3><p>${text}</p><code>${code}</code></li>"""
   end
 
-  -- The functions behind the drawing, quoted from the forms guide's example.
+  -- The functions behind the drawing, quoted from a tested example.
   pfn source_code(source : String) : IOList do
-    let guard  = march(SiteSamples.function(source, "guard"))
+    let limit = march(SiteSamples.function(source, "limit_logins"))
+    let read  = march(SiteSamples.function(source, "read_invoice"))
+    let show  = march(SiteSamples.function(source, "show"))
+    let check = march(SiteSamples.function(source, "invoices"))
     let router = march(SiteSamples.function(source, "router"))
-    let call   = march(SiteSamples.function(source, "call"))
-    let gate   = march(SiteSamples.function(source, "signup_gate"))
-    let create = march(SiteSamples.function(source, "create"))
     ~H"""
     <section class="band deep">
       <div class="head">
-        <h2>The code behind those four answers</h2>
-        <p>Every request is one value, <code>conn</code>, passed through ordinary functions. This example comes from the <a href="docs/forms.html">forms guide</a>, and its tests check these responses.</p>
+        <h2>Even buggy code stays in its folder</h2>
+        <p>The invoice page opens whatever name the visitor sends. That is a bug, and March still won't read a file outside <code>/srv/invoices</code>. Its tests check the four answers above. Read more about <a href="https://march-lang.org/docs/capabilities/">capabilities in March</a>.</p>
       </div>
       <div class="pair">
-        <div class="wide">
-          <h3>The walls</h3>
-          <p>Load the session, check the token, then route.</p>
-          ${call}
+        <div>
+          <h3>The bug</h3>
+          <p>Nothing checks <code>file</code>, so <code>../../etc/passwd</code> gets this far.</p>
+          ${show}
+          <h3>The limit</h3>
+          <p><code>restrict</code> says what the code inside it may do. Here, that is reading one folder.</p>
+          ${read}
+          <h3>A login of your own</h3>
+          <p>One command writes sign-up, login with a rate limit, and the check for a logged-in visitor.</p>
+          <pre><code class="language-text">forge bastion.gen.auth</code></pre>
         </div>
         <div>
-          <h3>The check</h3>
-          <p>A bad token answers 403 here, and the router never sees the request.</p>
-          ${guard}
+          <h3>The refusal</h3>
+          <p>March checks the path before it opens the file, and logs what it refused.</p>
+          <pre><code class="language-text">IO.FileRead("/srv/invoices/../../etc/passwd")
+refused by the restrict at invoices.march:33
+(IO.FileRead("/srv/invoices"))</code></pre>
+          <h3>The login check</h3>
+          <p>Without a logged-in visitor, <code>show</code> never runs.</p>
+          ${check}
           <h3>The routes</h3>
           <p>A method, a path and a function.</p>
           ${router}
-        </div>
-        <div>
-          <h3>The rules</h3>
-          <p>Only the fields you name are read from the form.</p>
-          ${gate}
-          <h3>The answer</h3>
-          <p>Valid input redirects. Anything else shows the page again with its errors.</p>
-          ${create}
+          <h3>The rate limit</h3>
+          <p>Only login attempts count towards it.</p>
+          ${limit}
         </div>
       </div>
     </section>

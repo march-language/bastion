@@ -4,6 +4,13 @@ All notable changes to Bastion are listed here, newest first.
 
 ## Unreleased
 
+- Fixed: the forms written by `forge bastion.gen.auth` had no CSRF token, so an
+  app that used `CSRF.protect` answered 403 to every login and sign-up. In an app
+  that already ran the generator, add `conn` as the first parameter of each
+  `render_*` function in its auth controllers, and `~H` adds the token. In
+  `render_reset_form`, also write `${CSRF.tag(conn)}` after the form tag.
+- Fixed: the generated password reset form couldn't be sent. Its route was PATCH,
+  which browsers don't send from a form. Change it to POST in your router.
 - **Security: text stored in a session could set other session keys.** Keys and
   values weren't escaped, so a value containing `;current_user_id=1` was read
   back as that key. `Auth.require_auth` stores the requested path, so a crafted

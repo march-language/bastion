@@ -65,7 +65,7 @@ document.querySelector("#theme")?.addEventListener("click", () => {
 });
 
 // Landing page: send a request at the fort. The stops and answers are the ones
-// guides/examples/forms/test/signup_form_test.march checks.
+// guides/examples/invoices/test/invoices_test.march checks.
 const runner = document.querySelector("#runner");
 if (runner) {
   const buttons = [...document.querySelectorAll("[data-stop]")];

@@ -76,7 +76,7 @@ forge bastion.depot.reset       # roll back all migrations, re-apply (dev only)
 
 **When you change a public API, update the guide that covers it in `guides/` and its
 example, then run `sh ci/check_guides.sh`.** The website in `site/` publishes the guides
-and quotes `guides/examples/forms/signup_form.march`; a new guide also needs a line in
+and quotes `guides/examples/invoices/invoices.march`; a new guide also needs a line in
 `site/lib/nav.march`.
 
 **After editing any `.march` file, run `forge check` to typecheck the whole project quickly before proceeding.**

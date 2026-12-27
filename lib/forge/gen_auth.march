@@ -513,7 +513,7 @@ let rate_table : Vault(List(Int)) = Authority.must(Vault.open("auth_rate_limit")
 
 fn new(conn) do
   let gate = Accounts.change_user_registration([])
-  H.html(conn, 200, render_form(gate, ""))
+  H.html(conn, 200, render_form(conn, gate, ""))
 end
 
 fn create(conn) do
@@ -527,14 +527,15 @@ fn create(conn) do
         |> Flash.put("info", "Account created! Please check your email to confirm your account.")
         |> H.redirect("/users/log_in")
     Err(gate) ->
-      H.html(conn2, 422, render_form(gate, ""))
+      H.html(conn2, 422, render_form(conn2, gate, ""))
     end
   end
   end
 end
 
--- TODO: replace with your ~H template
-pfn render_form(_gate, _error) do
+-- TODO: replace with your ~H template. Keep `conn` as a parameter: ~H adds the
+-- CSRF field to a form only when it can see one.
+pfn render_form(conn, _gate, _error) do
   IOList.to_string(~H""" ++ q ++ """<div class="auth-form">
   <h1>Create an account</h1>
   <form method="post" action="/users/register">
@@ -566,7 +567,7 @@ alias RateLimit
 let rate_table : Vault(List(Int)) = Authority.must(Vault.open("auth_rate_limit"))
 
 fn new(conn) do
-  H.html(conn, 200, render_form(""))
+  H.html(conn, 200, render_form(conn, ""))
 end
 
 fn create(conn) do
@@ -592,7 +593,7 @@ fn create(conn) do
     None ->
       conn2
         |> Flash.put("error", "Invalid email or password.")
-        |> H.html(200, render_form("Invalid email or password."))
+        |> H.html(200, render_form(conn2, "Invalid email or password."))
     Some(user) ->
       match Accounts.create_session_token(user) do
       Ok(token) ->
@@ -619,8 +620,9 @@ fn delete(conn) do
     |> H.redirect("/")
 end
 
--- TODO: replace with your ~H template
-pfn render_form(error) do
+-- TODO: replace with your ~H template. Keep `conn` as a parameter: ~H adds the
+-- CSRF field to a form only when it can see one.
+pfn render_form(conn, error) do
   let error_html = if error == "" do ""
                    else "<p class=\"error\">" ++ error ++ "</p>" end
   IOList.to_string(~H""" ++ q ++ """<div class="auth-form">
@@ -658,7 +660,7 @@ fn edit(conn) do
   Some(user) ->
     let email_gate = Accounts.User.update_email_gate(user, [])
     let pw_gate    = Accounts.change_user_password(user)
-    H.html(conn, 200, render_settings(user, email_gate, pw_gate))
+    H.html(conn, 200, render_settings(conn, user, email_gate, pw_gate))
   end
 end
 
@@ -675,7 +677,7 @@ fn update_email(conn) do
         |> H.redirect("/users/settings")
     Err(gate) ->
       let pw_gate = Accounts.change_user_password(user)
-      H.html(conn, 422, render_settings(user, gate, pw_gate))
+      H.html(conn, 422, render_settings(conn, user, gate, pw_gate))
     end
   end
 end
@@ -693,13 +695,14 @@ fn update_password(conn) do
         |> H.redirect("/users/log_in")
     Err(gate) ->
       let email_gate = Accounts.User.update_email_gate(user, [])
-      H.html(conn, 422, render_settings(user, email_gate, gate))
+      H.html(conn, 422, render_settings(conn, user, email_gate, gate))
     end
   end
 end
 
--- TODO: replace with your ~H template
-pfn render_settings(user, _email_gate, _pw_gate) do
+-- TODO: replace with your ~H template. Keep `conn` as a parameter: ~H adds the
+-- CSRF field to a form only when it can see one.
+pfn render_settings(conn, user, _email_gate, _pw_gate) do
   IOList.to_string(~H""" ++ q ++ """<div class="settings">
   <h1>Account settings for """ ++ user_email_var ++ """</h1>
 
@@ -798,7 +801,7 @@ let rate_table : Vault(List(Int)) = Authority.must(Vault.open("auth_rate_limit")
 
 -- GET /users/reset_password — show the "forgot password?" form
 fn new(conn) do
-  H.html(conn, 200, render_request_form())
+  H.html(conn, 200, render_request_form(conn))
 end
 
 -- POST /users/reset_password — send the reset email (rate limited)
@@ -846,12 +849,12 @@ fn edit(conn) do
         |> H.redirect("/users/log_in")
         |> H.halt()
     Some(_user) ->
-      H.html(conn, 200, render_reset_form(token, ""))
+      H.html(conn, 200, render_reset_form(conn, token, ""))
     end
   end
 end
 
--- PATCH /users/reset_password/:token — apply the new password
+-- POST /users/reset_password/:token — apply the new password
 fn update(conn) do
   let token = extract_token(H.path_info(conn))
   match Accounts.get_user_by_reset_password_token(token) do
@@ -870,7 +873,7 @@ fn update(conn) do
     Err(gate) ->
       let errs    = Depot.Gate.errors(gate)
       let err_msg = String.join(List.map(errs, fn e -> match e do (f, m) -> f ++ " " ++ m end), ", ")
-      H.html(conn, 422, render_reset_form(token, err_msg))
+      H.html(conn, 422, render_reset_form(conn, token, err_msg))
     end
   end
 end
@@ -882,8 +885,9 @@ pfn extract_token(path_info) do
   end
 end
 
--- TODO: replace with your ~H templates
-pfn render_request_form() do
+-- TODO: replace with your ~H templates. Keep `conn` as a parameter: ~H adds
+-- the CSRF field to a form only when it can see one.
+pfn render_request_form(conn) do
   IOList.to_string(~H""" ++ q ++ """<div class="auth-form">
   <h1>Reset your password</h1>
   <form method="post" action="/users/reset_password">
@@ -894,14 +898,16 @@ pfn render_request_form() do
 </div>""" ++ q ++ """)
 end
 
-pfn render_reset_form(token, error) do
+-- ~H doesn't add the CSRF field when the form tag itself holds a value, as this
+-- one does in `action`, so it is written out.
+pfn render_reset_form(conn, token, error) do
   let error_html = if error == "" do ""
                    else "<p class=\"error\">" ++ error ++ "</p>" end
   IOList.to_string(~H""" ++ q ++ """<div class="auth-form">
   <h1>Set a new password</h1>
   """ ++ iv("error_html") ++ """
-  <form method="post" action="/users/reset_password/""" ++ iv("token") ++ """"
-        data-method="patch">
+  <form method="post" action="/users/reset_password/""" ++ iv("token") ++ """">
+    """ ++ iv("CSRF.tag(conn)") ++ """
     <label>New password <input type="password" name="password" required minlength="12"></label>
     <label>Confirm     <input type="password" name="password_confirmation" required></label>
     <button type="submit">Reset password</button>
@@ -1037,7 +1043,7 @@ fn run() do
   println("     (:get,  Cons(\"users\", Cons(\"reset_password\", Nil)))           -> " ++ pascal ++ ".Controllers.Auth.PasswordResetController.new(conn)")
   println("     (:post, Cons(\"users\", Cons(\"reset_password\", Nil)))           -> " ++ pascal ++ ".Controllers.Auth.PasswordResetController.create(conn)")
   println("     (:get,  Cons(\"users\", Cons(\"reset_password\", Cons(_, Nil))))  -> " ++ pascal ++ ".Controllers.Auth.PasswordResetController.edit(conn)")
-  println("     (:patch, Cons(\"users\", Cons(\"reset_password\", Cons(_, Nil)))) -> " ++ pascal ++ ".Controllers.Auth.PasswordResetController.update(conn)")
+  println("     (:post, Cons(\"users\", Cons(\"reset_password\", Cons(_, Nil))))  -> " ++ pascal ++ ".Controllers.Auth.PasswordResetController.update(conn)")
   println("")
   println("2. Protect routes that require a logged-in user (in your router pipeline):")
   println("")
@@ -1046,12 +1052,18 @@ fn run() do
   println("")
   println("   In controllers, read the current user with Auth.current_user(conn).")
   println("")
-  println("3. Run the migrations:")
+  println("3. Load the session and check form tokens before your router runs:")
+  println("")
+  println("     let conn = Bastion.Session.load(conn, secret_key_base)")
+  println("     let conn = CSRF.ensure_token(conn)")
+  println("     let conn = CSRF.protect(conn)")
+  println("")
+  println("4. Run the migrations:")
   println("")
   println("     forge depot migrate")
   println("")
-  println("4. Replace placeholder HTML in each controller with real ~H templates.")
-  println("5. Implement " ++ pascal ++ ".Accounts.UserNotifier to send real emails.")
+  println("5. Replace placeholder HTML in each controller with real ~H templates.")
+  println("6. Implement " ++ pascal ++ ".Accounts.UserNotifier to send real emails.")
 
   Ok(())
 end

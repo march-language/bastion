@@ -44,9 +44,9 @@ def hachures(inner, outer):
 
 # Name, drawing function, radius, and how far the bottom wall is from the middle.
 WALLS = [
-    ("Session.load", plan, 316, 316 * .755 * cos(22 * pi / 180)),
-    ("CSRF.protect", plan, 230, 230 * .755 * cos(22 * pi / 180)),
-    ("Router", hexagon, 122, 122 * cos(30 * pi / 180)),
+    ("RateLimit", plan, 316, 316 * .755 * cos(22 * pi / 180)),
+    ("Auth", plan, 230, 230 * .755 * cos(22 * pi / 180)),
+    ("IO.FileRead", hexagon, 122, 122 * cos(30 * pi / 180)),
 ]
 
 
@@ -66,7 +66,7 @@ def hero():
     parts = [
         '<svg class="fort" viewBox="-20 20 840 780" role="img" aria-labelledby="fort-title">',
         '<title id="fort-title">Plan of a six-sided fort with a bastion at each corner. A road runs up through '
-        'three walls, Session.load, CSRF.protect and Router, to a keep marked SignupForm.</title>',
+        'three walls, RateLimit, Auth and IO.FileRead, to a keep marked /invoices.</title>',
         f'<path class="slope" d="{plan(388)}"/>',
         f'<path class="hachure" d="{hachures(388, 424)}"/>',
         f'<path class="moat" d="{plan(366)}"/>',
@@ -80,14 +80,14 @@ def hero():
     parts.append(f'<path class="shade" d="{hexagon(66, CX + 7, CY + 9)}"/>')
     parts.append(f'<path class="keep" d="{hexagon(66)}"/>')
     parts.append(f'<path class="roof" d="{hexagon(66)}M{CX - 66} {CY}H{CX - 57}M{CX + 57} {CY}H{CX + 66}"/>')
-    parts.append(f'<text class="on-keep" x="{CX}" y="{CY + 6}" text-anchor="middle">SignupForm</text>')
+    parts.append(f'<text class="on-keep" x="{CX}" y="{CY + 6}" text-anchor="middle">/invoices</text>')
     for name, _, _, drop in WALLS:
         y = CY + drop
         parts.append(f'<path class="gate" d="M{CX - 19} {y - 11:.1f}v22M{CX + 19} {y - 11:.1f}v22"/>')
         width = len(name) * 10.8 + 22
         parts.append(f'<g class="sign"><rect x="{CX + 30}" y="{y - 15:.1f}" width="{width:.0f}" height="30" rx="3"/>'
                      f'<text x="{CX + 41}" y="{y + 6:.1f}">{name}</text></g>')
-    stop = CY + WALLS[1][3] + 22
+    stop = CY + WALLS[0][3] + 22
     parts.append(f'<g id="runner" class="runner" style="--y:{stop:.0f}px"><circle r="12" cx="{CX}"/></g>')
     parts.append("</svg>")
     return "\n".join(parts) + "\n"
