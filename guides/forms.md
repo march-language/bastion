@@ -129,4 +129,4 @@ Then open <http://localhost:4000/signup>. The check now covers every form in you
 
 ## Next
 
-That's the core of Bastion. See the [guide index](README.md) for what's coming next.
+[Islands](islands.md) adds the parts of a page that respond without a reload.

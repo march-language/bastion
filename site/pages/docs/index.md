@@ -22,6 +22,7 @@ Know Phoenix already? [Coming from Phoenix](coming-from-phoenix.html) maps what 
 - [Controllers](controllers.html): read requests, send responses, handle errors.
 - [Templates](templates.html): build HTML safely.
 - [Forms](forms.html): validate input and show errors.
+- [Islands](islands.html): run March in the browser as WebAssembly.
 
 ## Look something up
 
@@ -31,4 +32,4 @@ Know Phoenix already? [Coming from Phoenix](coming-from-phoenix.html) maps what 
 
 ## Not written yet
 
-Guides for middleware, sessions, static files, islands, testing and deployment come next. After those: databases, login, live channels, caching, security and monitoring. Until then, the design notes in [specs](https://github.com/march-language/bastion/tree/main/specs) cover each of them.
+Guides for middleware, sessions, static files, testing and deployment come next. After those: databases, login, live channels, caching, security and monitoring. Until then, the design notes in [specs](https://github.com/march-language/bastion/tree/main/specs) cover each of them.

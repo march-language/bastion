@@ -11,7 +11,7 @@ mod SiteLanding do
     let hero    = hero(IOList.from_string(SiteSamples.read("partials/fort.svg")))
     let hits    = quick_hits()
     let code    = source_code(SiteSamples.read("../guides/examples/forms/signup_form.march"))
-    let islands = islands()
+    let islands = islands(SiteSamples.read("../guides/examples/islands/quantity.march"))
     let numbers = measurements()
     let status  = status()
     let start   = start()
@@ -66,6 +66,7 @@ mod SiteLanding do
       hit("Routes that nest", "Build a router for one part of the site and mount it under a path.", "Router.scope(\"/messages\", messages())"),
       hit("Forms that explain", "Check input with rules. A failed form keeps what was typed and says what to fix.", "Gate.validate_format(\"email\", \".+@.+\")"),
       hit("Middleware in a list", "Each step is a function from a connection to a connection. The first to answer ends it.", "Middleware.pipeline([powered_by, maintenance, hello], conn)"),
+      hit("March in the browser", "Compile the interactive parts of a page to WebAssembly.", "forge bastion.build.islands"),
       hit("Live updates", "Send a message to every browser on a topic, over WebSockets.", "Bastion.PubSub.broadcast(topic, event, payload_json)"),
       hit("Accounts, generated", "Sign-up, login, email confirmation and password reset, as code you own.", "forge bastion.gen.auth"),
       hit("Pages that work offline", "Mark a page as safe to save, and visitors can open it without a connection.", "Bastion.Pwa.cacheable(conn)"),
@@ -127,7 +128,8 @@ mod SiteLanding do
     ~H"""<pre><code class="language-march">${code}</code></pre>"""
   end
 
-  pfn islands() : IOList do
+  pfn islands(source : String) : IOList do
+    let update = march(SiteSamples.function(source, "update"))
     let rows = IOList.from_list([
       island("eager", "0", "A search box in the header"),
       island("lazy_hydrate", "1", "A date shown in local time"),
@@ -138,14 +140,23 @@ mod SiteLanding do
     ~H"""
     <section class="band">
       <div class="head">
-        <h2>Pages first, scripts where you need them</h2>
-        <p>Pages arrive as finished HTML. The interactive parts, called islands, each wake up at the moment you choose.</p>
+        <h2>Write the browser code in March too</h2>
+        <p>Pages arrive as finished HTML. The interactive parts, called islands, are March modules compiled to WebAssembly. Each one wakes up at the moment you choose.</p>
       </div>
       <div class="moments"><span></span><ol><li>HTML arrives</li><li>Page has loaded</li><li>Browser is idle</li><li>Scrolled into view</li><li>Clicked or focused</li></ol></div>
       <ul class="wake">${rows}</ul>
+      <div class="browser">
+        <div>
+          <h3>A ticket counter, in the browser</h3>
+          <p>Each click sends a message to <code>update</code>, which returns the new state. It runs in the browser, so the page doesn’t wait for the server.</p>
+          <p>The compiled island is about 15 KB. The server draws the same HTML first, so visitors see the counter before it loads.</p>
+          <a href="docs/islands.html">Build this island</a>
+        </div>
+        ${update}
+      </div>
       <div class="owners">
         <div><h3>The server owns the state</h3><p>For scores, dashboards and anything several people watch. The server pushes each change, and every open tab shows the same thing.</p></div>
-        <div><h3>The island owns the state</h3><p>For tabs, toggles and counters. Clicks become typed messages to an <code>update</code> function. Today that function runs on your server; running it in the browser is planned.</p></div>
+        <div><h3>The island owns the state</h3><p>For tabs, toggles and counters. The state lives in the visitor’s page as WebAssembly, and no one else shares it.</p></div>
       </div>
     </section>
     """
@@ -197,16 +208,26 @@ mod SiteLanding do
     ~H"""
     <section class="band">
       <div class="head">
-        <h2>What stands, and what is still on the plan</h2>
-        <p>Old fortress plans drew finished walls in red and proposed ones in yellow. So do we. Bastion is at 0.10, and <a href="docs/status.html">the full list</a> says where the gaps are.</p>
+        <h2>Features and roadmap</h2>
+        <p>Bastion is at version 0.10. Here is what you can use now and what comes next. <a href="docs/status.html">What works today</a> has the details.</p>
       </div>
       <div class="works">
-        <div class="built"><h3>Built</h3><ul>
-          <li>Routing, controllers, middleware</li><li>Templates and components</li><li>Forms and validation</li><li>Sessions, login, CSRF, CORS</li><li>Channels and PubSub</li><li>Server-pushed islands</li><li>Caching and compression</li><li>HTTPS and HTTP/2</li><li>File uploads</li><li>PostgreSQL through Depot</li><li>Logs, metrics, health checks</li><li>Offline pages</li>
-        </ul></div>
-        <div class="planned"><h3>Planned</h3><ul>
-          <li>Islands running in the browser as WebAssembly</li><li>Sending OpenTelemetry traces</li><li>A console for crashed requests</li><li>Scoped CSS</li><li>Presence and background jobs</li>
-        </ul></div>
+        <div class="built"><h3>Features</h3><dl>
+          <div><dt>Pages</dt><dd>Routing, middleware, controllers, templates and components</dd></div>
+          <div><dt>Islands</dt><dd>March in the browser as WebAssembly, or state the server owns</dd></div>
+          <div><dt>Forms</dt><dd>Validation, error messages and file uploads</dd></div>
+          <div><dt>Data</dt><dd>PostgreSQL through Depot, with migrations and generators</dd></div>
+          <div><dt>Security</dt><dd>Sessions, login, CSRF, content security policy and rate limits</dd></div>
+          <div><dt>Live updates</dt><dd>Channels and PubSub over WebSockets</dd></div>
+          <div><dt>Speed</dt><dd>Caching, compression, HTTP/2 and pages that open offline</dd></div>
+          <div><dt>Running it</dt><dd>Generators, tests, logs, metrics, health checks and releases</dd></div>
+        </dl></div>
+        <div class="planned"><h3>Roadmap</h3><dl>
+          <div><dt>OpenTelemetry export</dt><dd>Traces go to the collector you choose</dd></div>
+          <div><dt>Scoped CSS</dt><dd>Styles that stay inside their island</dd></div>
+          <div><dt>Settings from the environment</dt><dd>Config values filled from variables</dd></div>
+          <div><dt>Crash console</dt><dd>Inspect a failed request while developing</dd></div>
+        </dl><p><b>After 1.0:</b> presence, background jobs, PubSub across servers, and translations.</p></div>
       </div>
     </section>
     """

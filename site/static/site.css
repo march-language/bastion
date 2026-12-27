@@ -128,6 +128,10 @@ pre { margin: 0; overflow-x: auto; font-size: 14px; line-height: 1.65; tab-size:
 .wake code { font-size: 15px; font-weight: 600; }
 .track { background: linear-gradient(90deg, var(--line) 1px, transparent 1px) 0 0 / 20% 100%, var(--code); }
 .track span { display: block; margin-left: calc(var(--from) * 20%); padding: 9px 12px; background: light-dark(#4fa9a8, #1f7077); color: light-dark(#06262a, #f2fbfa); font-size: 15px; line-height: 1.35; font-weight: 500; }
+.browser { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: 24px 56px; margin-top: 56px; align-items: start; }
+.browser h3 { font-size: 20px; margin-bottom: 8px; }
+.browser p { color: var(--soft); margin-bottom: 14px; }
+.browser pre { padding: 20px 22px; border-radius: 4px; background: var(--code); }
 .owners { display: grid; grid-template-columns: 1fr 1fr; gap: 24px 56px; margin-top: 48px; }
 .owners h3 { font-size: 20px; margin-bottom: 8px; }
 .owners p { color: var(--soft); }
@@ -153,9 +157,11 @@ pre { margin: 0; overflow-x: auto; font-size: 14px; line-height: 1.65; tab-size:
 .works .built { background: light-dark(#b52745, #9c2f49); color: #fff; }
 .works .planned { background: var(--planned); color: #2b2000; }
 .works h3 { font-size: 26px; margin-bottom: 16px; }
-.works ul { margin: 0; padding: 0; list-style: none; }
-.works .built ul { columns: 2; column-gap: 40px; }
-.works li { padding: 7px 0; break-inside: avoid; line-height: 1.4; }
+.works dl { display: grid; gap: 22px 40px; margin: 0; }
+.works .built dl { grid-template-columns: 1fr 1fr; }
+.works dt { font-weight: 700; font-size: 18px; }
+.works dd { margin: 2px 0 0; line-height: 1.45; }
+.works .planned p { margin: 26px 0 0; line-height: 1.45; }
 
 /* Start */
 .steps { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: 32px 64px; align-items: start; }
@@ -239,7 +245,7 @@ dialog p { padding: 20px; color: var(--soft); }
   .hits code { grid-column: 1 / -1; }
 }
 @media (max-width: 860px) {
-  .hero, .pair, .owners, .works, .steps { grid-template-columns: minmax(0, 1fr); }
+  .hero, .pair, .browser, .owners, .works, .steps { grid-template-columns: minmax(0, 1fr); }
   .hero-text { padding-bottom: 0; }
   .answer { min-height: 0; }
   .fort { width: 620px; margin-left: 50%; transform: translateX(-50%); }
@@ -254,7 +260,7 @@ dialog p { padding: 20px; color: var(--soft); }
   .answer { min-height: 5.2em; }
   .top { gap: 6px 18px; }
   .hits li { grid-template-columns: minmax(0, 1fr); }
-  .works .built ul { columns: 1; }
+  .works .built dl { grid-template-columns: 1fr; }
   .moments { grid-template-columns: minmax(0, 1fr); }
   .moments > span { display: none; }
   .moments ol { font-size: 13px; }

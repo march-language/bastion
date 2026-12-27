@@ -19,7 +19,8 @@ mod SiteNav do
         entry("routing", "Routing", "guides/routing.md"),
         entry("controllers", "Controllers", "guides/controllers.md"),
         entry("templates", "Templates", "guides/templates.md"),
-        entry("forms", "Forms", "guides/forms.md")
+        entry("forms", "Forms", "guides/forms.md"),
+        entry("islands", "Islands", "guides/islands.md")
       ]),
       ("Reference", [
         entry("commands", "Commands", "forge.toml"),

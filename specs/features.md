@@ -140,7 +140,7 @@ See [pwa.md](pwa.md). Not yet checked on real phones.
 | Dev server | `forge/server.march` | `forge bastion.server` — file-watch + auto-restart dev server |
 | Route table / helpers | `forge/routes.march` | `forge bastion.routes` prints the route table; `--gen` (`run_gen`) emits a typed path-helper `Routes` module |
 | Asset pipeline | `forge/assets.march` | `forge bastion.assets` — esbuild wrapper: `build`/`deploy`/`watch` (dev/prod bundle + fingerprinting) |
-| Island build | `forge/build_islands.march`, `gen_island.march` | `forge bastion.build.islands` compiles all `@island` modules to WASM + manifest; `forge bastion.gen.island` scaffolds an island (optional `--compile`). WASM output pending the compiler target (see In Progress) |
+| Island build | `forge/build_islands.march`, `gen_island.march` | `forge bastion.build.islands` compiles all `@island` modules to WASM + manifest; `forge bastion.gen.island` scaffolds an island (optional `--compile`). CI compiles one and runs it in Chromium. See [the guide](../guides/islands.md) |
 | Generators | `forge/gen_handler.march`, `gen_channel.march`, `gen_migration.march`, `gen_schema.march` | `forge bastion.gen.handler` (controller + CRUD stubs), `gen.channel` (WS channel), `gen.migration` (blank up/down migration), `gen.schema` (schema + migration + context) |
 | Auth scaffold generator | `forge/gen_auth.march` | `forge bastion.gen.auth` — Users+UserTokens migrations, Accounts context, Auth middleware, Registration/Session/Settings/Confirmation/PasswordReset controllers, UserNotifier, AccountsFixtures (`RateLimit` on login/register/reset); prints router wiring |
 | Context generator | `forge/gen_context.march` | `forge bastion.gen.context <Context> <Schema> <table> [field:type …]` — schema + Gate + CRUD context + migration |
@@ -170,7 +170,7 @@ lower-level March toolchain primitive.
 
 | Feature | Spec | Status | Blocker |
 |---------|------|--------|---------|
-| WASM island compilation | [wasm-islands.md](wasm-islands.md) | JS runtime complete; pure-March island tests + Playwright e2e suite done. Actual WASM binary output not yet possible | March compiler `wasm32-unknown-unknown` target (Tier 4) |
+| WASM island compilation | [wasm-islands.md](wasm-islands.md) | Works through the JSON state and message interface. An island that uses `~H` holes or `Json.parse` fails to link | March's WASM runtime lacks `march_html_escape_ctx`, `march_iolist_leaf` and `march_string_byte_at` |
 | Route-helper call-site verification | [route-verification.md](route-verification.md) | `forge bastion.routes --gen` generates typed path helpers (and `bastion_routes.march` builds URLs at runtime); **compile-time verification of call sites** is not yet wired | March compiler integration |
 | OpenTelemetry export | [telemetry.md](telemetry.md) | `otel.march` attaches to events and builds valid OTLP JSON, but `export_span` discards the payload (no HTTP POST yet) | Stdlib async `HttpClient` |
 | Crash REPL | [error-handling.md](error-handling.md) | Panic recovery works (`ErrorOverlay.call_rescued`); the `/_bastion/debug/:id` crash REPL still returns 404, and the crash context (conn, assigns) is not stored | `March.Repl` |

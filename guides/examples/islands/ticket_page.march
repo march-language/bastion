@@ -1,0 +1,27 @@
+mod TicketPage do
+
+  needs IO.NetListen
+
+  import HttpServer
+  import Islands
+  import Response
+  import Quantity
+
+  fn show(conn : Conn) : Conn do
+    let state  = Quantity.initial_state()
+    let island = Islands.wrap("Quantity", Islands.eager(), state, Quantity.render_html(state))
+    let html = ~H"""
+    <!DOCTYPE html>
+    <html lang="en">
+    <head><meta charset="utf-8"><title>Tickets</title></head>
+    <body>
+      <h1>How many tickets?</h1>
+      ${IOList.Str(island)}
+      <script src="/_bastion/islands.js"></script>
+    </body>
+    </html>
+    """
+    Response.html(conn, 200, IOList.to_string(html))
+  end
+
+end
