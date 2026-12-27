@@ -1,0 +1,121 @@
+-- The parts every page shares, and the layout for documentation pages.
+-- Every link is relative, so the site works at any address: a domain, a
+-- GitHub project page such as /bastion/, or a folder on disk.
+mod SiteDocs do
+  import SiteNav
+
+  doc "A whole HTML document. root is the relative path back to the site's top folder."
+  fn document(root : String, title : String, description : String, kind : String, body : IOList) : IOList do
+    ~H"""
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+    <meta charset="utf-8">
+    <title>${title}</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="${description}">
+    <link rel="icon" href="${root}favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="${root}site.css">
+    <script src="${root}theme.js"></script>
+    </head>
+    <body class="${kind}">
+    <a class="skip" href="#main">Skip to content</a>
+    ${body}
+    <script type="module" src="${root}site.js"></script>
+    </body>
+    </html>
+    """
+  end
+
+  fn top_bar(root : String, extra : IOList) : IOList do
+    ~H"""
+    <header class="top">
+      <a class="brand" href="${root}index.html"><img src="${root}favicon.svg" alt="" width="30" height="30">Bastion</a>
+      <a href="${root}docs/index.html">Docs</a>
+      <a href="https://github.com/march-language/bastion">GitHub</a>
+      <button class="icon" id="theme" type="button" aria-label="Switch between light and dark"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg></button>
+      ${extra}
+    </header>
+    """
+  end
+
+  fn page(slug : String, title : String, description : String, content : IOList) : IOList do
+    let bar  = top_bar("../", docs_buttons())
+    let side = sidebar(slug)
+    let turn = neighbours(slug)
+    let body = ~H"""
+    ${bar}
+    <div class="shell">
+    ${side}
+    <div class="page">
+    <main class="prose" id="main">
+    ${content}
+    ${turn}
+    </main>
+    <nav class="toc" aria-label="On this page"></nav>
+    </div>
+    </div>
+    <dialog aria-label="Search the documentation">
+      <input id="search" type="search" placeholder="Search the documentation" autocomplete="off" aria-label="Search">
+      <div class="results" aria-live="polite"></div>
+    </dialog>
+    """
+    document("../", title ++ " · Bastion", description, "docs", body)
+  end
+
+  pfn docs_buttons() : IOList do
+    ~H"""
+    <button class="icon only-small" type="button" data-search aria-label="Search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg></button>
+    <button class="icon only-small" type="button" id="menu" aria-label="Contents" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+    """
+  end
+
+  pfn sidebar(slug : String) : IOList do
+    let groups = IOList.from_list(List.map(SiteNav.sections(), fn section ->
+      match section do
+      (name, items) -> group(name, items, slug)
+      end))
+    ~H"""
+    <nav class="side" aria-label="Documentation">
+    <button class="find" type="button" data-search>Search <kbd>Ctrl K</kbd></button>
+    ${groups}
+    </nav>
+    """
+  end
+
+  pfn group(name : String, items : List(SiteNav.Entry), slug : String) : IOList do
+    let links = IOList.from_list(List.map(items, fn item -> side_link(item, slug)))
+    ~H"<h2>${name}</h2>${links}"
+  end
+
+  pfn side_link(item : SiteNav.Entry, slug : String) : IOList do
+    let href = page_url(item)
+    if item.slug == slug do ~H"""<a href="${href}" aria-current="page">${item.label}</a>"""
+    else ~H"""<a href="${href}">${item.label}</a>""" end
+  end
+
+  -- The "./" matters. ~H turns a longer name on its own, like
+  -- "getting-started.html", into about:invalid: it reads the first 16
+  -- characters as a possible URL scheme and gives up if none ends it.
+  pfn page_url(item : SiteNav.Entry) : String do
+    "./" ++ item.slug ++ ".html"
+  end
+
+  pfn neighbours(slug : String) : IOList do
+    match SiteNav.neighbours(slug) do
+    (before, after) ->
+      let back = turn_link(before, "Previous")
+      let next = turn_link(after, "Next")
+      ~H"""<nav class="turn" aria-label="Previous and next pages">${back}${next}</nav>"""
+    end
+  end
+
+  pfn turn_link(target : Option(SiteNav.Entry), label : String) : IOList do
+    match target do
+    None -> IOList.empty()
+    Some(item) ->
+      let href = page_url(item)
+      ~H"""<a href="${href}"><small>${label}</small>${item.label}</a>"""
+    end
+  end
+end

@@ -1,0 +1,236 @@
+-- The landing page. Claims here should match specs/features.md, and the numbers
+-- in measurements() come from bench/cross-framework-cpu.md.
+mod SiteLanding do
+  needs IO.FileRead
+
+  import SiteDocs
+  import SiteSamples
+
+  fn page(title : String, description : String) : IOList needs IO.FileRead do
+    let bar     = SiteDocs.top_bar("", IOList.empty())
+    let hero    = hero(IOList.from_string(SiteSamples.read("partials/fort.svg")))
+    let hits    = quick_hits()
+    let code    = source_code(SiteSamples.read("../guides/examples/forms/signup_form.march"))
+    let islands = islands()
+    let numbers = measurements()
+    let status  = status()
+    let start   = start()
+    let body = ~H"""
+    ${bar}
+    <main id="main">
+    ${hero}${hits}${code}${islands}${numbers}${status}${start}
+    </main>
+    <footer class="foot">
+      <p>Bastion is open source under the MIT license.</p>
+      <a href="docs/index.html">Docs</a>
+      <a href="https://github.com/march-language/bastion">GitHub</a>
+      <a href="https://github.com/march-language/bastion/blob/main/CHANGELOG.md">Changelog</a>
+      <a href="https://march-lang.org">March</a>
+    </footer>
+    """
+    SiteDocs.document("", title ++ ": the web framework for March", description, "landing", body)
+  end
+
+  -- data-stop is where the runner halts on the drawing: the numbers
+  -- scripts/fort.py prints for each wall, or the keep.
+  pfn hero(fort : IOList) : IOList do
+    ~H"""
+    <section class="band hero">
+      <div class="hero-text">
+        <h1>The web framework for March</h1>
+        <p class="lead">Server-rendered pages, forms, sessions and live updates, written in one statically typed language and shipped as one native program.</p>
+        <p class="actions"><a class="button" href="docs/getting-started.html">Get started</a><a href="docs/index.html">Read the docs</a></p>
+        <fieldset class="requests">
+          <legend>Send a request to a sign-up form</legend>
+          <div>
+            <button type="button" data-stop="583" data-answer="a-token" aria-pressed="true">Post without a token</button>
+            <button type="button" data-stop="528" data-answer="a-lost" aria-pressed="false">Wrong address</button>
+            <button type="button" data-stop="474" data-answer="a-email" aria-pressed="false">Bad email</button>
+            <button type="button" data-stop="474" data-answer="a-ok" aria-pressed="false">Valid sign-up</button>
+          </div>
+          <p class="answer" id="answer" aria-live="polite"><b>403</b><span>Stopped by <code>CSRF.protect</code>. The form had no token, so your code never ran.</span></p>
+        </fieldset>
+        <template id="a-token"><b>403</b><span>Stopped by <code>CSRF.protect</code>. The form had no token, so your code never ran.</span></template>
+        <template id="a-lost"><b>404</b><span>Stopped by <code>Router</code>. No route matches, so it answers with an error page.</span></template>
+        <template id="a-email"><b>422</b><span>Reached <code>SignupForm</code>. The page comes back with the error beside the field and the visitor's text kept.</span></template>
+        <template id="a-ok"><b>302</b><span>Reached <code>SignupForm</code>. The visitor goes back to the form and sees “Thanks for signing up!”</span></template>
+      </div>
+      ${fort}
+    </section>
+    """
+  end
+
+  pfn quick_hits() : IOList do
+    let rows = IOList.from_list([
+      hit("HTML that escapes itself", "Text from visitors stays text. Write pages in March, or as component files.", "~H\"<h1>Hello, $" ++ "{name}</h1>\""),
+      hit("Routes that nest", "Build a router for one part of the site and mount it under a path.", "Router.scope(\"/messages\", messages())"),
+      hit("Forms that explain", "Check input with rules. A failed form keeps what was typed and says what to fix.", "Gate.validate_format(\"email\", \".+@.+\")"),
+      hit("Middleware in a list", "Each step is a function from a connection to a connection. The first to answer ends it.", "Middleware.pipeline([powered_by, maintenance, hello], conn)"),
+      hit("Live updates", "Send a message to every browser on a topic, over WebSockets.", "Bastion.PubSub.broadcast(topic, event, payload_json)"),
+      hit("Accounts, generated", "Sign-up, login, email confirmation and password reset, as code you own.", "forge bastion.gen.auth"),
+      hit("Pages that work offline", "Mark a page as safe to save, and visitors can open it without a connection.", "Bastion.Pwa.cacheable(conn)"),
+      hit("One program to ship", "A release holds the binary and its static files, with a Dockerfile if you want one.", "forge bastion.release --dockerfile")
+    ])
+    ~H"""
+    <section class="band">
+      <div class="head"><h2>What it can do</h2></div>
+      <ul class="hits">${rows}</ul>
+    </section>
+    """
+  end
+
+  pfn hit(title : String, text : String, code : String) : IOList do
+    ~H"""<li><h3>${title}</h3><p>${text}</p><code>${code}</code></li>"""
+  end
+
+  -- The functions behind the drawing, quoted from the forms guide's example.
+  pfn source_code(source : String) : IOList do
+    let guard  = march(SiteSamples.function(source, "guard"))
+    let router = march(SiteSamples.function(source, "router"))
+    let call   = march(SiteSamples.function(source, "call"))
+    let gate   = march(SiteSamples.function(source, "signup_gate"))
+    let create = march(SiteSamples.function(source, "create"))
+    ~H"""
+    <section class="band deep">
+      <div class="head">
+        <h2>The code behind those four answers</h2>
+        <p>Every request is one value, <code>conn</code>, passed through ordinary functions. This example comes from the <a href="docs/forms.html">forms guide</a>, and its tests check these responses.</p>
+      </div>
+      <div class="pair">
+        <div class="wide">
+          <h3>The walls</h3>
+          <p>Load the session, check the token, then route.</p>
+          ${call}
+        </div>
+        <div>
+          <h3>The check</h3>
+          <p>A bad token answers 403 here, and the router never sees the request.</p>
+          ${guard}
+          <h3>The routes</h3>
+          <p>A method, a path and a function.</p>
+          ${router}
+        </div>
+        <div>
+          <h3>The rules</h3>
+          <p>Only the fields you name are read from the form.</p>
+          ${gate}
+          <h3>The answer</h3>
+          <p>Valid input redirects. Anything else shows the page again with its errors.</p>
+          ${create}
+        </div>
+      </div>
+    </section>
+    """
+  end
+
+  pfn march(code : String) : IOList do
+    ~H"""<pre><code class="language-march">${code}</code></pre>"""
+  end
+
+  pfn islands() : IOList do
+    let rows = IOList.from_list([
+      island("eager", "0", "A search box in the header"),
+      island("lazy_hydrate", "1", "A date shown in local time"),
+      island("on_idle", "2", "An activity counter"),
+      island("on_visible", "3", "Comments below the article"),
+      island("on_interaction", "4", "A date picker")
+    ])
+    ~H"""
+    <section class="band">
+      <div class="head">
+        <h2>Pages first, scripts where you need them</h2>
+        <p>Pages arrive as finished HTML. The interactive parts, called islands, each wake up at the moment you choose.</p>
+      </div>
+      <div class="moments"><span></span><ol><li>HTML arrives</li><li>Page has loaded</li><li>Browser is idle</li><li>Scrolled into view</li><li>Clicked or focused</li></ol></div>
+      <ul class="wake">${rows}</ul>
+      <div class="owners">
+        <div><h3>The server owns the state</h3><p>For scores, dashboards and anything several people watch. The server pushes each change, and every open tab shows the same thing.</p></div>
+        <div><h3>The island owns the state</h3><p>For tabs, toggles and counters. Clicks become typed messages to an <code>update</code> function. Today that function runs on your server; running it in the browser is planned.</p></div>
+      </div>
+    </section>
+    """
+  end
+
+  pfn island(name : String, from : String, example : String) : IOList do
+    let style = "--from:" ++ from
+    ~H"""<li><code>${name}</code><div class="track"><span style="${style}">${example}</span></div></li>"""
+  end
+
+  pfn measurements() : IOList do
+    let charts = IOList.from_list([
+      chart("/json", "A small JSON message", 289, 337, 284, 402),
+      chart("/db", "One query, sent as JSON", 674, 769, 839, 921),
+      chart("/fortunes", "One query, drawn as an HTML table", 699, 842, 919, 1004),
+      chart("/queries", "Twenty queries in turn", 7196, 8186, 7683, 8702)
+    ])
+    ~H"""
+    <section class="band tint">
+      <div class="head">
+        <h2>Less CPU per request than Phoenix on every route we measured</h2>
+        <p>Axum is cheaper once a page uses the database, and so is Fastify when the page runs a single query. Server CPU per request, in microseconds; shorter is better.</p>
+      </div>
+      <div class="charts">${charts}</div>
+      <p class="note">Measured 13 December 2026 on one core of an Apple Silicon Mac, with the database on the same machine and its CPU not counted. <a href="docs/performance.html">How it was measured</a></p>
+    </section>
+    """
+  end
+
+  -- Times are in tenths of a microsecond, so the widths need no floats.
+  pfn chart(route : String, text : String, axum : Int, fastify : Int, bastion : Int, phoenix : Int) : IOList do
+    let longest = phoenix
+    let bars = IOList.from_list([
+      bar("Bastion", bastion, longest, "us"),
+      bar("Axum", axum, longest, ""),
+      bar("Fastify", fastify, longest, ""),
+      bar("Phoenix", phoenix, longest, "")
+    ])
+    ~H"""<div><h3>${route}</h3><p>${text}</p><dl class="bars">${bars}</dl></div>"""
+  end
+
+  pfn bar(name : String, tenths : Int, longest : Int, kind : String) : IOList do
+    let time  = int_to_string(tenths / 10) ++ "." ++ int_to_string(tenths % 10)
+    let style = "--w:" ++ int_to_string(tenths * 100 / longest) ++ "%"
+    ~H"""<div class="${kind}"><dt>${name}</dt><dd>${time}</dd><i style="${style}"></i></div>"""
+  end
+
+  pfn status() : IOList do
+    ~H"""
+    <section class="band">
+      <div class="head">
+        <h2>What stands, and what is still on the plan</h2>
+        <p>Old fortress plans drew finished walls in red and proposed ones in yellow. So do we. Bastion is at 0.10, and <a href="docs/status.html">the full list</a> says where the gaps are.</p>
+      </div>
+      <div class="works">
+        <div class="built"><h3>Built</h3><ul>
+          <li>Routing, controllers, middleware</li><li>Templates and components</li><li>Forms and validation</li><li>Sessions, login, CSRF, CORS</li><li>Channels and PubSub</li><li>Server-pushed islands</li><li>Caching and compression</li><li>HTTPS and HTTP/2</li><li>File uploads</li><li>PostgreSQL through Depot</li><li>Logs, metrics, health checks</li><li>Offline pages</li>
+        </ul></div>
+        <div class="planned"><h3>Planned</h3><ul>
+          <li>Islands running in the browser as WebAssembly</li><li>Sending OpenTelemetry traces</li><li>A console for crashed requests</li><li>Scoped CSS</li><li>Presence and background jobs</li>
+        </ul></div>
+      </div>
+    </section>
+    """
+  end
+
+  pfn start() : IOList do
+    ~H"""
+    <section class="band tint">
+      <div class="steps">
+        <div class="head">
+          <h2>Run your first app</h2>
+          <p>You need March from 23 December 2026 or later. The stable 0.10.0 release is too old for this version of Bastion, so the first command asks for a nightly.</p>
+          <a class="button" href="docs/getting-started.html">Follow the full guide</a>
+        </div>
+        <ol>
+          <li><span>Install March</span><pre><code class="language-sh">curl -fsSL https://raw.githubusercontent.com/march-language/march/main/install.sh | MARCH_VERSION=nightly sh</code></pre></li>
+          <li><span>Add the Bastion commands</span><pre><code class="language-sh">forge install bastion@https://github.com/march-language/bastion.git</code></pre></li>
+          <li><span>Create an app</span><pre><code class="language-sh">forge bastion.new hello
+cd hello
+forge deps</code></pre></li>
+          <li><span>Start it, then open localhost:4000</span><pre><code class="language-sh">forge bastion.server</code></pre></li>
+        </ol>
+      </div>
+    </section>
+    """
+  end
+end

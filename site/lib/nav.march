@@ -1,0 +1,58 @@
+-- The documentation's sections, in reading order. A page must be listed here to
+-- appear in the sidebar, the previous and next links, and search.
+mod SiteNav do
+
+  type Entry = { slug : String, label : String }
+
+  fn sections() : List((String, List(Entry))) do
+    [
+      ("Start here", [
+        entry("index", "Overview"),
+        entry("getting-started", "Getting started"),
+        entry("march-for-web-developers", "March for web developers"),
+        entry("project-structure", "Project structure")
+      ]),
+      ("Guides", [
+        entry("request-lifecycle", "Request lifecycle"),
+        entry("routing", "Routing"),
+        entry("controllers", "Controllers"),
+        entry("templates", "Templates"),
+        entry("forms", "Forms")
+      ]),
+      ("Reference", [
+        entry("commands", "Commands"),
+        entry("status", "What works today"),
+        entry("performance", "Performance")
+      ])
+    ]
+  end
+
+  pfn entry(slug : String, label : String) : Entry do
+    { slug: slug, label: label }
+  end
+
+  fn entries() : List(Entry) do
+    List.flat_map(sections(), fn section ->
+      match section do
+      (_, items) -> items
+      end)
+  end
+
+  fn listed(slug : String) : Bool do
+    List.any(entries(), fn e -> e.slug == slug)
+  end
+
+  doc "The pages before and after this one."
+  fn neighbours(slug : String) : (Option(Entry), Option(Entry)) do
+    walk(entries(), None, slug)
+  end
+
+  pfn walk(items : List(Entry), before : Option(Entry), slug : String) : (Option(Entry), Option(Entry)) do
+    match items do
+    Nil -> (None, None)
+    Cons(item, rest) ->
+      if item.slug == slug do (before, List.head_opt(rest))
+      else walk(rest, Some(item), slug) end
+    end
+  end
+end

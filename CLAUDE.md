@@ -75,7 +75,9 @@ forge bastion.depot.reset       # roll back all migrations, re-apply (dev only)
 > `[archive.task.*]`). There is no bare `forge dev` / `forge gen.*`.
 
 **When you change a public API, update the guide that covers it in `guides/` and its
-example, then run `sh ci/check_guides.sh`.**
+example, then run `sh ci/check_guides.sh`.** The website in `site/` publishes the guides
+and quotes `guides/examples/forms/signup_form.march`; a new guide also needs a line in
+`site/lib/nav.march`.
 
 **After editing any `.march` file, run `forge check` to typecheck the whole project quickly before proceeding.**
 
@@ -114,6 +116,7 @@ bastion/
 │   ├── testing/              # test, test_conn/_auth/_channel/_depot/_island
 │   └── forge/                # forge CLI tasks, one file per `bastion.*` command
 ├── guides/                    # user guides; every sample compiles (guides/examples/)
+├── site/                      # website: landing page + docs, built with Sigil (site/README.md)
 ├── priv/
 │   ├── march/                 # March sources of the service worker, page and form scripts
 │   ├── js/                    # browser scripts; bastion-sw, bastion-pwa, form-enhance are generated
