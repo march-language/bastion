@@ -166,8 +166,8 @@ mod SiteLanding do
     ~H"""
     <section class="band tint">
       <div class="head">
-        <h2>Less CPU per request than Phoenix on every route we measured</h2>
-        <p>Axum is cheaper once a page uses the database, and so is Fastify when the page runs a single query. Server CPU per request, in microseconds; shorter is better.</p>
+        <h2>A JSON response in 28 microseconds of CPU</h2>
+        <p>Here is Bastion beside three other frameworks. Axum is cheaper once a page uses the database, and so is Fastify when the page runs a single query. Server CPU per request, in microseconds; shorter is better.</p>
       </div>
       <div class="charts">${charts}</div>
       <p class="note">Measured 13 December 2026 on one core of an Apple Silicon Mac, with the database on the same machine and its CPU not counted. <a href="docs/performance.html">How it was measured</a></p>
