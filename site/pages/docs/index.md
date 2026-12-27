@@ -27,6 +27,7 @@ Know Phoenix already? [Coming from Phoenix](coming-from-phoenix.html) maps what 
 ## Look something up
 
 - [Commands](commands.html): every `forge bastion.*` command.
+- [API docs](https://march-language.github.io/bastion/api/): every module and function.
 - [What works today](status.html): what is built, what is partial, and what is planned.
 - [Performance](performance.html): CPU per request beside Axum, Fastify and Phoenix.
 

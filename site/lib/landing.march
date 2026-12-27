@@ -23,6 +23,7 @@ mod SiteLanding do
     <footer class="foot">
       <p>Bastion is open source under the MIT license.</p>
       <a href="docs/index.html">Docs</a>
+      <a href="https://march-language.github.io/bastion/api/">API</a>
       <a href="https://github.com/march-language/bastion">GitHub</a>
       <a href="https://github.com/march-language/bastion/blob/main/CHANGELOG.md">Changelog</a>
       <a href="https://march-lang.org">March</a>

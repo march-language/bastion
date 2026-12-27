@@ -1,6 +1,6 @@
 # The Bastion website
 
-The landing page and documentation, built with [Sigil](https://github.com/march-language/sigil), March's static site generator. It isn't deployed yet; the plan is GitHub Pages.
+The landing page and documentation, built with [Sigil](https://github.com/march-language/sigil), March's static site generator. `.github/workflows/docs.yml` publishes it to <https://march-language.github.io/bastion/>, with the API docs under `api/`.
 
 ## Build it
 
