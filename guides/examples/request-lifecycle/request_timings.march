@@ -1,0 +1,15 @@
+mod RequestTimings do
+  needs IO.Clock
+  needs IO.Console
+  needs IO.Mut
+
+  import Bastion.Telemetry
+
+  fn log_timings() : Unit do
+    Bastion.Telemetry.attach("timings", [["bastion", "request", "stop"]], fn (_event, numbers, details) -> do
+      let path = Option.unwrap_or(Bastion.Telemetry.meta(details, "path"), "?")
+      let ms   = Option.unwrap_or(Bastion.Telemetry.measurement(numbers, "duration_ms"), 0)
+      Authority.must(println(path ++ " took " ++ int_to_string(ms) ++ " ms"))
+    end)
+  end
+end

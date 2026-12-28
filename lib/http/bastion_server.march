@@ -107,6 +107,7 @@ mod BastionServer do
     match opts do
     Opts(port, mc, it, _, _, _, _) -> do
       apply_opts(opts)
+      announce(opts)
       let server = HttpServer.new(port)
         |> HttpServer.max_connections(mc)
         |> HttpServer.idle_timeout(it)
@@ -157,6 +158,49 @@ mod BastionServer do
     HttpServer.wait_for(handle)
   end
 
+  -- ── Telemetry and the dev server ──────────────────────────────────────────
+
+  doc """
+  Wrap your whole plug so that each request emits the telemetry events
+  `["bastion", "request", "start"]` and `"stop"`, the second with the status and
+  duration.  A plug that panics counts as a 500.
+
+      let handler = BastionServer.with_telemetry(handler)
+      BastionServer.start_plug(handler, Bastion.default_opts(4000))
+
+  `start_plug` doesn't do it for you because it reads the clock, and then every
+  app would have to declare `needs IO.Clock`.
+  """
+  fn with_telemetry(plug) do
+    fn conn -> do
+      Bastion.Telemetry.request_start(conn)
+      let start  = System.monotonic_time()
+      let result = safe_call_plug(plug, conn)
+      Bastion.Telemetry.request_stop(result, System.monotonic_time() - start)
+      result
+    end
+  end
+
+  -- Tell `forge bastion.server`, which sets BASTION_DEV_DIR, that the app has
+  -- compiled and which port it uses (specs/dev-mcp.md). A failure only costs
+  -- the dev server that information, so it is ignored.
+  pfn announce(opts : Opts) : Unit do
+    match Process.env("BASTION_DEV_DIR") do
+    Ok(Some(dir)) ->
+      if Bastion.Dev.dev_env() && !String.is_empty(dir) do
+        let scheme = match Bastion.opts_tls(opts) do
+          Some(_) -> "https"
+          None    -> "http"
+        end
+        let port = int_to_string(Bastion.opts_port(opts))
+        let _ = File.write(dir ++ "/app.json",
+          "{\"port\":" ++ port ++ ",\"scheme\":\"" ++ scheme ++ "\"}\n")
+        ()
+      else () end
+    _ -> ()
+    end
+  end
+
   -- ── After-send hook dispatch ──────────────────────────────────────────────
   --
   -- Runs any after-send hooks registered on the conn via
@@ -168,6 +212,7 @@ mod BastionServer do
   --
   -- Built-in hook keys:
   --   "session_commit" — flushes the session cookie via Session.commit_from_conn
+  --   "pool_checkin" — returns the request's connection to the Depot pool
   --
   -- Bastion.Pwa.seal runs after all hooks, so it judges the finished response.
 

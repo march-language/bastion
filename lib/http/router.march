@@ -168,6 +168,33 @@ mod Router do
     end
   end
 
+  doc """
+  List a router's routes as `(method, pattern)`, in the order dispatch tries
+  them. Routes added with `scope` have their prefix.
+
+  Example:
+    Router.routes(router)   -- [(:get, "/"), (:get, "/users/:id")]
+  """
+  fn routes(router : Router needs c) : List((Atom, String)) do
+    match router do
+    Router(rs, _) -> List.map(rs, fn r -> route_entry(r))
+    end
+  end
+
+  pfn route_entry(route : Route) : (Atom, String) do
+    match route do
+    Route(method, segs, _) ->
+      (method, "/" ++ String.join(List.map(segs, fn s -> seg_text(s)), "/"))
+    end
+  end
+
+  pfn seg_text(seg : Seg) : String do
+    match seg do
+    SegLit(lit)    -> lit
+    SegParam(name) -> ":" ++ name
+    end
+  end
+
   -- ── Dispatch ──────────────────────────────────────────────────────
 
   doc """

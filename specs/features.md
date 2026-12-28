@@ -116,7 +116,7 @@ See [pwa.md](pwa.md). Not yet checked on real phones.
 | Structured logging | `logger.march` | `Bastion.Logger`: `debug`/`info`/`warn`/`error(msg, meta)` + `*_conn/3` (auto request_id); `parse_level`; `configure(level, format)` → logfmt / JSON / text (explicit call, not MARCH_ENV-detected) |
 | Request metrics | `metrics.march` | `Bastion.Metrics`: `instrument/1` (timing plug), `record/1`; `summary`/`total`/`error_count`/`recent_requests`/`reset`; Vault ring buffer (last 100) |
 | Health check | `health.march` | `Bastion.Health`: `plug/1`, `plug_with_checks/2`, `check/2`, `start_drain/0`, `draining/0`; `/health` returns 503 while draining |
-| Telemetry | `telemetry.march` | `Bastion.Telemetry`: `attach/3`, `detach/1`, `attached_handlers/0`, `execute/3`, `span/3` (start/stop + duration), `request_start/1`, `request_stop/2`; Vault handler registry; prefix-match subscriptions |
+| Telemetry | `telemetry.march` | `Bastion.Telemetry`: `attach/3`, `detach/1`, `attached_handlers/0`, `execute/3`, `span/3` (start/stop + duration), `request_start/1`, `request_stop/2` (called by the opt-in wrapper `BastionServer.with_telemetry`; metadata has the method, path and request ID, never the headers); Vault handler registry; prefix-match subscriptions |
 | Telemetry aggregator | `telemetry_aggregator.march` | `Bastion.Telemetry.Aggregator`: `start/1`, `recent_requests/1`, `request_waterfall/1`, `counters/0`, `reset/0`; Vault ring buffer (default 100) |
 | Telemetry event coverage | `channel_server.march`, `depot_middleware.march`, `bastion_server.march` | `["bastion","channel","message"]` span emitted in `handle_in`. `["bastion","endpoint","exception"]` is emitted (status 500; metadata `error`, `method`, `path`) when a plug panics: `safe_call_plug` → `ErrorOverlay.call_rescued`. `depot_middleware.query_with_telemetry` emits start/stop and, on a query error, exception |
 | OpenTelemetry export (partial) | `otel.march` | `Bastion.OpenTelemetry`: `default_config/1`, `start/1`; attaches to stop/exception events and builds valid OTLP `resourceSpans` JSON. **Stub:** `export_span/4` discards the payload (no HTTP POST) — blocked on a stdlib async `HttpClient` |
@@ -136,9 +136,9 @@ See [pwa.md](pwa.md). Not yet checked on real phones.
 
 | Feature | Files | Notes |
 |---------|-------|-------|
-| App scaffolding | `forge/new.march`, `scaffold.march`, `project.march` | `forge bastion.new <app>` → `Scaffold.scaffold` generates a full project; `project.march` parses `forge.toml` (internal helpers) |
-| Dev server | `forge/server.march` | `forge bastion.server` — file-watch + auto-restart dev server |
-| Route table / helpers | `forge/routes.march` | `forge bastion.routes` prints the route table; `--gen` (`run_gen`) emits a typed path-helper `Routes` module |
+| App scaffolding | `forge/new.march`, `scaffold.march`, `project.march` | `forge bastion.new <app>` → `Scaffold.scaffold` generates a full project with security headers, a signed session, CSRF protection and an `AGENTS.md`; `project.march` parses `forge.toml` (internal helpers) |
+| Dev server | `forge/server.march` | `forge bastion.server` — file-watch + auto-restart dev server; keeps `.march/dev/server.json` (build state, app port) and `server.log` (see [dev-mcp.md](dev-mcp.md)) |
+| Route table / helpers | `forge/routes.march` | `forge bastion.routes` reads `Router.get`/`action`/`scope` calls from the source (`route_source.march`) and prints the route table; `--gen` (`run_gen`) emits a typed path-helper `Routes` module |
 | Asset pipeline | `forge/assets.march` | `forge bastion.assets` — esbuild wrapper: `build`/`deploy`/`watch` (dev/prod bundle + fingerprinting) |
 | Island build | `forge/build_islands.march`, `gen_island.march` | `forge bastion.build.islands` compiles all `@island` modules to WASM + manifest, with `~H`, `Json` and most of the stdlib (no files, sockets, actors or `Vault`); `forge bastion.gen.island` scaffolds an island (optional `--compile`). CI compiles one and runs it in Chromium. See [the guide](../guides/islands.md) |
 | Generators | `forge/gen_handler.march`, `gen_channel.march`, `gen_migration.march`, `gen_schema.march` | `forge bastion.gen.handler` (controller + CRUD stubs), `gen.channel` (WS channel), `gen.migration` (blank up/down migration), `gen.schema` (schema + migration + context) |

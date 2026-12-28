@@ -59,6 +59,6 @@ forge build --release > "$work/build.log" 2>&1 || {
   exit 1
 }
 cmp "$manifest" "$work/generator-manifest.json"
-MARCH_ENV=production BASTION_HOST=127.0.0.1 PORT=4101 .march/build/release/browser_app &
+SECRET_KEY_BASE=$(openssl rand -hex 64) MARCH_ENV=production BASTION_HOST=127.0.0.1 PORT=4101 .march/build/release/browser_app &
 server=$!
 wait "$server"

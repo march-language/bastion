@@ -23,7 +23,7 @@ forge bastion.release --dockerfile
 # Start from the packaged directory so the smoke test checks packaged assets.
 cd _build/release/ci_app
 test -f Dockerfile
-MARCH_ENV=production BASTION_HOST=127.0.0.1 PORT=4100 bin/ci_app > "$work/server.log" 2>&1 &
+SECRET_KEY_BASE=$(openssl rand -hex 64) MARCH_ENV=production BASTION_HOST=127.0.0.1 PORT=4100 bin/ci_app > "$work/server.log" 2>&1 &
 server=$!
 waited=0
 until curl -fsS -o "$work/health" http://127.0.0.1:4100/health 2>/dev/null; do

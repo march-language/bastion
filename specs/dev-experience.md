@@ -59,39 +59,27 @@ Bastion includes middleware that's useful in development but disabled in product
 
 ```march
 mod Bastion.Dev do
-  # Logs detailed timing for every middleware step and DB query
-  fn request_timer(conn: Conn) -> Conn
-  # Output: parse_body: 0.04ms | load_session: 0.12ms | require_auth: 0.08ms |
-  #         depot.query: 0.89ms | template.render: 0.23ms | total: 1.36ms
+  # Wraps a plug and adds a header with the time it took
+  fn request_timer(plug) -> plug
+  # Adds: X-Request-Time: 12ms
 
-  # Adds a response header with timing breakdown
-  fn server_timing(conn: Conn) -> Conn
-  # Adds: Server-Timing: middleware;dur=0.24, db;dur=0.89, render;dur=0.23
+  # The same time, for the browser's network panel
+  fn server_timing(plug) -> plug
+  # Adds: Server-Timing: total;dur=12
+  # Planned: a breakdown (middleware, db, render)
 
   # Logs the full conn state (headers, params, assigns) for debugging
   fn conn_inspector(conn: Conn) -> Conn
 end
 ```
 
-These are included in the generated dev endpoint:
+Wrap your handler with them in development:
 
 ```march
 fn call(conn) do
-  conn
-  |> maybe_dev_middleware()
-  |> Bastion.Security.Headers.defaults()
-  # ... rest of pipeline
-
-  fn maybe_dev_middleware(conn) do
-    case Bastion.env() do
-      :dev ->
-        conn
-        |> Bastion.Dev.request_timer()
-        |> Bastion.Dev.server_timing()
-      _ ->
-        conn
-    end
-  end
+  let app = fn c -> c |> Bastion.Security.Headers.defaults()  # ... rest of pipeline
+  let app = if Bastion.Dev.dev_env() do Bastion.Dev.request_timer(app) else app end
+  app(conn)
 end
 ```
 

@@ -51,6 +51,7 @@ mod Forge.Release do
       "COPY bin/" ++ name ++ " /app/" ++ name ++ "\n" ++
       "COPY priv/ /app/priv/\nCOPY islands/ /app/islands/\n" ++ public_copy ++
       "ENV PORT=4000 MARCH_ENV=production\n" ++
+      "# Pass the secret when you start the container, not here: docker run -e SECRET_KEY_BASE=...\n" ++
       "EXPOSE 4000\n" ++
       "HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD " ++
       "curl -fsS \"http://127.0.0.1:$PORT/health\" || exit 1\n" ++
@@ -151,7 +152,7 @@ mod Forge.Release do
     match release(args) do
     Ok(destination) ->
       println("Release built in " ++ destination)
-      println("Start the release from that directory with MARCH_ENV=production.")
+      println("Start the release from that directory with MARCH_ENV=production and SECRET_KEY_BASE set.")
       ()
     Err(msg) ->
       println("Release failed: " ++ msg)

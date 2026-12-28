@@ -72,16 +72,34 @@ end
 
 The `handler` function in your app's `main` runs these steps:
 
-1. `IslandSocket` handles live connections from interactive components.
-2. `IslandAssets` serves the JavaScript those components need.
-3. `Static.serve` answers requests for files in `priv/static`.
-4. `Middleware.request_id` gives the request an ID.
-5. `Middleware.logger` logs the method, path and ID.
-6. The router runs your page.
+1. `SecurityHeaders.defaults` adds headers that tell the browser to be strict, such as not showing your pages inside another site's frame.
+2. `IslandSocket` handles live connections from interactive components.
+3. `IslandAssets` serves the JavaScript those components need.
+4. `Static.serve` answers requests for files in `priv/static`.
+5. `Middleware.request_id` gives the request an ID.
+6. `Middleware.logger` logs the method, path and ID.
+7. `Session.load`, `CSRF.ensure_token` and `CSRF.protect` read the visitor's session and refuse [forged forms](forms.md#block-forged-requests).
+8. The router runs your page.
 
 After the early steps it checks `HttpServer.halted`, which is `true` once something has answered. The order matters: `request_id` comes before `logger` so that the ID appears in the log. Static files come before both, so they aren't logged.
 
 To try the example in your app, save it as `lib/request_steps.march`, with the imports from [the full file](examples/request-lifecycle/request_steps.march). In `lib/hello.march`, add `import RequestSteps` and change `plug(c)` to `RequestSteps.call(c)`. Every page now answers `Hello`, so **change it back to `plug(c)` when you're done**.
+
+## Seeing what happens
+
+`main` wraps the handler in `BastionServer.with_telemetry`, which emits a telemetry event when a request starts and another when its response is ready. To print how long each request took, add `import Bastion.Telemetry` and call this in `main`, before the server starts:
+
+```march
+fn log_timings() : Unit do
+  Bastion.Telemetry.attach("timings", [["bastion", "request", "stop"]], fn (_event, numbers, details) -> do
+    let path = Option.unwrap_or(Bastion.Telemetry.meta(details, "path"), "?")
+    let ms   = Option.unwrap_or(Bastion.Telemetry.measurement(numbers, "duration_ms"), 0)
+    Authority.must(println(path ++ " took " ++ int_to_string(ms) ++ " ms"))
+  end)
+end
+```
+
+The start event has `method` and `path`. The stop event adds `request_id`, `status` and `duration_ms`.
 
 ## Common mistakes
 

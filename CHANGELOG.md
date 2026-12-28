@@ -4,6 +4,29 @@ All notable changes to Bastion are listed here, newest first.
 
 ## Unreleased
 
+- **New apps are safer by default.** Their `main` now runs
+  `SecurityHeaders.defaults`, `Session.load`, `CSRF.ensure_token` and
+  `CSRF.protect`. A production release needs the `SECRET_KEY_BASE` variable, at
+  least 64 characters long, and doesn't start without it. Existing apps don't
+  change.
+- **`forge bastion.server` keeps its state in `.march/dev/`.** `server.json` says
+  whether the app is compiling, running or failed, and on which port.
+  `server.log` has the compiler's and the app's output. Scripts and coding agents
+  can read them, and new apps get an `AGENTS.md` that explains how.
+- **`BastionServer.with_telemetry(handler)` emits request events.**
+  `["bastion", "request", "start"]` and `"stop"` were documented but never sent.
+  New apps use it. In an existing app, wrap the handler you pass to `start_plug`
+  and add `needs IO.Clock` to that module.
+- `Bastion.Telemetry.request_start` and `request_stop` no longer pass the whole
+  conn, which put cookies and tokens in front of every handler. Their metadata is
+  the method, the path and, on stop, the request ID.
+- Fixed: `forge bastion.routes` found no routes in a new app. It now reads
+  `Router.get`, `Router.action` and `Router.scope` calls, starting from
+  `lib/<app>.march`.
+- `Router.routes(router)` lists a router's methods and paths.
+- Fixed: `Bastion.Dev.request_timer` and `server_timing` always reported 0 ms.
+  They now wrap the plug they time: `Bastion.Dev.request_timer(handler)`, not
+  `conn |> Bastion.Dev.request_timer()`.
 - **Islands can use `~H` values, `Json` and most of the standard library.** Bastion
   now builds against March main `91843623`. The page also supplies the clock,
   random numbers and `Math` functions, so an island that uses them loads.

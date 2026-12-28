@@ -97,7 +97,7 @@ end
 
 Requests sent as `application/json` skip the check, because a browser won't send those to another site without its permission. Don't loosen your CORS settings without keeping that in mind.
 
-Run these steps before your router, in a [pipeline](request-lifecycle.md#putting-plugs-in-order), so that a rejected request never reaches the form code:
+A new app already runs these three steps in `main`. In an app that doesn't, run them before your router, in a [pipeline](request-lifecycle.md#putting-plugs-in-order), so that a rejected request never reaches the form code:
 
 ```march
 fn call(conn : Conn, secret : String) : Conn do
@@ -111,15 +111,14 @@ You may have noticed the form has no token field. `~H` adds it to any `<form met
 
 ## The secret
 
-`secret` signs the session cookie, and anyone who has it can forge sessions. Use a long random value, keep it out of your code in production, and pass it in from an environment variable. A placeholder is fine while you develop.
+`secret` signs the session cookie, and anyone who has it can forge sessions. Use a long random value, and keep the production one out of your code. A new app reads it with `Config.secret_key_base()`: a value from `config/dev.march` while you develop, and the `SECRET_KEY_BASE` environment variable in production.
 
 To try the form, save it as `lib/signup_form.march`. In `lib/hello.march`:
 
 1. Add `import SignupForm`.
 2. Add `|> Router.scope("", SignupForm.router())` to the end of `build_router`.
-3. Change `plug(c)` to `Middleware.pipeline([fn x -> SignupForm.guard(x, "a-long-placeholder-for-development-only"), plug], c)`.
 
-Then open <http://localhost:4000/signup>. The check now covers every form in your app.
+Then open <http://localhost:4000/signup>. You don't need `guard` or `call` here, because `main` already runs the check for every form in your app.
 
 ## Common mistakes
 

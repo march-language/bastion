@@ -1,6 +1,6 @@
 # Bastion: Dev MCP Server
 
-**Status**: Proposal, nothing implemented | **Part of**: [Bastion Design Spec](README.md)
+**Status**: Phase 1 (the data) is implemented. The MCP server and `forge bastion.audit` are proposals | **Part of**: [Bastion Design Spec](README.md)
 
 An MCP server that runs next to `forge bastion.server` and tells a coding agent (or a
 developer's editor) what the running app is doing: did the last edit compile, which routes
@@ -15,7 +15,7 @@ let an agent call named tools.
 
 Build it, in this order:
 
-1. **Fix the data first.** Most of what the tools would report is not recorded today
+1. **Fix the data first** (done). Most of what the tools would report was not recorded
    (see [What is missing](#what-is-missing)). Each fix is useful without MCP.
 2. **Run it as a separate stdio process**, `forge bastion.mcp`, started by the agent. It reads
    the app's state through a small private endpoint. It does not live inside the app.
@@ -81,8 +81,14 @@ New apps already ignore `/.march/` in git.
 
 | File | Written by | Holds |
 |---|---|---|
-| `server.json` | `forge bastion.server`; the app adds its port | State (`compiling`, `running`, `failed`), app port, token, pid, checksum of the sources that were built. Mode `0600` |
-| `server.log` | The watch script | Compiler output and app output. Survives restarts. Capped in size |
+| `server.json` | `forge bastion.server` | `state` (`compiling`, `running`, `failed`), `build` (one more on each restart), `since` (Unix time of the last change of state), `sources` (checksum of the files that were built), `pid` of the watch script, and `app`. Removed when the server stops. Phase 2 adds the token |
+| `app.json` | The app, when it starts to listen | `port` and `scheme`. The watch script copies it into `server.json` as `app` |
+| `server.log` | The watch script | Compiler output and app output, from every build since the server started. Cut to its last 500 KB when it passes 2 MB |
+
+When the terminal has colours, the log has their escape codes too.
+Only the user can open the folder (mode `0700`), because the log can hold anything the app prints.
+The app writes `app.json` just before it opens the port, so for a moment `running` can mean that
+the port still refuses connections.
 
 ### The app's endpoint
 
@@ -238,18 +244,24 @@ read-only role, and refuse to start if that role is a superuser.
 
 ## What is missing
 
-Found while reading the code for this spec.
+Found while reading the code for this spec. Phase 1 fixed gaps 1 to 5 and 8, so those rows
+describe the code before it.
+
+The request events are opt-in, through `BastionServer.with_telemetry(handler)`, which new apps
+call. Doing it in `start_plug` would read the clock in every app. March checks all the
+capabilities `main` can reach, so every existing app would stop building until it declared
+`needs IO.Clock`.
 
 | # | Gap | Where |
 |---|---|---|
-| 1 | Compiler and app output go only to the terminal, and no build state is written | `lib/forge/server.march`, watch script |
-| 2 | `forge bastion.routes` finds nothing in a new app. It looks only in `lib/<app>/` for router files, but the scaffold puts the router in `lib/<app>.march`. It also doesn't recognise `Router.get(...)` or `Router.action(...)` | `lib/forge/routes.march` |
-| 3 | `Router` has no function that lists its routes | `lib/http/router.march` |
-| 4 | Nothing calls `Telemetry.request_start` or `request_stop`, so `["bastion","request",...]` events never fire | `lib/http/bastion_server.march` |
-| 5 | `Dev.request_timer` and `Dev.server_timing` always report about 0 ms. They time an assignment, not the handler | `lib/runtime/dev.march` |
+| 1 (fixed) | Compiler and app output go only to the terminal, and no build state is written | `lib/forge/server.march`, watch script |
+| 2 (fixed) | `forge bastion.routes` finds nothing in a new app. It looks only in `lib/<app>/` for router files, but the scaffold puts the router in `lib/<app>.march`. It also doesn't recognise `Router.get(...)` or `Router.action(...)` | `lib/forge/routes.march` |
+| 3 (fixed) | `Router` has no function that lists its routes | `lib/http/router.march` |
+| 4 (fixed) | Nothing calls `Telemetry.request_start` or `request_stop`, so `["bastion","request",...]` events never fire | `lib/http/bastion_server.march` |
+| 5 (fixed) | `Dev.request_timer` and `Dev.server_timing` always report about 0 ms. They time an assignment, not the handler | `lib/runtime/dev.march` |
 | 6 | Depot emits query events for insert, update and delete only. Reads through `Depot.Query` or `Db.exec` are invisible, unless the app uses `query_with_telemetry` | Depot, `lib/mutation/mutation_exec.march` |
 | 7 | A query event doesn't say which request it belongs to. `Logger`'s context can't carry the ID: it is one stack for the whole process, so concurrent requests would mix | Depot and the March runtime |
-| 8 | New apps don't use `SecurityHeaders.defaults` or `CSRF.protect`, so the audit would complain about every new app | `lib/forge/scaffold.march` |
+| 8 (fixed) | New apps don't use `SecurityHeaders.defaults` or `CSRF.protect`, so the audit would complain about every new app | `lib/forge/scaffold.march` |
 
 For 7, a first version can avoid the problem. While `request` runs, collect every query. If
 another request was in flight, say that the list may include its queries. An exact answer needs
@@ -270,7 +282,7 @@ Each phase is useful if the next one never happens.
 
 If any answer is bad, compile the sidecar to a binary, or add it to forge.
 
-**Phase 1: data.** Gaps 1 to 5 and 8. Write `server.json` and `server.log`. Add `Router.routes`.
+**Phase 1: data (done).** Gaps 1 to 5 and 8. Write `server.json` and `server.log`. Add `Router.routes`.
 Add an `AGENTS.md` to new apps with the commands and the common mistakes. This alone helps every
 agent, with or without MCP.
 
