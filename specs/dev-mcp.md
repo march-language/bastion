@@ -139,7 +139,7 @@ Don't use the protocol's Logging, Roots or Sampling features. The new revision d
 
 ### First release
 
-All are marked `readOnlyHint` except `request` (a `GET` handler can still change things). `audit` is
+All are marked `readOnlyHint` except `request`, which can send a `POST`. `audit` is
 not built yet.
 
 | Tool | Returns | Works while the app is down |
@@ -147,12 +147,14 @@ not built yet.
 | `status` | State, URL, whether the running build matches the files on disk, and the compile errors if it failed | Yes |
 | `logs` | Last lines of `server.log`. Filters: level, text, request ID, since last restart | Yes |
 | `routes` | Method and pattern of each route, from the running `Router`, or from the source if the app can't be asked | Yes, from the source |
-| `request` | Sends a `GET` or `HEAD` to the app. Returns status, headers, a shortened body, duration, and the log lines from while it ran. Lines marked with another request ID are left out | No |
+| `request` | Sends a `GET`, `HEAD` or `POST` to the app. Returns status, headers, a shortened body, duration, and the log lines from while it ran. Lines marked with another request ID are left out | No |
 | `audit` | Findings of `forge bastion.audit`: rule, severity, place, and the guide that explains the fix | Static rules only |
 
 `request` is the most useful one. It replaces "curl, then look for the log lines, then guess".
 Its rules: the path must start with one `/`, the host is always the dev server, and redirects are
-returned and not followed.
+returned and not followed. Cookies are kept in the sidecar's memory (`Forge.CookieJar`), because a
+new app refuses a `POST` that has no session and form token. The agent sees the token, which the
+page holds, but not the cookie. The tool has `destructiveHint`, so a client can ask first.
 
 ### Later, if the first five get used
 
@@ -324,11 +326,9 @@ A guide. An app turns it on with a `.mcp.json`:
 
 ## Open questions
 
-1. Should `forge bastion.new` write `.mcp.json`? It does now. It makes the feature easy to find, but
-   some editors ask every new user to approve a server.
-2. Should `request` ever send `POST`? It doesn't now. Testing forms needs it, but it changes the dev
-   database.
-3. Should Bastion's server and the future March one be one process? Suggested: two, unless the
+1. Should Bastion's server and the future March one be one process? Suggested: two, unless the
    compiler's server gains a way for packages to add tools.
-4. How does the sidecar reach an app that serves TLS in dev? It would have to trust a self-signed
+2. How does the sidecar reach an app that serves TLS in dev? It would have to trust a self-signed
    certificate, or the app would need a plain listener on loopback.
+
+Decided: `forge bastion.new` writes `.mcp.json`, and `request` can send a `POST`.

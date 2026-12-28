@@ -7,6 +7,7 @@ after Ctrl+C. Meanwhile, talk to the app's private endpoint and to
 import json
 import os
 import pathlib
+import re
 import signal
 import socket
 import stat
@@ -95,6 +96,21 @@ app = pathlib.Path(work.name, "dev_app")
 log_path = pathlib.Path(work.name, "server.log")
 subprocess.run(["sh", "ci/setup_new_app.sh", work.name, "dev_app"], check=True,
                stdout=subprocess.DEVNULL)
+# A form behind CSRF.protect, for the agent to send.
+main = app / "lib/dev_app.march"
+text = main.read_text()
+for old, new in {
+    '    |> Router.get("/health", fn conn -> health(conn))\n':
+        '    |> Router.get("/ci-form", fn conn -> ci_form(conn))\n'
+        '    |> Router.post("/ci-form", fn conn -> ci_save(conn))\n',
+    "  pfn health(conn : Conn) : Conn do\n":
+        "  pfn ci_form(conn : Conn) : Conn do\n    HttpServer.html(conn, 200, CSRF.tag_string(conn))\n  end\n\n"
+        '  pfn ci_save(conn : Conn) : Conn do\n    HttpServer.text(conn, 201, "saved " ++ HttpServer.req_body(conn))\n  end\n\n',
+}.items():
+    assert text.count(old) == 1, old
+    text = text.replace(old, new + old)
+main.write_text(text)
+
 if get("/health") is not None:
     sys.exit(f"port {PORT} is already in use")
 
@@ -160,6 +176,16 @@ try:
     check("MCP: request", text.startswith("200 in ") and "<h1>About</h1>" in text
           and "[INFO] GET /about" in text, text)
     check("MCP: request hides the session cookie", "sets _session=[redacted];" in text, text)
+    text = mcp.tool("request", path="/ci-form")
+    form = "title=Hi+you&_csrf_token=" + re.search(r'name="_csrf_token" value="([^"]+)"', text)[1]
+    text = mcp.tool("request", path="/ci-form", method="POST", body="title=Hi+you")
+    check("MCP: a form without its token is refused", text.startswith("403 "), text)
+    text = mcp.tool("request", path="/ci-form", method="POST", body=form)
+    check("MCP: sends a form", text.startswith("201 ") and "saved title=Hi+you" in text, text)
+    text = mcp.tool("request", path="/ci-form", method="POST", body=form, new_session=True)
+    check("MCP: new_session forgets the cookies", text.startswith("403 "), text)
+    text = mcp.tool("request", path="/about", body="a=1")
+    check("MCP: a GET has no body", "only for a POST" in text, text)
     text = mcp.tool("request", path="//example.com/")
     check("MCP: request stays on this server", "one slash" in text, text)
     text = mcp.tool("logs", contains="GET /about", lines=1)

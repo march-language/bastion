@@ -43,11 +43,19 @@ The agent starts `forge bastion.mcp` itself. You never run it by hand.
 | `status` | Whether the app is running, compiling, failed or stopped. Its URL. Whether it was built from the files now on disk. The compiler's errors, if it failed |
 | `logs` | The newest lines of the log. It can filter by level, text or request ID, or show only lines since the last restart. The compiler's warnings are left out unless asked for |
 | `routes` | Each route's method and path |
-| `request` | Sends your app a `GET` or `HEAD`, and returns the status, headers, page, duration, and what the app logged meanwhile |
+| `request` | Sends your app a `GET`, `HEAD` or `POST`, and returns the status, headers, page, duration, and what the app logged meanwhile |
 
 `status` and `logs` work while the app is down, which is when you need them most. `routes` then reads your source instead, and says so.
 
-`request` sends no cookies, so it sees what a visitor who isn't logged in sees. It can't send a `POST`, because that could change your data. It shows redirects and doesn't follow them. It gets the first 20,000 bytes of a long page.
+`request` shows redirects and doesn't follow them. It gets the first 20,000 bytes of a long page.
+
+### Forms and logins
+
+`request` keeps your app's cookies from one call to the next, as a browser does. So an agent can send a form: it gets the page, copies the hidden `_csrf_token` field, and posts it with the other fields. It can log in to your app the same way, with a user you made for testing.
+
+The cookies stay in the memory of `forge bastion.mcp`, and the agent never sees their values. They are gone when it stops. With `new_session`, the agent starts again as a visitor who isn't logged in.
+
+> **A `POST` does what it does in a browser.** It can change or delete rows in your development database, and send real email if your app does that in development. The tool isn't marked as read-only, so your agent may ask you before it uses it.
 
 If your app serves HTTPS with a certificate your computer doesn't trust, `routes` falls back to the source and `request` fails.
 
