@@ -50,6 +50,7 @@ forge lint --strict  # run the linter
 forge test           # run all tests
 forge bastion.new             # scaffold a new Bastion app
 forge bastion.server          # start the dev server with live reload
+forge bastion.mcp             # MCP server: lets a coding agent see the dev server
 forge bastion.console         # REPL with the app loaded (--server also starts HTTP)
 forge bastion.routes          # print routes (--gen writes typed path helpers)
 forge bastion.assets          # esbuild bundling: build | deploy | watch
@@ -112,7 +113,7 @@ bastion/
 │   ├── assets/               # static.march, upload.march
 │   ├── cache/                # cache, etag, idempotency
 │   ├── observability/        # logger, metrics, otel, telemetry(+_aggregator), health
-│   ├── runtime/              # registry, cmd, fs, dev
+│   ├── runtime/              # registry, cmd, fs, dev, dev_endpoint
 │   ├── testing/              # test, test_conn/_auth/_channel/_depot/_island
 │   └── forge/                # forge CLI tasks, one file per `bastion.*` command
 ├── guides/                    # user guides; every sample compiles (guides/examples/)

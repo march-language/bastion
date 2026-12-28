@@ -28,6 +28,7 @@ hello/
 ├── test/hello_test.march
 ├── forge.toml                   the app's name and the libraries it uses
 ├── AGENTS.md                    commands and common mistakes, for coding agents
+├── .mcp.json                    lets a coding agent see the running app
 └── .env.example                 variables you can set in production
 ```
 

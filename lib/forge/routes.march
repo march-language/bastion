@@ -525,9 +525,14 @@ pfn load_all_routes(proj) do
     let lines = String.split(src, "\n")
     List.append(parse_comment_routes(lines), parse_arm_routes(lines))
   end)
-  -- run and run_gen drop the repeats; the first one found is kept.
+  -- source_routes drops the repeats; the first one found is kept.
   List.append(listed, List.map(built, fn r ->
     { method_str: r.method_str, path: r.path, handler: r.handler }))
+end
+
+doc "The routes found in a project's source, without repeats. Runs nothing."
+fn source_routes(proj) : List(ParsedRoute) do
+  dedup(load_all_routes(proj))
 end
 
 -- ── Run ──────────────────────────────────────────────────────────────────────
@@ -542,8 +547,7 @@ fn run() do
       println("No router file found (expected lib/" ++ proj.name ++ ".march or lib/" ++ proj.name ++ "/router.march).")
       Ok(())
     else
-      let all_routes = load_all_routes(proj)
-      print_routes(dedup(all_routes))
+      print_routes(source_routes(proj))
       Ok(())
     end
   end
@@ -565,8 +569,7 @@ fn run_gen() do
       println("No router file found — cannot generate Routes module.")
       Err("no router found")
     else
-      let all_routes = load_all_routes(proj)
-      let routes     = dedup(all_routes)
+      let routes = source_routes(proj)
       if List.is_empty(routes) do
         println("No routes found in " ++ String.join(files, ", "))
         Ok(())

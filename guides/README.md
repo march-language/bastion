@@ -16,6 +16,7 @@ New here? Read these in order. They assume you've built something for the web be
 7. [Templates](templates.md): build HTML safely.
 8. [Forms](forms.md): validate input and show errors.
 9. [Islands](islands.md): run March in the browser as WebAssembly.
+10. [Coding agents](coding-agents.md): let an agent see your running app.
 
 ## Not written yet
 

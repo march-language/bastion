@@ -46,4 +46,36 @@ for marker in 'Idiomorph' 'data-march-island' '__bastionWasm = new WasmBridge'; 
     exit 1
   }
 done
+# The dev endpoint must not exist in a release, even for a caller with the token.
+# Without MARCH_ENV the app thinks it is in development, but it has no token.
+token=$(openssl rand -hex 32)
+no_dev_endpoint() {
+  code=$(curl -s -o "$work/dev" -w '%{http_code}' -H "Authorization: Bearer $token" "http://127.0.0.1:$1/_bastion/dev/routes")
+  if [ "$code" != 404 ]; then
+    echo "the release answered /_bastion/dev/routes with $code" >&2
+    exit 1
+  fi
+}
+no_dev_endpoint 4100
+kill "$server"; wait "$server" 2>/dev/null || true
+for env in "MARCH_ENV=production BASTION_DEV_TOKEN=$token" "SMOKE_TEST=1"; do
+  # shellcheck disable=SC2086  # each word is one variable
+  env -u MARCH_ENV -u BASTION_DEV_TOKEN $env SECRET_KEY_BASE="$(openssl rand -hex 64)" \
+    BASTION_HOST=127.0.0.1 PORT=4101 bin/ci_app > "$work/server.log" 2>&1 &
+  server=$!
+  waited=0
+  until curl -fsS -o /dev/null http://127.0.0.1:4101/health 2>/dev/null; do
+    waited=$((waited + 1))
+    if [ "$waited" -ge 90 ] || ! kill -0 "$server" 2>/dev/null; then
+      echo "the release did not start with ${env%%=*} (waited ${waited}s)" >&2
+      cat "$work/server.log" >&2
+      exit 1
+    fi
+    sleep 1
+  done
+  no_dev_endpoint 4101
+  kill "$server"; wait "$server" 2>/dev/null || true
+done
+server=
+echo "The release has no dev endpoint"
 echo "Release served /health, /css/app.css, and /_bastion/islands.js"

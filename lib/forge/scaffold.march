@@ -42,8 +42,8 @@ end
 -- ── Templates ────────────────────────────────────────────────────────────────
 
 -- The bastion release new apps depend on: this one. Keep it in step with
--- forge.toml's version (CI checks).
-pfn bastion_version() do "0.10.0" end
+doc "The version of Bastion these tasks belong to: forge.toml's (CI checks)."
+fn bastion_version() : String do "0.10.0" end
 
 pfn forge_toml(name) do
   "[package]\nname = \"" ++ name ++ "\"\nversion = \"0.1.0\"\ntype = \"app\"\ndescription = \"\"\nauthor = \"\"\n\n[deps]\nbastion = \"" ++ bastion_version() ++ "\"\n"
@@ -616,6 +616,11 @@ pfn readme(name, pascal) do
 end
 
 -- What a coding agent needs to know that the code doesn't show.
+-- Clients that read it ask the developer before they start the server.
+pfn mcp_json() do
+  "{\n  \"mcpServers\": {\n    \"bastion\": {\n      \"command\": \"forge\",\n      \"args\": [\"bastion.mcp\"]\n    }\n  }\n}\n"
+end
+
 pfn agents_md(name, pascal) do
   "# " ++ pascal ++ "\n\n" ++
   "A web app written in [March](https://march-lang.org) with the Bastion framework.\n\n" ++
@@ -633,6 +638,8 @@ pfn agents_md(name, pascal) do
   "- `.march/dev/server.json`: `state` is `compiling`, `running` or `failed`. `build` goes up by one " ++
   "with each restart. `app.port` is the port, once the app is up. No file means no server.\n" ++
   "- `.march/dev/server.log`: compiler errors and the app's output. The last lines are the newest.\n\n" ++
+  "`.mcp.json` starts `forge bastion.mcp`, which gives an agent the same as tools: `status`, `logs`, " ++
+  "`routes` and `request`. Prefer them if you have them.\n\n" ++
   "After an edit, wait until `build` has gone up and `state` is no longer `compiling`. If it is `failed`, the reason is in the log.\n\n" ++
   "## Where things are\n\n" ++
   "- `lib/" ++ name ++ ".march`: the routes (`build_router`), and the steps each request goes through (`main`)\n" ++
@@ -686,6 +693,7 @@ fn scaffold(name) do
     write(".env.example", env_example(name))
     write("README.md", readme(name, pascal))
     write("AGENTS.md", agents_md(name, pascal))
+    write(".mcp.json", mcp_json())
     write("lib/" ++ name ++ ".march", main_source(pascal))
     write("lib/" ++ name ++ "/application.march", application_source(pascal))
     write("lib/" ++ name ++ "/repo.march", repo_source(pascal, name))

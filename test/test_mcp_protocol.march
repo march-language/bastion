@@ -1,0 +1,94 @@
+-- Forge.McpProtocol: the messages of `forge bastion.mcp`.
+mod TestMcpProtocol do
+
+  import Forge.McpProtocol
+
+  pfn server() : ToolServer do
+    let schema = Json.Object([("type", Json.Str("object")), ("properties", Json.Object([("n", Json.Object([]))]))])
+    { name: "bastion", version: "1.2.3", instructions: "Read me.",
+      tools: [Json.Object([("name", Json.Str("status")), ("inputSchema", schema)])] }
+  end
+
+  -- What the server writes back, or what it does instead.
+  pfn sent(line : String) : String do
+    match Forge.McpProtocol.read(server(), line) do
+    Ignore               -> "ignored"
+    Answer(text)         -> text
+    Call(id, name, args) -> "call " ++ Json.to_string(id) ++ " " ++ name ++ " " ++ Json.to_string(args)
+    end
+  end
+
+  -- The part of the reply at `path`, as JSON.
+  pfn at(line : String, path : List(String)) : String do
+    match Json.parse(sent(line)) do
+    Ok(v)  -> Option.unwrap_or(Option.map(Json.get_in(v, path), fn x -> Json.to_string(x)), "missing")
+    Err(_) -> "not JSON"
+    end
+  end
+
+  pfn ask(method : String, params : String) : String do
+    "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"" ++ method ++ "\",\"params\":" ++ params ++ "}"
+  end
+
+  pfn with_version(v : String) : String do
+    "{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"" ++ v ++ "\"}}"
+  end
+
+  describe "Forge.McpProtocol" do
+    test "describes itself to a client without a handshake" do
+      let q = ask("server/discover", with_version("2026-07-28"))
+      assert at(q, ["id"]) == "7"
+      assert at(q, ["result", "resultType"]) == "\"complete\""
+      assert at(q, ["result", "supportedVersions"]) == "[\"2026-07-28\",\"2025-11-25\",\"2025-06-18\"]"
+      assert at(q, ["result", "_meta", "io.modelcontextprotocol/serverInfo", "version"]) == "\"1.2.3\""
+      assert at(q, ["result", "cacheScope"]) == "\"private\""
+      assert at(q, ["result", "capabilities", "tools"]) == "{}"
+    end
+
+    test "agrees on a version with an older client" do
+      let known = ask("initialize", "{\"protocolVersion\":\"2025-06-18\"}")
+      assert at(known, ["result", "protocolVersion"]) == "\"2025-06-18\""
+      assert at(known, ["result", "serverInfo", "name"]) == "\"bastion\""
+      let unknown = ask("initialize", "{\"protocolVersion\":\"2024-11-05\"}")
+      assert at(unknown, ["result", "protocolVersion"]) == "\"2025-11-25\""
+      assert sent("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}") == "ignored"
+      assert at(ask("ping", "{}"), ["result", "resultType"]) == "\"complete\""
+    end
+
+    test "refuses a version it doesn't know" do
+      let q = ask("tools/list", with_version("1900-01-01"))
+      assert at(q, ["error", "code"]) == "-32022"
+      assert at(q, ["error", "data", "requested"]) == "\"1900-01-01\""
+    end
+
+    test "lists the tools" do
+      assert String.contains(at(ask("tools/list", "{}"), ["result", "tools"]), "\"name\":\"status\"")
+    end
+
+    test "passes a call on, with its id" do
+      assert sent(ask("tools/call", "{\"name\":\"status\",\"arguments\":{\"n\":1}}")) == "call 7 status {\"n\":1}"
+      assert sent(ask("tools/call", "{\"name\":\"status\"}")) == "call 7 status {}"
+      assert sent("{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"method\":\"tools/call\",\"params\":{\"name\":\"status\"}}") == "call \"a\" status {}"
+    end
+
+    test "answers a bad message with an error" do
+      assert at("not json", ["error", "code"]) == "-32700"
+      assert at("not json", ["id"]) == "null"
+      assert at("[]", ["error", "code"]) == "-32600"
+      assert at("{\"id\":1}", ["error", "code"]) == "-32600"
+      assert at(ask("nope", "{}"), ["error", "code"]) == "-32601"
+      assert at(ask("tools/call", "{\"name\":\"nope\"}"), ["error", "code"]) == "-32602"
+      assert at(ask("tools/call", "{}"), ["error", "code"]) == "-32602"
+      assert at(ask("tools/call", "{\"name\":\"status\",\"arguments\":[]}"), ["error", "code"]) == "-32602"
+      assert at(ask("tools/call", "{\"name\":\"status\",\"arguments\":{\"m\":1}}"), ["result", "isError"]) == "true"
+    end
+
+    test "a reply is one line of valid JSON, whatever the tool returns" do
+      let stray = Bytes.to_string(Bytes.from_list([97, 255, 98]))
+      let reply = Forge.McpProtocol.tool_reply(Json.Null, Ok(stray ++ "\né\"" ))
+      assert String.contains(reply, "a?b\\né\\\"")
+      assert !String.contains(reply, "\n")
+      assert String.contains(Forge.McpProtocol.tool_reply(Json.Null, Err("no")), "\"isError\":true")
+    end
+  end
+end

@@ -85,7 +85,7 @@ Bastion occupies a similar space to Phoenix in the Elixir ecosystem — opiniona
 | [configuration.md](configuration.md) | Config files, compile-time vs runtime config, forge.toml |
 | [generators.md](generators.md) | All `forge gen.*` commands for handlers, contexts, auth, channels, islands, migrations |
 | [dev-experience.md](dev-experience.md) | Live reload, dev error overlay, dev-only middleware, `forge dev` dashboard |
-| [dev-mcp.md](dev-mcp.md) | Proposal: an MCP server that runs next to the dev server and gives agents build state, logs, routes, requests and a security/performance audit |
+| [dev-mcp.md](dev-mcp.md) | `forge bastion.mcp`: an MCP server that runs next to the dev server and gives agents build state, logs, routes and requests. A security/performance audit is proposed |
 | [testing.md](testing.md) | HTTP request testing, conn builder API, middleware testing, island testing, depot sandbox testing |
 | [performance.md](performance.md) | Design decisions for performance, benchmarking targets, scalability model |
 

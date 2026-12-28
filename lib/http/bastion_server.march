@@ -103,7 +103,7 @@ mod BastionServer do
   a non-default Opts count then only logs a warning.
   """
   fn start_plug(plug : Conn -> Conn needs c, opts : Opts) : Unit needs c do
-    let wrapped = fn conn -> run_after_send(safe_call_plug(plug, conn))
+    let wrapped = with_dev_endpoint(fn conn -> run_after_send(safe_call_plug(plug, conn)))
     match opts do
     Opts(port, mc, it, _, _, _, _) -> do
       apply_opts(opts)
@@ -178,6 +178,14 @@ mod BastionServer do
       let result = safe_call_plug(plug, conn)
       Bastion.Telemetry.request_stop(result, System.monotonic_time() - start)
       result
+    end
+  end
+
+  -- /_bastion/dev/*, only under `forge bastion.server` (Bastion.DevEndpoint).
+  pfn with_dev_endpoint(plug) do
+    match Bastion.DevEndpoint.token() do
+    Some(token) -> Bastion.DevEndpoint.wrap(plug, token)
+    None        -> plug
     end
   end
 

@@ -1,6 +1,6 @@
 # Bastion: Dev MCP Server
 
-**Status**: Phase 1 (the data) is implemented. The MCP server and `forge bastion.audit` are proposals | **Part of**: [Bastion Design Spec](README.md)
+**Status**: `forge bastion.mcp` is implemented (phases 0 to 2). `forge bastion.audit` and query recording are proposals | **Part of**: [Bastion Design Spec](README.md)
 
 An MCP server that runs next to `forge bastion.server` and tells a coding agent (or a
 developer's editor) what the running app is doing: did the last edit compile, which routes
@@ -13,20 +13,22 @@ let an agent call named tools.
 
 ## Recommendation
 
-Build it, in this order:
+In this order:
 
 1. **Fix the data first** (done). Most of what the tools would report was not recorded
    (see [What is missing](#what-is-missing)). Each fix is useful without MCP.
-2. **Run it as a separate stdio process**, `forge bastion.mcp`, started by the agent. It reads
+2. **Run it as a separate stdio process** (done), `forge bastion.mcp`, started by the agent. It reads
    the app's state through a small private endpoint. It does not live inside the app.
-3. **Keep it small.** Five read-only tools to start. No code evaluation, no file writes and no
+3. **Keep it small.** Five tools: `status`, `logs`, `routes` and `request` (done), then `audit`. No code evaluation, no file writes and no
    wrappers around `forge` commands an agent can already run in a shell.
 4. **Put the security and performance checks in a command**, `forge bastion.audit`, so CI can
    run them too. The MCP tool only calls it.
 
 ---
 
-## What an agent can't do today
+## What an agent couldn't do
+
+This is how things were before `forge bastion.mcp`.
 
 An agent with a shell can already run `forge check`, `forge search`, `march-lsp query` and
 `curl`. An MCP tool that wraps those adds little. These are the real gaps:
@@ -81,7 +83,7 @@ New apps already ignore `/.march/` in git.
 
 | File | Written by | Holds |
 |---|---|---|
-| `server.json` | `forge bastion.server` | `state` (`compiling`, `running`, `failed`), `build` (one more on each restart), `since` (Unix time of the last change of state), `sources` (checksum of the files that were built), `pid` of the watch script, and `app`. Removed when the server stops. Phase 2 adds the token |
+| `server.json` | `forge bastion.server` | `state` (`compiling`, `running`, `failed`), `build` (one more on each restart), `since` (Unix time of the last change of state), `sources` (checksum of the files that were built), `pid` of the watch script, `token`, and `app`. Mode `0600`. Removed when the server stops |
 | `app.json` | The app, when it starts to listen | `port` and `scheme`. The watch script copies it into `server.json` as `app` |
 | `server.log` | The watch script | Compiler output and app output, from every build since the server started. Cut to its last 500 KB when it passes 2 MB |
 
@@ -105,6 +107,16 @@ the app gives its usual 404.
 The token is the real gate. The others are cheap extra layers. `dev_env()` is not enough alone:
 it returns **true when `MARCH_ENV` is unset**, so a deploy that forgets the variable counts as dev.
 
+The only path is `GET /_bastion/dev/routes`. `start_plug` holds the app's plug, a function, and
+can't look inside it for the router. So it sends the request on through the app with an assign
+(`Router.routes_assign`), and the first router it reaches lists its routes instead of matching
+one. A client can't set an assign. The app's own response is then thrown away. Two limits follow:
+
+- If something stops the request before the router, such as a login wall in front of every path,
+  the answer is a 404 and the tool reads the source.
+- An app that chooses between several routers by hand shows only the one this path reaches.
+  Routers mounted with `Router.scope` are all listed.
+
 ### Protocol version
 
 The current MCP revision is
@@ -117,6 +129,8 @@ Support both that revision and one older one. Older clients open with `initializ
 if a server rejects it. The full method list is short: `server/discover`, `initialize`,
 `notifications/initialized`, `ping`, `tools/list` and `tools/call`.
 
+Implemented versions: 2026-07-28, 2025-11-25 and 2025-06-18.
+
 Don't use the protocol's Logging, Roots or Sampling features. The new revision deprecates them.
 
 ---
@@ -125,14 +139,15 @@ Don't use the protocol's Logging, Roots or Sampling features. The new revision d
 
 ### First release
 
-All read-only, all marked `readOnlyHint` except `request` (a `GET` handler can still change things).
+All are marked `readOnlyHint` except `request` (a `GET` handler can still change things). `audit` is
+not built yet.
 
 | Tool | Returns | Works while the app is down |
 |---|---|---|
 | `status` | State, URL, whether the running build matches the files on disk, and the compile errors if it failed | Yes |
 | `logs` | Last lines of `server.log`. Filters: level, text, request ID, since last restart | Yes |
-| `routes` | Method and pattern of each route, from the running `Router` | No |
-| `request` | Sends a `GET` or `HEAD` to the app. Returns status, headers, a shortened body, duration, and the log lines and queries for that request | No |
+| `routes` | Method and pattern of each route, from the running `Router`, or from the source if the app can't be asked | Yes, from the source |
+| `request` | Sends a `GET` or `HEAD` to the app. Returns status, headers, a shortened body, duration, and the log lines from while it ran. Lines marked with another request ID are left out | No |
 | `audit` | Findings of `forge bastion.audit`: rule, severity, place, and the guide that explains the fix | Static rules only |
 
 `request` is the most useful one. It replaces "curl, then look for the log lines, then guess".
@@ -216,7 +231,9 @@ Who are we protecting against? Not the agent, which already has a shell. These:
 | Text in a log or page tells the agent what to do. Anyone who can send a request can write to the log | Read-only tools; the tool descriptions say this text is data |
 | Secrets reach the model provider | Below |
 
-**What a tool returns leaves the machine.** Record named fields, never whole values. In
+**What a tool returns leaves the machine.** `Forge.DevLog.redact_script` is a `sed` script that the
+log and the response headers go through before the sidecar reads them. Bodies are not redacted.
+Record named fields, never whole values. In
 particular, `Telemetry.request_start` and `request_stop` pass the whole `conn` as metadata, and
 handlers receive it as a string. A handler that stored it would probably store cookies and
 `Authorization` headers too. Never return `cookie`, `set-cookie` values, `authorization` or query
@@ -273,20 +290,24 @@ storage local to one green thread, or passing the request ID to Depot.
 
 Each phase is useful if the next one never happens.
 
-**Phase 0: spike.** Answer the unknowns with about 50 lines of March:
+**Phase 0: spike (done).** Can a forge task be an MCP server? Yes, with one cost. Measured with
+March `91843623` on a 4-core Linux machine:
 
-- Does an archive task's stdout carry only what the task prints? Forge runs it as `march <file>`.
-  One stray warning on stdout breaks the protocol.
-- How long does it take to start? Clients give up on slow servers.
-- Does `println` flush each line when stdout is a pipe?
+| Question | Answer |
+|---|---|
+| Does stdout carry only what the task prints? | Yes. Compiler warnings go to stderr |
+| Is each line flushed when stdout is a pipe? | Yes |
+| How long does it take to start? | About 8 s, and 13 s the first time. March checks all of Bastion's `lib/` before it runs any task |
+| How fast is it then? | Most calls take under 0.2 s. `logs` takes about 1 s, because tasks are interpreted and each function call costs 50 to 100 µs |
 
-If any answer is bad, compile the sidecar to a binary, or add it to forge.
+Compiled to a binary, a test server started in 3 ms. That would need a place to keep the binary and a
+way to launch it without a forge task, so it waits until start-up time is a real problem.
 
 **Phase 1: data (done).** Gaps 1 to 5 and 8. Write `server.json` and `server.log`. Add `Router.routes`.
 Add an `AGENTS.md` to new apps with the commands and the common mistakes. This alone helps every
 agent, with or without MCP.
 
-**Phase 2: MCP.** `forge bastion.mcp` with `status`, `logs`, `routes` and `request`. The dev
+**Phase 2: MCP (done).** `forge bastion.mcp` with `status`, `logs`, `routes` and `request`. The dev
 endpoint and its tests: no token, wrong token, `Origin` present, `MARCH_ENV` unset, release build.
 A guide. An app turns it on with a `.mcp.json`:
 
@@ -303,10 +324,10 @@ A guide. An app turns it on with a `.mcp.json`:
 
 ## Open questions
 
-1. Should `forge bastion.new` write `.mcp.json`? It makes the feature easy to find. It also makes
-   some editors ask every new user to approve a server. Suggested: yes, since it only reads.
-2. Should `request` ever send `POST`? Testing forms needs it, but it changes the dev database.
-   Suggested: not in the first release.
+1. Should `forge bastion.new` write `.mcp.json`? It does now. It makes the feature easy to find, but
+   some editors ask every new user to approve a server.
+2. Should `request` ever send `POST`? It doesn't now. Testing forms needs it, but it changes the dev
+   database.
 3. Should Bastion's server and the future March one be one process? Suggested: two, unless the
    compiler's server gains a way for packages to add tools.
 4. How does the sidecar reach an app that serves TLS in dev? It would have to trust a self-signed

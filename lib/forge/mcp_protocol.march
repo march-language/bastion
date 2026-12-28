@@ -1,0 +1,175 @@
+-- Forge.McpProtocol — the Model Context Protocol, as far as a server with only
+-- tools needs it. Each message is one line of JSON-RPC.
+--
+-- It speaks two kinds of client. Since revision 2026-07-28 every request names
+-- its version in `_meta` and there is no handshake. Older clients start with
+-- `initialize`. The replies suit both: older clients ignore the newer fields.
+--
+-- This module does no IO. lib/forge/mcp.march reads the lines and runs the tools.
+
+mod Forge.McpProtocol do
+
+  -- What to do with a message: nothing, write a reply, or run a tool and write
+  -- `tool_reply(id, ...)`. `Call` holds the request's id, the tool's name and its
+  -- arguments.
+  type Step = Ignore | Answer(String) | Call(JsonValue, String, JsonValue)
+
+  let modern = "2026-07-28"
+
+  -- Newest first. The first one is the answer to a version we don't know.
+  let handshake_versions = ["2025-11-25", "2025-06-18"]
+
+  let version_key = "io.modelcontextprotocol/protocolVersion"
+
+  let hour_ms = 3600000
+
+  -- `tools` are written the way MCP describes a tool.
+  type ToolServer = { name : String, version : String, instructions : String, tools : List(JsonValue) }
+
+  doc "Read one line from the client."
+  fn read(server : ToolServer, line : String) : Step do
+    match Json.parse(line) do
+    Err(_)  -> failure(Json.Null, -32700, "Parse error: not JSON", [])
+    Ok(msg) ->
+      match (Json.get(msg, "id"), Json.get(msg, "method")) do
+      (Some(id), Some(Json.Str(method))) -> request(server, id, method, params_of(msg))
+      -- A notification, or a reply to a request we never send.
+      (None, Some(Json.Str(_)))          -> Ignore
+      _ ->
+        if is_reply(msg) do Ignore
+        else failure(Json.Null, -32600, "Invalid request", []) end
+      end
+    end
+  end
+
+  pfn is_reply(msg : JsonValue) : Bool do
+    Option.is_some(Json.get(msg, "result")) || Option.is_some(Json.get(msg, "error"))
+  end
+
+  pfn params_of(msg : JsonValue) : JsonValue do
+    Option.unwrap_or(Json.get(msg, "params"), Json.Object([]))
+  end
+
+  pfn versions() : List(String) do Cons(modern, handshake_versions) end
+
+  pfn strings(xs : List(String)) : JsonValue do
+    Json.Array(List.map(xs, fn x -> Json.Str(x)))
+  end
+
+  pfn request(server : ToolServer, id : JsonValue, method : String, params : JsonValue) : Step do
+    match Json.get_in(params, ["_meta", version_key]) do
+    Some(Json.Str(v)) when !List.member(versions(), v) ->
+      failure(id, -32022, "Unsupported protocol version",
+        [("supported", strings(versions())), ("requested", Json.Str(v))])
+    _ -> answer(server, id, method, params)
+    end
+  end
+
+  pfn answer(server : ToolServer, id : JsonValue, method : String, params : JsonValue) : Step do
+    let info = Json.Object([("name", Json.Str(server.name)), ("version", Json.Str(server.version))])
+    let abilities = ("capabilities", Json.Object([("tools", Json.Object([]))]))
+    let about = [abilities, ("instructions", Json.Str(server.instructions))]
+    let named = ("_meta", Json.Object([("io.modelcontextprotocol/serverInfo", info)]))
+    match method do
+    "server/discover" ->
+      result(id, List.append(about, cached([named, ("supportedVersions", strings(versions()))])))
+    "initialize" ->
+      let version = match Json.get(params, "protocolVersion") do
+        Some(Json.Str(v)) when List.member(handshake_versions, v) -> v
+        _ -> Option.unwrap_or(List.head_opt(handshake_versions), modern)
+      end
+      result(id, List.append(about, [("protocolVersion", Json.Str(version)), ("serverInfo", info)]))
+    "ping"       -> result(id, [])
+    "tools/list" -> result(id, cached([named, ("tools", Json.Array(server.tools))]))
+    "tools/call" -> call(server, id, params)
+    _            -> failure(id, -32601, "Method not found: " ++ method, [])
+    end
+  end
+
+  -- The tools change only when Bastion does.
+  pfn cached(fields : List((String, JsonValue))) : List((String, JsonValue)) do
+    List.append(fields, [("ttlMs", Json.encode_int(hour_ms)), ("cacheScope", Json.Str("private"))])
+  end
+
+  pfn call(server : ToolServer, id : JsonValue, params : JsonValue) : Step do
+    match Json.get(params, "name") do
+    Some(Json.Str(name)) ->
+      if knows(server, name) do call_tool(server, id, name, Json.get(params, "arguments"))
+      else failure(id, -32602, "Unknown tool: " ++ name, []) end
+    _ -> failure(id, -32602, "Missing the tool's name", [])
+    end
+  end
+
+  pfn call_tool(server : ToolServer, id : JsonValue, name : String, args : Option(JsonValue)) : Step do
+    match args do
+    None                      -> Call(id, name, Json.Object([]))
+    Some(Json.Object(fields)) ->
+      match List.find(fields, fn f -> !takes(server, name, f)) do
+      None         -> Call(id, name, Json.Object(fields))
+      Some((k, _)) -> Answer(tool_reply(id, Err(name ++ " has no argument named " ++ k)))
+      end
+    Some(_) -> failure(id, -32602, "arguments must be an object", [])
+    end
+  end
+
+  pfn knows(server : ToolServer, name : String) : Bool do
+    List.any(server.tools, fn t -> tool_name(t) == name)
+  end
+
+  pfn takes(server : ToolServer, name : String, field : (String, JsonValue)) : Bool do
+    let (key, _) = field
+    List.any(server.tools, fn t ->
+      tool_name(t) == name && Option.is_some(Json.get_in(t, ["inputSchema", "properties", key])))
+  end
+
+  pfn tool_name(tool : JsonValue) : String do
+    match Json.get(tool, "name") do
+    Some(Json.Str(n)) -> n
+    _                 -> ""
+    end
+  end
+
+  -- ── Replies ───────────────────────────────────────────────────────────────
+
+  doc """
+  The reply to a `Call`: the tool's text, or `Err(text)` when the tool failed. The
+  agent sees both.
+  """
+  fn tool_reply(id : JsonValue, outcome : Result(String, String)) : String do
+    let (text, failed) = match outcome do
+      Ok(t)  -> (t, false)
+      Err(t) -> (t, true)
+    end
+    let block = Json.Object([("type", Json.Str("text")), ("text", Json.Str(valid_text(text)))])
+    message(id, "result", complete([("content", Json.Array([block])), ("isError", Json.Bool(failed))]))
+  end
+
+  -- JSON must be UTF-8, and an app can print or serve any bytes. An empty separator
+  -- splits into characters and leaves each stray byte on its own. The test is
+  -- written out in the lambda, because calling a function for each character of a
+  -- page takes seconds: forge tasks are interpreted.
+  pfn valid_text(text : String) : String do
+    let chars = String.split(text, "")
+    String.join(List.map(chars, fn c ->
+      if string_byte_at(c, 0) >= 128 && string_byte_length(c) == 1 do "?" else c end), "")
+  end
+
+  pfn result(id : JsonValue, fields : List((String, JsonValue))) : Step do
+    Answer(message(id, "result", complete(fields)))
+  end
+
+  pfn complete(fields : List((String, JsonValue))) : JsonValue do
+    Json.Object(Cons(("resultType", Json.Str("complete")), fields))
+  end
+
+  pfn failure(id : JsonValue, code : Int, text : String, data : List((String, JsonValue))) : Step do
+    let extra = if List.is_empty(data) do [] else [("data", Json.Object(data))] end
+    let error = List.append([("code", Json.encode_int(code)), ("message", Json.Str(text))], extra)
+    Answer(message(id, "error", Json.Object(error)))
+  end
+
+  pfn message(id : JsonValue, key : String, value : JsonValue) : String do
+    Json.to_string(Json.Object([("jsonrpc", Json.Str("2.0")), ("id", id), (key, value)]))
+  end
+
+end

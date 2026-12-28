@@ -20,7 +20,8 @@ mod SiteNav do
         entry("controllers", "Controllers", "guides/controllers.md"),
         entry("templates", "Templates", "guides/templates.md"),
         entry("forms", "Forms", "guides/forms.md"),
-        entry("islands", "Islands", "guides/islands.md")
+        entry("islands", "Islands", "guides/islands.md"),
+        entry("coding-agents", "Coding agents", "guides/coding-agents.md")
       ]),
       ("Reference", [
         entry("commands", "Commands", "forge.toml"),

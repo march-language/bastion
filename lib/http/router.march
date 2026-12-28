@@ -219,7 +219,32 @@ mod Router do
   Pass the result to HttpServer.plug/2 or Bastion.start/2.
   """
   fn to_plug(router : Router needs c) : ((Conn needs c) -> (Conn needs c) needs c) do
-    fn conn -> dispatch(router, conn)
+    fn conn ->
+      match HttpServer.get_assign(conn, routes_assign()) do
+      Some(_) -> list_routes(router, conn)
+      None    -> dispatch(router, conn)
+      end
+  end
+
+  -- Bastion.DevEndpoint asks the running app for its routes by sending a request
+  -- through it with this assign. A client can't set an assign.
+  doc "The assign that makes a router list its routes. For Bastion.DevEndpoint."
+  fn routes_assign() : String do "bastion_dev_routes" end
+
+  doc "The value of `routes_assign` before a router has answered."
+  fn routes_wanted() : String do "?" end
+
+  -- One "METHOD /path" line per route, in the assign.
+  pfn list_routes(router : Router, conn : Conn) : Conn do
+    let lines = List.map(routes(router), fn r -> route_line(r))
+    HttpServer.assign(conn, routes_assign(), String.join(lines, "\n"))
+    |> HttpServer.text(200, "")
+  end
+
+  pfn route_line(r : (Atom, String)) : String do
+    match r do
+    (method, path) -> HttpServer.method_to_string(method) ++ " " ++ path
+    end
   end
 
   -- ── Internal helpers ──────────────────────────────────────────────

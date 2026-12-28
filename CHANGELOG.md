@@ -4,6 +4,13 @@ All notable changes to Bastion are listed here, newest first.
 
 ## Unreleased
 
+- **A coding agent can see your running app.** `forge bastion.mcp` is an MCP
+  server with four tools: `status` (including compile errors), `logs`, `routes`
+  and `request`. New apps have a `.mcp.json` that starts it. In an existing app,
+  copy the file from `guides/coding-agents.md`; your code doesn't change.
+- `forge bastion.server` gives the app a random token, and the app answers
+  `/_bastion/dev/routes` for a local caller that has it. An app started any other
+  way, such as a release, has no such endpoint.
 - **New apps are safer by default.** Their `main` now runs
   `SecurityHeaders.defaults`, `Session.load`, `CSRF.ensure_token` and
   `CSRF.protect`. A production release needs the `SECRET_KEY_BASE` variable, at

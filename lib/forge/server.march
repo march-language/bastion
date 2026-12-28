@@ -55,9 +55,23 @@ end
 
 -- ── Watch script ──────────────────────────────────────────────────────────────
 
+doc """
+Shell functions that describe the source files, for the watch script and for
+`forge bastion.mcp`, which must agree. Run them from the project root.
+"""
+fn source_functions() : String do
+  """
+# Checksums, so a deleted file or two edits within a second still count.
+snapshot() {
+  find lib src config forge.toml -type f '(' -name '*.march' -o -name '*.march.html' -o -name forge.toml ')' -exec cksum {} + 2>/dev/null
+}
+checksum() { cksum | cut -d' ' -f1; }
+"""
+end
+
 -- Arguments: $1 project root, $2 port or "", $3 esbuild command or "".
 pfn watch_script() : String do
-  """
+  source_functions() ++ """
 # Process.run keeps stdout until the script exits; stderr reaches the terminal.
 exec 1>&2
 parent=$PPID
@@ -81,6 +95,10 @@ rm -f "$dev/app.json" "$dev/server.json" "$dev/pipe"
 : > "$dev/server.log"
 # The app writes its port to app.json here once it has compiled and started.
 export BASTION_DEV_DIR="$dev"
+# Whoever holds this may use the app's /_bastion/dev paths. New for every run.
+# It is made here because other users can see a command's arguments.
+BASTION_DEV_TOKEN=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+export BASTION_DEV_TOKEN
 
 # Everything printed goes through fd 3 to the terminal and to server.log. tee
 # ignores Ctrl+C so that it outlives the app and prints the last lines.
@@ -104,13 +122,14 @@ trim_log() {
 # state: compiling, running, or failed (it doesn't compile, or it stopped).
 # app: what the app wrote, or null if this build never started serving.
 # sources: a checksum of the files this build was made from.
+# token: only this user may read it, so the file is mode 600.
 write_state() {
   state=$1
   app=null
   if [ -s "$dev/app.json" ]; then app=$(cat "$dev/app.json"); fi
-  sources=$(echo "$seen" | cksum | cut -d' ' -f1)
-  printf '{"state":"%s","build":%s,"since":%s,"sources":"%s","pid":%s,"app":%s}\n' \
-    "$state" "$build" "$(date +%s)" "$sources" "$$" "$app" > "$dev/server.json.tmp"
+  sources=$(echo "$seen" | checksum)
+  (umask 077 && printf '{"state":"%s","build":%s,"since":%s,"sources":"%s","pid":%s,"token":"%s","app":%s}\n' \
+    "$state" "$build" "$(date +%s)" "$sources" "$$" "$BASTION_DEV_TOKEN" "$app" > "$dev/server.json.tmp")
   mv "$dev/server.json.tmp" "$dev/server.json"
 }
 
@@ -157,11 +176,6 @@ cleanup() {
   exit 0
 }
 trap cleanup INT TERM
-
-# Checksums, so a deleted file or two edits within a second still count.
-snapshot() {
-  find lib src config forge.toml -type f '(' -name '*.march' -o -name '*.march.html' -o -name forge.toml ')' -exec cksum {} + 2>/dev/null
-}
 
 # Only forge build turns .march.html files into modules.
 run_app() {
