@@ -15,6 +15,10 @@ All notable changes to Bastion are listed here, newest first.
   `render_reset_form`, also write `${CSRF.tag(conn)}` after the form tag.
 - Fixed: the generated password reset form couldn't be sent. Its route was PATCH,
   which browsers don't send from a form. Change it to POST in your router.
+- `Channel.push`, `Channel.topic` and `Channel.conn_id` now declare that the
+  connection they take may hold functions with effects. A March compiler with the
+  fix for march-language/march#1703 needs this. Current compilers accept it too,
+  and no app code has to change.
 - **Security: text stored in a session could set other session keys.** Keys and
   values weren't escaped, so a value containing `;current_user_id=1` was read
   back as that key. `Auth.require_auth` stores the requested path, so a crafted
