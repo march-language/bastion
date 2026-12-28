@@ -1,0 +1,18 @@
+-- @island
+-- Uses the clock, random numbers and Math, which the page has to supply.
+mod BrowserImports do
+  needs IO.Clock
+  needs IO.Random
+
+  fn update(state_json : String, _msg_json : String) : String do
+    let now  = Authority.must(System.now_ms())
+    let dice = Authority.must(Random.int(1, 6))
+    let ok   = now > 0 && dice >= 1 && dice <= 6 && Math.cos(0.0) == 1.0
+    if ok do "true" else state_json end
+  end
+
+  fn render(state_json : String) : IOList do
+    let label = if state_json == "true" do "Works" else "Try" end
+    ~H"""<button type="button" data-on-click="Try">${label}</button>"""
+  end
+end

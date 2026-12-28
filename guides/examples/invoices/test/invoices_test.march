@@ -1,0 +1,60 @@
+mod InvoicesTest do
+  needs IO.Clock
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.Mut
+  needs IO.NetListen
+  needs IO.Process
+  needs IO.Random
+
+  import HttpServer
+  import Bastion.Session
+  import Bastion.Test.Conn
+  import Invoices
+
+  pfn secret() : String do
+    "test-secret-test-secret-test-secret-test-secret-test-secret-test"
+  end
+
+  -- Every file exists and holds the same text, so only a refusal gives a 404.
+  pfn get(path : String, logged_in : Bool) : Conn do
+    let conn = Bastion.Session.load(build_conn("GET", path), secret())
+    let conn = if logged_in do HttpServer.assign(conn, "current_user", "1") else conn end
+    mock IO.FileRead with { file_read: Some(fn _ -> Ok("Invoice 1042: 40.00")) } do
+      Invoices.invoices(conn)
+    end
+  end
+
+  -- Sent without a form token, so an attempt that gets past the limit is a 403.
+  pfn guess(times : Int) : Conn do
+    let conn = Invoices.call(build_conn_with_body("POST", "/login", "password=x"), secret())
+    if times <= 1 do conn else guess(times - 1) end
+  end
+
+  describe "invoices" do
+    test "login attempts past ten a minute are turned away" do
+      let _ = assert_status(guess(10), 403)
+      let _ = assert_status(guess(11), 429)
+      ()
+    end
+
+    test "a visitor who isn't logged in goes to the login page" do
+      let conn = Invoices.call(build_conn("GET", "/invoices?file=1042.txt"), secret())
+      let _ = assert_redirected_to(conn, "/login")
+      ()
+    end
+
+    test "a file outside the invoice folder is refused" do
+      let conn = get("/invoices?file=../../etc/passwd", true)
+      let _ = assert_status(conn, 404)
+      assert (!String.contains(resp_body(conn), "Invoice"))
+    end
+
+    test "a logged-in visitor gets an invoice" do
+      let conn = get("/invoices?file=1042.txt", true)
+      let _ = assert_status(conn, 200)
+      let _ = assert_html_contains(conn, "Invoice 1042: 40.00")
+      ()
+    end
+  end
+end

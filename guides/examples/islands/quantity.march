@@ -1,0 +1,32 @@
+-- @island
+mod Quantity do
+
+  fn initial_state() : String do "1" end
+
+  fn update(state_json : String, msg_json : String) : String do
+    let count = read(state_json)
+    match msg_json do
+    "{\"tag\":\"More\"}" -> int_to_string(count + 1)
+    "{\"tag\":\"Less\"}" -> int_to_string(if count > 1 do count - 1 else 1 end)
+    _                    -> state_json
+    end
+  end
+
+  fn render(state_json : String) : IOList do
+    let count = read(state_json)
+    ~H"""
+    <button type="button" data-on-click="Less">Less</button>
+    <output>${count}</output>
+    <button type="button" data-on-click="More">More</button>
+    """
+  end
+
+  fn render_html(state_json : String) : String do
+    IOList.to_string(render(state_json))
+  end
+
+  pfn read(state_json : String) : Int do
+    Result.unwrap_or(String.to_int(state_json), 1)
+  end
+
+end

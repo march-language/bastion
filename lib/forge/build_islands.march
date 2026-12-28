@@ -128,7 +128,7 @@ end
 pfn compile_to_wasm(source_path, out_path) do
   -- Forge adds the native archive to MARCH_LIB_PATH for task execution.
   -- Loading those modules into a browser island pulls in native-only symbols.
-  let args = ["-u", "MARCH_LIB_PATH", "march", "--compile", "--target", "wasm32-unknown-unknown", source_path, "-o", out_path]
+  let args = ["-u", "MARCH_LIB_PATH", "march", "--compile", "--opt", "2", "--target", "wasm32-unknown-unknown", source_path, "-o", out_path]
   match Authority.must(Process.run("env", args)) do
   Ok(result) ->
     if Process.ok(result) do Ok(out_path)

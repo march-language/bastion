@@ -4,6 +4,17 @@ All notable changes to Bastion are listed here, newest first.
 
 ## Unreleased
 
+- **Islands can use `~H` values, `Json` and most of the standard library.** Bastion
+  now builds against March main `91843623`. The page also supplies the clock,
+  random numbers and `Math` functions, so an island that uses them loads.
+- `forge bastion.build.islands` optimizes its bundles, which about halves them.
+- Fixed: the forms written by `forge bastion.gen.auth` had no CSRF token, so an
+  app that used `CSRF.protect` answered 403 to every login and sign-up. In an app
+  that already ran the generator, add `conn` as the first parameter of each
+  `render_*` function in its auth controllers, and `~H` adds the token. In
+  `render_reset_form`, also write `${CSRF.tag(conn)}` after the form tag.
+- Fixed: the generated password reset form couldn't be sent. Its route was PATCH,
+  which browsers don't send from a form. Change it to POST in your router.
 - `Channel.push`, `Channel.topic` and `Channel.conn_id` now declare that the
   connection they take may hold functions with effects. A March compiler with the
   fix for march-language/march#1703 needs this. Current compilers accept it too,

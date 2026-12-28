@@ -374,6 +374,14 @@
             march_println:  () => {},
             march_panic:    () => { throw new Error('march panic'); },
           },
+          // The clock, random bytes and Math functions, for islands that use them.
+          march: {
+            now_ms: () => Date.now(),
+            random_bytes: (ptr, len) => {
+              crypto.getRandomValues(new Uint8Array(wasmMemory.buffer, ptr, len));
+            },
+          },
+          math: Math,
           // Bastion.JS FFI — matches `extern "bastion" "js_*"` declarations in lib/js.march
           bastion: {
             js_call: (funcPathPtr, _argsPtr) => {

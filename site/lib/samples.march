@@ -1,0 +1,32 @@
+-- Quotes March functions from the guides' example files, so the landing page
+-- can't show code that CI doesn't compile and test.
+mod SiteSamples do
+  needs IO.FileRead
+
+  fn read(path : String) : String needs IO.FileRead do
+    match Authority.must(File.read(path)) do
+    Ok(text) -> text
+    Err(e)   -> panic("site: can't read " ++ path ++ ": " ++ to_string(e))
+    end
+  end
+
+  doc "The source of one function in a file, with the module's indentation removed. Panics if it isn't there."
+  fn function(source : String, name : String) : String do
+    let start = List.drop_while(String.split(source, "\n"), fn line -> !opens(line, name))
+    match start do
+    Nil -> panic("site: no function named " ++ name)
+    _   ->
+      let body = List.take_while(start, fn line -> line != "  end")
+      String.join(List.map(List.append(body, ["  end"]), fn line -> dedent(line)), "\n")
+    end
+  end
+
+  pfn opens(line : String, name : String) : Bool do
+    String.starts_with(line, "  fn " ++ name ++ "(") || String.starts_with(line, "  pfn " ++ name ++ "(")
+  end
+
+  pfn dedent(line : String) : String do
+    if String.starts_with(line, "  ") do String.slice_bytes(line, 2, String.byte_size(line) - 2)
+    else line end
+  end
+end

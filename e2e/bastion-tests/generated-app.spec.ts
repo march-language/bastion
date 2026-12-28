@@ -22,6 +22,14 @@ test('the generated counter renders on the server and updates over WebSocket', a
   expect(wasmRequests).toEqual([]);
 });
 
+test('an island can use the clock, random numbers and Math', async ({ page }) => {
+  await page.goto('/client-islands.html');
+  const button = page.locator('#imports').getByRole('button');
+  await expect(button).toHaveText('Try');
+  await button.click();
+  await expect(button).toHaveText('Works');
+});
+
 test('generator-built client islands hydrate and keep independent state', async ({ page, context }) => {
   const wasm = page.waitForResponse(response =>
     /\/_bastion\/islands\/client_switch-[a-f0-9]{8}\.wasm$/.test(response.url()));

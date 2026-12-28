@@ -1,0 +1,81 @@
+-- The example on the website's front page. The invoice page has a bug on
+-- purpose: it opens whatever name the visitor sends.
+mod Invoices do
+  needs IO.Clock
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.Mut
+  needs IO.NetListen
+  needs IO.Process
+  needs IO.Random
+
+  import HttpServer
+  import Middleware
+  import Bastion.Session
+  import Auth
+  import CSRF
+  import RateLimit
+  import Request
+  import Response
+  import Router
+
+  fn limit_logins(conn : Conn) : Conn do
+    let is_login = HttpServer.path(conn) == "/login"
+    if is_login && HttpServer.method(conn) == :post do
+      let table = Authority.must(Vault.open("login_attempts"))
+      RateLimit.limit(conn, table, RateLimit.ip_key, 10, 60)
+    else
+      conn
+    end
+  end
+
+  fn read_invoice(name : String) : Option(String) do
+    let file = restrict IO.FileRead("/srv/invoices") do
+      File.read("/srv/invoices/" ++ name)
+    end
+    match file do
+    Ok(Ok(text)) -> Some(text)
+    Ok(Err(_))   -> None
+    Err(refusal) ->
+      Authority.must(println(Authority.describe(refusal)))
+      None
+    end
+  end
+
+  fn show(conn : Conn) : Conn do
+    let name = Request.get_query_param(conn, "file")
+    match read_invoice(Option.unwrap_or(name, "")) do
+    Some(text) -> Response.text(conn, 200, text)
+    None       -> Response.not_found_(conn)
+    end
+  end
+
+  fn invoices(conn : Conn) : Conn do
+    Auth.authenticated(conn, fn conn -> show(conn))
+  end
+
+  -- A real app looks the visitor up here. `forge bastion.gen.auth` writes one.
+  fn log_in(conn : Conn) : Conn do
+    Response.text(conn, 401, "Wrong email or password")
+  end
+
+  fn router() : Router do
+    Router.new()
+    |> Router.post("/login", fn conn -> log_in(conn))
+    |> Router.get("/invoices", fn conn -> invoices(conn))
+  end
+
+  fn load_visitor(conn : Conn, secret : String) : Conn do
+    let conn = Bastion.Session.load(conn, secret)
+    let conn = CSRF.protect(CSRF.ensure_token(conn))
+    Auth.load_current_user(conn, fn (_, id) -> Ok(int_to_string(id)))
+  end
+
+  fn call(conn : Conn, secret : String) : Conn do
+    Middleware.pipeline([
+      fn c -> limit_logins(c),
+      fn c -> load_visitor(c, secret),
+      Router.to_plug(router())
+    ], conn)
+  end
+end

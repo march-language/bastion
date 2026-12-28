@@ -164,8 +164,9 @@ BastionServer.start_plug(plug, opts)
 ### Islands (typed interactivity)
 
 An island is an `init / update / render` component. It runs on the server for
-SSR and, once the WASM browser target lands, hydrates client-side from the same
-code:
+SSR, and `forge bastion.build.islands` compiles it to WASM for the browser. The
+[islands guide](guides/islands.md) builds one from start to finish. A
+server-side island looks like this:
 
 ```march
 mod CounterIsland do
@@ -246,8 +247,7 @@ response), rate limiting, PubSub + channels, uploads, idempotency keys,
 telemetry + metrics + structured logging, a Depot (Postgres) integration, a dev
 dashboard, and the full generator + release toolchain.
 
-Browser islands can run through the JSON state and message interface. Panic
-recovery in some development error paths and OTLP export are still under
+Panic recovery in some development error paths and OTLP export are still under
 development.
 
 ---
