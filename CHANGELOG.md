@@ -4,6 +4,9 @@ All notable changes to Bastion are listed here, newest first.
 
 ## Unreleased
 
+- Depends on Depot 0.9.1, which builds with a March compiler that has the fix for
+  march-language/march#1703. Depot 0.9.0 doesn't. No app code has to change, but
+  an app that names Depot in its own `forge.toml` should move to 0.9.1 too.
 - **Islands can use `~H` values, `Json` and most of the standard library.** Bastion
   now builds against March main `91843623`. The page also supplies the clock,
   random numbers and `Math` functions, so an island that uses them loads.
