@@ -97,10 +97,10 @@ mod Bastion.Channel do
   -- ── Accessors ─────────────────────────────────────────────────────────────
 
   doc "Return the joined topic string (e.g. \"room:42\")."
-  fn topic(cc : ChannelConn) : String do cc.topic end
+  fn topic(cc : ChannelConn needs c) : String do cc.topic end
 
   doc "Return the unique connection ID used to identify this socket in PubSub."
-  fn conn_id(cc : ChannelConn) : String do cc.conn_id end
+  fn conn_id(cc : ChannelConn needs c) : String do cc.conn_id end
 
   -- ── Direct push ───────────────────────────────────────────────────────────
 
@@ -112,7 +112,7 @@ mod Bastion.Channel do
 
       conn |> Channel.push("error", "{\"code\":\"not_found\"}")
   """
-  fn push(cc : ChannelConn needs c, event : String, payload_json : String) do
+  fn push(cc : ChannelConn needs c, event : String, payload_json : String) needs c do
     let _ = cc.push_fn(event, payload_json)
     cc
   end
