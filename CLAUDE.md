@@ -206,10 +206,9 @@ Rule of thumb: if two browser tabs must always agree, use **Server**. If the
 state belongs to this one view, use **Client**. Add a channel to a Client
 island only when the state should survive reloads or sync across sessions.
 
-> Client-mode logic is meant to run as WASM in the browser, and the
-> `wasm32-unknown-unknown` target doesn't exist yet. The JS runtime, SSR and
-> the server↔island WebSocket loop all work, so the full Server-mode path
-> works today.
+> Client-mode logic runs as WASM in the browser. Build it with
+> `forge bastion.build.islands`; `guides/islands.md` lists what an island
+> can't use (files, sockets, actors, `Vault`).
 
 ### 2. Hydration strategy: when does the island wake up?
 
@@ -257,15 +256,14 @@ implemented in `lib/`. `~H` templates work both in plain `.march` files
 (lowered by `forge bastion.lower`), including the component system
 (`<.Component>`, named slots). The remaining
 gaps are mostly operational hardening (real OTLP export, config/TLS, the
-crash REPL) and the WASM browser target.
+crash REPL).
 
 The biggest blockers:
-1. WASM browser target (`wasm32-unknown-unknown`) — Tier 4 in the March compiler roadmap
-2. The error-overlay crash REPL (`/_bastion/debug/:id` answers 404) needs
+1. The error-overlay crash REPL (`/_bastion/debug/:id` answers 404) needs
    `March.Repl`. Panic recovery itself works: `ErrorOverlay.call_rescued`
    catches with `__try_call_val`, and `BastionServer` runs every request
    through it
-3. Wiring an outbound HTTP client — March's stdlib now has `HttpClient`
+2. Wiring an outbound HTTP client — March's stdlib now has `HttpClient`
    (`stdlib/http_client.march`), but `otel.march` still discards OTLP payloads
    and outbound webhooks aren't built on it yet
 

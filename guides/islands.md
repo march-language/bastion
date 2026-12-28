@@ -54,13 +54,16 @@ mod Quantity do
   end
 
   fn render(state_json : String) : IOList do
-    IOList.Str(render_html(state_json))
+    let count = read(state_json)
+    ~H"""
+    <button type="button" data-on-click="Less">Less</button>
+    <output>${count}</output>
+    <button type="button" data-on-click="More">More</button>
+    """
   end
 
   fn render_html(state_json : String) : String do
-    "<button type=\"button\" data-on-click=\"Less\">Less</button> " ++
-    "<output>" ++ int_to_string(read(state_json)) ++ "</output> " ++
-    "<button type=\"button\" data-on-click=\"More\">More</button>"
+    IOList.to_string(render(state_json))
   end
 
   pfn read(state_json : String) : Int do
@@ -72,7 +75,7 @@ end
 
 - **State is JSON text.** This island's whole state is one number, such as `3`.
 - **Clicks become messages.** `data-on-click="More"` sends `{"tag":"More"}` to `update`, which returns the new state.
-- **`render` draws the state in the browser.** `render_html` gives the server the same HTML, so visitors see the counter before the WebAssembly has loaded.
+- **`render` draws the state in the browser.** `~H` escapes the values you put in it, as it does on the server. `render_html` gives the server the same HTML, so visitors see the counter before the WebAssembly has loaded.
 
 > **March note:** `match` can compare whole strings. The `_` line catches every other message and leaves the state alone.
 
@@ -99,7 +102,7 @@ fn show(conn : Conn) : Conn do
 end
 ```
 
-`IOList.Str` inserts text as HTML without escaping it. That is safe here because `render_html` only ever adds a number. The script tag loads Bastion's island code, and a new app already serves it.
+`IOList.Str` inserts text as HTML without escaping it. That is safe here because `~H` already escaped the value inside it. The script tag loads Bastion's island code, and a new app already serves it.
 
 Import `TicketPage` in `lib/hello.march`, and add a route beside the others:
 
@@ -114,7 +117,7 @@ forge bastion.build.islands
 forge bastion.server
 ```
 
-The first command writes `priv/static/islands/quantity-<hash>.wasm` and a `manifest.json` that names it. This counter comes to about 15 KB. Run it again whenever you change an island.
+The first command writes `priv/static/islands/quantity-<hash>.wasm` and a `manifest.json` that names it. This counter comes to about 34 KB. Run it again whenever you change an island.
 
 Open <http://localhost:4000/tickets> and press the buttons. The count changes without waiting for the server. The page does send each message to the server afterwards, marked as already handled.
 
@@ -132,16 +135,20 @@ The second argument to `Islands.wrap` says when the browser starts the island. V
 | `Islands.on_visible()` | when it scrolls into view |
 | `Islands.on_interaction()` | at the first click, focus or key press |
 
-## What an island can't do yet
+## What an island can't do
 
-March's WebAssembly runtime is smaller than its native one. With March from 26 December 2026, these compile for your server but not for the browser:
+An island runs inside a browser tab, so it has no access to a server's files, sockets or processes. These don't compile for the browser:
 
-- **Values inside `~H`.** Build the HTML as a string instead, as `render_html` does.
-- **`Json.parse`.** Compare the whole message, as `update` does.
+- files, sockets, `HttpClient` and running other programs
+- actors, tasks, timers and `Vault`
+- catching a panic, which stops the island instead
+- gzip, zstd and brotli compression
 
-`forge bastion.build.islands` fails with `undefined symbol` when an island uses something that is missing.
+If an island uses one, `forge bastion.build.islands` fails and names the function and the line. Keep that work on the server.
 
-Because `~H` isn't there to escape text for you, take care with anything a visitor typed. Turn it into a number, or pick from strings you wrote yourself, before it goes into the HTML.
+Most other code works, including `~H`, `Json`, `Map` and `Crypto`. `println` compiles but prints nothing.
+
+An island contains only the March code it uses. `Json.parse` adds about 36 KB, so a small island can compare the whole message, as `update` does here.
 
 ## Start from a generated island
 

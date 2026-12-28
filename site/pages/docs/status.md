@@ -24,7 +24,6 @@ Bastion is at version 0.10. This page is a short version of the [feature list](h
 
 ## Partial
 
-- **WebAssembly runtime.** Islands compile and run in the browser, but some March features aren't available there yet, such as values inside `~H` and `Json.parse`. The [islands guide](islands.html#what-an-island-cant-do-yet) shows what to use instead.
 - **OpenTelemetry.** Bastion builds valid trace data but doesn't send it anywhere yet.
 - **Error overlay.** A crash shows an overlay in development and a plain error page in production. The console for inspecting the crashed request isn't built.
 - **Route helpers.** `forge bastion.routes --gen` writes typed path helpers. Nothing yet checks at compile time that every link uses them.

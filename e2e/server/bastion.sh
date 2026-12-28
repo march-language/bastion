@@ -23,6 +23,11 @@ forge bastion.gen.island ClientSwitch --server --compile > "$work/generator.log"
 }
 bundle=$(node -p "require('./$manifest').ClientSwitch.file")
 test -s "priv/static/islands/$bundle"
+cp "$root/e2e/fixtures/browser_imports.march" lib/
+forge bastion.build.islands > "$work/islands.log" 2>&1 || {
+  cat "$work/islands.log" >&2
+  exit 1
+}
 cp "$manifest" "$work/generator-manifest.json"
 
 # A failed compilation must exit nonzero and leave the existing manifest intact.

@@ -13,13 +13,16 @@ mod Quantity do
   end
 
   fn render(state_json : String) : IOList do
-    IOList.Str(render_html(state_json))
+    let count = read(state_json)
+    ~H"""
+    <button type="button" data-on-click="Less">Less</button>
+    <output>${count}</output>
+    <button type="button" data-on-click="More">More</button>
+    """
   end
 
   fn render_html(state_json : String) : String do
-    "<button type=\"button\" data-on-click=\"Less\">Less</button> " ++
-    "<output>" ++ int_to_string(read(state_json)) ++ "</output> " ++
-    "<button type=\"button\" data-on-click=\"More\">More</button>"
+    IOList.to_string(render(state_json))
   end
 
   pfn read(state_json : String) : Int do

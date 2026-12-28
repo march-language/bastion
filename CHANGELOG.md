@@ -4,6 +4,10 @@ All notable changes to Bastion are listed here, newest first.
 
 ## Unreleased
 
+- **Islands can use `~H` values, `Json` and most of the standard library.** Bastion
+  now builds against March main `91843623`. The page also supplies the clock,
+  random numbers and `Math` functions, so an island that uses them loads.
+- `forge bastion.build.islands` optimizes its bundles, which about halves them.
 - Fixed: the forms written by `forge bastion.gen.auth` had no CSRF token, so an
   app that used `CSRF.protect` answered 403 to every login and sign-up. In an app
   that already ran the generator, add `conn` as the first parameter of each

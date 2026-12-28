@@ -156,7 +156,7 @@ refused by the restrict at invoices.march:33
         <div>
           <h3>A ticket counter, in the browser</h3>
           <p>Each click sends a message to <code>update</code>, which returns the new state. It runs in the browser, so the page doesn’t wait for the server.</p>
-          <p>The compiled island is about 15 KB. The server draws the same HTML first, so visitors see the counter before it loads.</p>
+          <p>The compiled island is about 34 KB. The server draws the same HTML first, so visitors see the counter before it loads.</p>
           <a href="docs/islands.html">Build this island</a>
         </div>
         ${update}

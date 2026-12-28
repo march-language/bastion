@@ -247,8 +247,7 @@ response), rate limiting, PubSub + channels, uploads, idempotency keys,
 telemetry + metrics + structured logging, a Depot (Postgres) integration, a dev
 dashboard, and the full generator + release toolchain.
 
-Browser islands can run through the JSON state and message interface. Panic
-recovery in some development error paths and OTLP export are still under
+Panic recovery in some development error paths and OTLP export are still under
 development.
 
 ---
