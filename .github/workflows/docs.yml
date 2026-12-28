@@ -4,9 +4,7 @@ name: Website
 # A pull request builds both but publishes nothing.
 on:
   push:
-    # The claude/ branch publishes too while the site is being worked on.
-    # Remove it once that work is on main.
-    branches: [main, claude/confident-gauss-jzk8zu]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
