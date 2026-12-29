@@ -1,0 +1,265 @@
+-- Forge.AuditRules — the rules of `forge bastion.audit`, and its report.
+--
+-- Nothing here reads a file or sends a request: Forge.BastionAudit gathers what
+-- the rules look at. guides/audit.md describes each rule for the person who has
+-- to fix the finding, so a new rule needs a section there.
+
+mod Forge.AuditRules do
+
+  -- `severity` is "error", "warning" or "note". `place` is a file and line, or paths.
+  type Finding = { rule : String, severity : String, place : String, message : String }
+
+  -- What the code rules need to know. `uses` has one entry for each place in the
+  -- app's own code that names a watched function. `reached` is the watched
+  -- functions that main can reach, through any package.
+  type Use = { target : String, place : String }
+  type CodeFacts = { uses : List(Use), reached : List(String), routes : List((String, String)) }
+
+  -- One page as the audit saw it. Header names are in lower case. `compressed` is
+  -- None if the page is too small to ask.
+  type Page = { path : String, status : Int, headers : List((String, String)), body : String, compressed : Option(Bool) }
+
+  -- ── The code ──────────────────────────────────────────────────────────────
+
+  let router_calls = ["Router.post", "Router.put", "Router.patch", "Router.delete", "Router.action"]
+  let logins = ["Auth.log_in", "Bastion.Crypto.verify_password", "Crypto.verify_password"]
+  let limits = ["RateLimit.check", "RateLimit.limit"]
+  let header_calls = ["SecurityHeaders.defaults", "SecurityHeaders.csp_base", "SecurityHeaders.csp_with_ws", "BastionCSP.protect", "BastionCSP.protect_with_overrides"]
+  let csrf_calls = ["CSRF.protect", "CSRF.validate"]
+  let open_topics = "IslandSocket.allow_all_topics"
+  let open_cors = "Cors.config_open"
+
+  doc "The functions that the code rules look for."
+  fn watched() : List(String) do
+    List.concat([router_calls, logins, limits, header_calls, csrf_calls, [open_topics, open_cors]])
+  end
+
+  doc "Findings in the code. The facts say what the app names, not in which order it runs."
+  fn check_code(facts : CodeFacts) : List(Finding) do
+    List.concat([
+      no_csrf(facts), no_headers(facts), no_rate_limit(facts),
+      each_use(facts, open_topics, "open-topics",
+        "Any visitor may subscribe to any topic. Use IslandSocket.with_topic_policy to decide who may."),
+      each_use(facts, open_cors, "open-cors",
+        "Any website may read this app's answers. List the sites that need it with Cors.config.")])
+  end
+
+  pfn no_csrf(facts : CodeFacts) : List(Finding) do
+    let changing = List.filter(facts.routes, fn r ->
+      match r do
+      (method, _) -> List.member(["POST", "PUT", "PATCH", "DELETE"], method)
+      end)
+    match changing do
+    Nil -> []
+    Cons((method, path), rest) ->
+      if any_reached(facts, csrf_calls) do []
+      else
+        let others = if List.is_empty(rest) do "" else " and " ++ int_to_string(List.length(rest)) ++ " more" end
+        [{ rule: "no-csrf", severity: "error", place: place_of(facts, router_calls),
+           message: method ++ " " ++ path ++ others ++ " can change data, but nothing calls CSRF.protect. Another website could send the form for a visitor who is logged in." }]
+      end
+    end
+  end
+
+  pfn no_headers(facts : CodeFacts) : List(Finding) do
+    if any_reached(facts, header_calls) do []
+    else
+      [{ rule: "no-security-headers", severity: "warning", place: place_of(facts, router_calls),
+         message: "Nothing calls SecurityHeaders.defaults, so any website can show these pages in a frame, and a browser may guess the type of a file." }]
+    end
+  end
+
+  pfn no_rate_limit(facts : CodeFacts) : List(Finding) do
+    if !any_reached(facts, logins) || any_reached(facts, limits) do []
+    else
+      [{ rule: "login-without-rate-limit", severity: "warning", place: place_of(facts, logins),
+         message: "The app checks passwords or logs people in, but nothing calls RateLimit.check or RateLimit.limit. Someone can try passwords as fast as the app answers." }]
+    end
+  end
+
+  pfn each_use(facts : CodeFacts, target : String, rule : String, message : String) : List(Finding) do
+    let found = List.filter(facts.uses, fn u -> u.target == target)
+    List.map(found, fn u -> { rule: rule, severity: "warning", place: u.place, message: message })
+  end
+
+  pfn any_reached(facts : CodeFacts, names : List(String)) : Bool do
+    List.any(names, fn n -> List.member(facts.reached, n))
+  end
+
+  -- Where the app first names one of these.
+  pfn place_of(facts : CodeFacts, names : List(String)) : String do
+    match List.find(facts.uses, fn u -> List.member(names, u.target)) do
+    Some(u) -> u.place
+    None    -> "the app"
+    end
+  end
+
+  -- ── The pages ─────────────────────────────────────────────────────────────
+
+  -- A page this large, in bytes, should be compressed.
+  let large_page = 50000
+  let large_state = 20000
+  let many_eager = 5
+
+  doc "Is this page large enough to ask for it compressed?"
+  fn worth_compressing(size : Int) : Bool do size >= large_page end
+
+  doc "Findings in the pages. Pages with the same problem share one finding."
+  fn check_pages(pages : List(Page)) : List(Finding) do
+    let ok = List.filter(pages, fn p -> p.status < 500)
+    let html = List.filter(ok, fn p -> p.status < 300 && is_html(p))
+    List.concat([
+      pages_with(pages, fn p -> p.status >= 500, "page-fails", "error",
+        "The app answers with a server error. Its log says why."),
+      pages_with(html, fn p -> has_open_form(p), "form-without-token", "error",
+        "A form sends a POST without a _csrf_token field. Add CSRF.tag(conn) to it."),
+      pages_with(html, fn p -> !has(p, "content-security-policy"), "page-without-csp", "warning",
+        "There is no Content-Security-Policy header, which limits what an injected script can do. SecurityHeaders.csp_base sets one that also blocks inline scripts and styles."),
+      pages_with(html, fn p -> !nosniff(p), "page-without-nosniff", "warning",
+        "There is no X-Content-Type-Options: nosniff header, so a browser may guess a file's type. SecurityHeaders.defaults sets it."),
+      pages_with(html, fn p -> !limits_framing(p), "page-can-be-framed", "warning",
+        "Another website can show this page in a frame and trick a visitor into clicking it. SecurityHeaders.defaults forbids that."),
+      cookie_findings(ok),
+      pages_with(ok, fn p -> p.compressed == Some(false), "large-page", "note",
+        "The page is over 50 KB and isn't compressed. See Bastion.Compression."),
+      pages_with(html, fn p -> count(p.body, "data-march-hydrate=\"eager\"") > many_eager, "many-eager-islands", "note",
+        "More than 5 islands start as soon as the page loads. Most can wait: see Islands.on_visible and Islands.on_idle."),
+      pages_with(html, fn p -> largest_state(p.body) > large_state, "large-island-state", "note",
+        "An island's state is over 20 KB, and every visitor downloads it with the page. Send less, or load it later.")])
+  end
+
+  pfn pages_with(pages : List(Page), bad, rule : String, severity : String, message : String) : List(Finding) do
+    let paths = List.map(List.filter(pages, fn p -> bad(p)), fn p -> p.path)
+    if List.is_empty(paths) do []
+    else [{ rule: rule, severity: severity, place: short_list(paths), message: message }] end
+  end
+
+  pfn short_list(paths : List(String)) : String do
+    let extra = List.length(paths) - 5
+    String.join(List.take(paths, 5), ", ") ++ (if extra > 0 do " and " ++ int_to_string(extra) ++ " more" else "" end)
+  end
+
+  pfn header(p : Page, name : String) : String do
+    match List.find(p.headers, fn h -> named(h, name)) do
+    Some((_, value)) -> value
+    None             -> ""
+    end
+  end
+
+  pfn named(h : (String, String), name : String) : Bool do
+    let (n, _) = h
+    n == name
+  end
+
+  pfn has(p : Page, name : String) : Bool do !String.is_empty(header(p, name)) end
+
+  pfn is_html(p : Page) : Bool do
+    String.starts_with(String.to_lowercase(header(p, "content-type")), "text/html")
+  end
+
+  pfn nosniff(p : Page) : Bool do
+    String.to_lowercase(String.trim(header(p, "x-content-type-options"))) == "nosniff"
+  end
+
+  pfn limits_framing(p : Page) : Bool do
+    has(p, "x-frame-options") || String.contains(header(p, "content-security-policy"), "frame-ancestors")
+  end
+
+  -- A form for another site must not carry this app's token.
+  pfn has_open_form(p : Page) : Bool do
+    let forms = List.drop(String.split(String.to_lowercase(p.body), "<form"), 1)
+    List.any(forms, fn text ->
+      let form = first_part(text, "</form")
+      let tag = String.replace_all(String.replace_all(first_part(form, ">"), "\"", ""), "'", "")
+      let elsewhere = String.contains(tag, "action=http") || String.contains(tag, "action=//")
+      String.contains(tag, "method=post") && !elsewhere && !String.contains(form, "_csrf_token"))
+  end
+
+  pfn first_part(text : String, stop : String) : String do
+    match String.split_first(text, stop) do
+    Some((before, _)) -> before
+    None              -> text
+    end
+  end
+
+  pfn count(text : String, part : String) : Int do
+    List.length(String.split(text, part)) - 1
+  end
+
+  pfn largest_state(body : String) : Int do
+    let states = List.drop(String.split(body, "data-march-state='"), 1)
+    List.fold_left(states, 0, fn (most, s) ->
+      let size = String.byte_size(first_part(s, "'"))
+      if size > most do size else most end)
+  end
+
+  -- One finding for each cookie, whichever pages set it. Never its value.
+  pfn cookie_findings(pages : List(Page)) : List(Finding) do
+    let found = List.flat_map(pages, fn p ->
+      List.filter_map(p.headers, fn h -> if named(h, "set-cookie") do weak_cookie(p.path, h) else None end))
+    List.fold_left(found, [], fn (kept, f) ->
+      if List.any(kept, fn k -> k.message == f.message) do kept else List.append(kept, [f]) end)
+  end
+
+  pfn weak_cookie(path : String, h : (String, String)) : Option(Finding) do
+    let (_, value) = h
+    let settings = List.map(List.drop(String.split(String.to_lowercase(value), ";"), 1), fn s -> String.trim(s))
+    let missing = List.append(
+      if List.member(settings, "httponly") do [] else ["HttpOnly"] end,
+      if List.any(settings, fn s -> String.starts_with(s, "samesite")) do [] else ["SameSite"] end)
+    if List.is_empty(missing) do None
+    else
+      Some({ rule: "weak-cookie", severity: "warning", place: path,
+        message: "The cookie " ++ first_part(value, "=") ++ " is set without " ++ String.join(missing, " or ") ++ ". Without HttpOnly a script can read it. Without SameSite some browsers send it with other sites' requests." })
+    end
+  end
+
+  -- ── The report ────────────────────────────────────────────────────────────
+
+  -- `skipped` says what was not checked and why, or is empty.
+  type Report = { findings : List(Finding), pages : Int, skipped : String }
+
+  doc "The report without the findings of these rules."
+  fn without(report : Report, rules : List(String)) : Report do
+    { report with findings: List.filter(report.findings, fn f -> !List.member(rules, f.rule)) }
+  end
+
+  doc "Does the report have an error?"
+  fn failed(report : Report) : Bool do
+    List.any(report.findings, fn f -> f.severity == "error")
+  end
+
+  doc "The report for people, errors first."
+  fn to_text(report : Report) : String do
+    let sorted = List.flat_map(["error", "warning", "note"], fn s -> List.filter(report.findings, fn f -> f.severity == s))
+    let shown = List.map(sorted, fn f -> f.severity ++ ": " ++ f.rule ++ " (" ++ f.place ++ ")\n  " ++ f.message ++ "\n")
+    let checked = match report.pages do
+      0 -> "Checked the code."
+      1 -> "Checked the code and 1 page."
+      n -> "Checked the code and " ++ int_to_string(n) ++ " pages."
+    end
+    let total = if List.is_empty(sorted) do "No problems found."
+      else
+        how_many(sorted, "error") ++ ", " ++ how_many(sorted, "warning") ++ ", " ++ how_many(sorted, "note") ++
+        ". What each one means: https://march-language.github.io/bastion/docs/audit.html"
+      end
+    String.join(List.append(shown,
+      List.filter([checked, report.skipped, total], fn l -> !String.is_empty(l))), "\n")
+  end
+
+  pfn how_many(findings : List(Finding), severity : String) : String do
+    let n = List.length(List.filter(findings, fn f -> f.severity == severity))
+    int_to_string(n) ++ " " ++ severity ++ (if n == 1 do "" else "s" end)
+  end
+
+  doc "The report for programs."
+  fn to_json(report : Report) : String do
+    Json.to_string(Json.Object([
+      ("findings", Json.Array(List.map(report.findings, fn f ->
+        Json.Object([("rule", Json.Str(f.rule)), ("severity", Json.Str(f.severity)),
+          ("place", Json.Str(f.place)), ("message", Json.Str(f.message))])))),
+      ("pages_checked", Json.Number(int_to_float(report.pages))),
+      ("skipped", if String.is_empty(report.skipped) do Json.Null else Json.Str(report.skipped) end)]))
+  end
+
+end

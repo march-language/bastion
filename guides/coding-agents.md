@@ -44,6 +44,7 @@ The agent starts `forge bastion.mcp` itself. You never run it by hand.
 | `logs` | The newest lines of the log. It can filter by level, text or request ID, or show only lines since the last restart. The compiler's warnings are left out unless asked for |
 | `routes` | Each route's method and path |
 | `request` | Sends your app a `GET`, `HEAD` or `POST`, and returns the status, headers, page, duration, and what the app logged meanwhile |
+| `audit` | Runs [`forge bastion.audit`](audit.md): missing protections, weak cookies, pages that fail or are too heavy |
 
 `status` and `logs` work while the app is down, which is when you need them most. `routes` then reads your source instead, and says so.
 

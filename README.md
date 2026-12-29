@@ -220,6 +220,7 @@ Bastion's tooling is registered as `forge bastion.*` tasks (see `forge.toml`):
 | `forge bastion.new <app>` | Scaffold a new Bastion application |
 | `forge bastion.server` | Dev server that restarts when you edit a file |
 | `forge bastion.mcp` | Lets a coding agent see the dev server ([guide](guides/coding-agents.md)) |
+| `forge bastion.audit` | Looks for common security and speed problems ([guide](guides/audit.md)) |
 | `forge bastion.console` | Interactive REPL with app context loaded |
 | `forge bastion.routes` | Print the route table (`--gen` emits typed path helpers) |
 | `forge bastion.gen.handler` | Generate a request handler |

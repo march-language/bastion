@@ -639,7 +639,7 @@ pfn agents_md(name, pascal) do
   "with each restart. `app.port` is the port, once the app is up. No file means no server.\n" ++
   "- `.march/dev/server.log`: compiler errors and the app's output. The last lines are the newest.\n\n" ++
   "`.mcp.json` starts `forge bastion.mcp`, which gives an agent the same as tools: `status`, `logs`, " ++
-  "`routes` and `request`. Prefer them if you have them.\n\n" ++
+  "`routes`, `request` and `audit`. Prefer them if you have them.\n\n" ++
   "After an edit, wait until `build` has gone up and `state` is no longer `compiling`. If it is `failed`, the reason is in the log.\n\n" ++
   "## Where things are\n\n" ++
   "- `lib/" ++ name ++ ".march`: the routes (`build_router`), and the steps each request goes through (`main`)\n" ++

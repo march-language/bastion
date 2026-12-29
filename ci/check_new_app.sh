@@ -20,6 +20,27 @@ forge check
 forge test
 forge bastion.release --dockerfile
 
+# The audit has nothing to say about the code of a new app, and exits with 1 once
+# a form can be sent from another site.
+forge bastion.audit --code-only 2> "$work/audit.log" > "$work/audit" && grep -qx 'No problems found.' "$work/audit" || {
+  tail -n 40 "$work/audit.log" "$work/audit" >&2
+  exit 1
+}
+cp lib/ci_app.march "$work/ci_app.march"
+sed -e 's/CSRF\.protect/not_protected/' \
+  -e 's/^  pfn health(/  pfn not_protected(conn) do conn end\n\n&/' \
+  -e 's/^    |> Router\.get("\/health"/    |> Router.post("\/save", fn conn -> health(conn))\n&/' \
+  "$work/ci_app.march" > lib/ci_app.march
+code=0
+forge bastion.audit --code-only --json 2> "$work/audit.log" > "$work/audit" || code=$?
+if [ "$code" != 1 ] || ! grep -q '"rule":"no-csrf","severity":"error","place":"lib/ci_app.march:[0-9]*, CiApp.build_router"' "$work/audit"; then
+  echo "the audit missed an app without CSRF protection (exit $code)" >&2
+  tail -n 40 "$work/audit.log" "$work/audit" >&2
+  exit 1
+fi
+cp "$work/ci_app.march" lib/ci_app.march
+echo "The audit passes a new app and fails one without CSRF protection"
+
 # Start from the packaged directory so the smoke test checks packaged assets.
 cd _build/release/ci_app
 test -f Dockerfile

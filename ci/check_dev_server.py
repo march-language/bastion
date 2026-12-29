@@ -102,10 +102,13 @@ text = main.read_text()
 for old, new in {
     '    |> Router.get("/health", fn conn -> health(conn))\n':
         '    |> Router.get("/ci-form", fn conn -> ci_form(conn))\n'
-        '    |> Router.post("/ci-form", fn conn -> ci_save(conn))\n',
+        '    |> Router.post("/ci-form", fn conn -> ci_save(conn))\n'
+        '    |> Router.get("/ci-bad", fn conn -> ci_bad(conn))\n',
     "  pfn health(conn : Conn) : Conn do\n":
         "  pfn ci_form(conn : Conn) : Conn do\n    HttpServer.html(conn, 200, CSRF.tag_string(conn))\n  end\n\n"
-        '  pfn ci_save(conn : Conn) : Conn do\n    HttpServer.text(conn, 201, "saved " ++ HttpServer.req_body(conn))\n  end\n\n',
+        '  pfn ci_save(conn : Conn) : Conn do\n    HttpServer.text(conn, 201, "saved " ++ HttpServer.req_body(conn))\n  end\n\n'
+        '  pfn ci_bad(conn : Conn) : Conn do\n    HttpServer.put_resp_header(conn, "set-cookie", "ci=secret; Path=/")\n'
+        '    |> HttpServer.html(200, "<form method=post></form>")\n  end\n\n',
 }.items():
     assert text.count(old) == 1, old
     text = text.replace(old, new + old)
@@ -167,7 +170,7 @@ try:
                     clientInfo={"name": "ci", "version": "1"})
     check("MCP: starts", hello["serverInfo"]["name"] == "bastion", hello)
     names = [t["name"] for t in mcp.ask("tools/list")["tools"]]
-    check("MCP: lists its tools", names == ["status", "logs", "routes", "request"], names)
+    check("MCP: lists its tools", names == ["status", "logs", "routes", "request", "audit"], names)
     text = mcp.tool("status")
     check("MCP: status", "state: running" in text and URL in text and "made from the files on disk" in text, text)
     text = mcp.tool("routes")
@@ -190,6 +193,11 @@ try:
     check("MCP: request stays on this server", "one slash" in text, text)
     text = mcp.tool("logs", contains="GET /about", lines=1)
     check("MCP: logs", text.startswith("[INFO] GET /about"), text)
+    # /ci-bad has two problems of its own. A new app has no Content-Security-Policy.
+    text = mcp.tool("audit")
+    check("MCP: audit", re.findall(r"^\w+: (.+)$", text, re.M) == [
+        "form-without-token (/ci-bad)", "page-without-csp (/, /about, /ci-form, /ci-bad)", "weak-cookie (/ci-bad)"]
+          and "Checked the code and 5 pages." in text and "secret" not in text, text)
     everything = "".join(mcp.tool(t) for t in ("status", "logs", "routes"))
     check("MCP: never shows the token", first["token"] not in everything)
 

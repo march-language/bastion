@@ -20,6 +20,11 @@ command = "bastion.mcp"
 module  = "lib/forge/mcp.march"
 doc     = "Let a coding agent see the running dev server (an MCP server on stdin and stdout)"
 
+[archive.task.bastion.audit]
+command = "bastion.audit"
+module  = "lib/forge/bastion_audit.march"
+doc     = "Look for common security and speed problems in the app"
+
 [archive.task.bastion.routes]
 command = "bastion.routes"
 module  = "lib/forge/routes.march"

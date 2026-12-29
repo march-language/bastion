@@ -93,7 +93,7 @@ Specced and queued. Roughly priority order within each group.
 - [x] Hot deploy / connection draining — `lib/health.march`: `Bastion.Health.plug` serves `GET /health`; `start_drain()`/`draining?()` Vault-backed drain flag; `plug_with_checks/2` runs custom probes; 503 on drain
 - [x] `forge dev` dashboard — `lib/metrics.march` (`Bastion.Metrics`): `instrument/1` timing wrapper + `record/1` plug, `summary()`, Vault ring buffer; `lib/dev.march` extended with `dashboard` plug serving `/_bastion` HTML page with request stats and recent request log
 - [x] **Dev MCP server** — `forge bastion.mcp` ([dev-mcp.md](dev-mcp.md), phases 0 to 2)
-- [ ] `forge bastion.audit` and the `audit` tool ([dev-mcp.md](dev-mcp.md), phase 3)
+- [x] **`forge bastion.audit` and the `audit` tool** ([dev-mcp.md](dev-mcp.md), phase 3)
 - [ ] Query recording in Depot, then the `queries` and `explain` tools ([dev-mcp.md](dev-mcp.md), phase 4)
 - [ ] Embedded asset size limits — determine threshold for `--embed-assets` ([open-questions.md](open-questions.md) §8)
 

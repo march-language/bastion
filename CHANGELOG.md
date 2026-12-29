@@ -5,9 +5,13 @@ All notable changes to Bastion are listed here, newest first.
 ## Unreleased
 
 - **A coding agent can see your running app.** `forge bastion.mcp` is an MCP
-  server with four tools: `status` (including compile errors), `logs`, `routes`
-  and `request`, which can also send forms and log in. New apps have a `.mcp.json` that starts it. In an existing app,
+  server with five tools: `status` (including compile errors), `logs`, `routes`,
+  `audit` and `request`, which can also send forms and log in. New apps have a `.mcp.json` that starts it. In an existing app,
   copy the file from `guides/coding-agents.md`; your code doesn't change.
+- **`forge bastion.audit` looks for common mistakes:** no CSRF protection, no
+  security headers, logins without a rate limit, weak cookies, forms without a
+  token, pages that fail or are too heavy. It exits with 1 on an error, so CI can
+  run it. See `guides/audit.md`.
 - `forge bastion.server` gives the app a random token, and the app answers
   `/_bastion/dev/routes` for a local caller that has it. An app started any other
   way, such as a release, has no such endpoint.

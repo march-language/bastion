@@ -51,6 +51,7 @@ forge test           # run all tests
 forge bastion.new             # scaffold a new Bastion app
 forge bastion.server          # start the dev server with live reload
 forge bastion.mcp             # MCP server: lets a coding agent see the dev server
+forge bastion.audit           # look for common security and speed problems
 forge bastion.console         # REPL with the app loaded (--server also starts HTTP)
 forge bastion.routes          # print routes (--gen writes typed path helpers)
 forge bastion.assets          # esbuild bundling: build | deploy | watch

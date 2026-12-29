@@ -1,6 +1,6 @@
 # Bastion: Dev MCP Server
 
-**Status**: `forge bastion.mcp` is implemented (phases 0 to 2). `forge bastion.audit` and query recording are proposals | **Part of**: [Bastion Design Spec](README.md)
+**Status**: `forge bastion.mcp` and `forge bastion.audit` are implemented (phases 0 to 3). Query recording is a proposal | **Part of**: [Bastion Design Spec](README.md)
 
 An MCP server that runs next to `forge bastion.server` and tells a coding agent (or a
 developer's editor) what the running app is doing: did the last edit compile, which routes
@@ -19,7 +19,7 @@ In this order:
    (see [What is missing](#what-is-missing)). Each fix is useful without MCP.
 2. **Run it as a separate stdio process** (done), `forge bastion.mcp`, started by the agent. It reads
    the app's state through a small private endpoint. It does not live inside the app.
-3. **Keep it small.** Five tools: `status`, `logs`, `routes` and `request` (done), then `audit`. No code evaluation, no file writes and no
+3. **Keep it small.** Five tools: `status`, `logs`, `routes`, `request` and `audit` (done). No code evaluation, no file writes and no
    wrappers around `forge` commands an agent can already run in a shell.
 4. **Put the security and performance checks in a command**, `forge bastion.audit`, so CI can
    run them too. The MCP tool only calls it.
@@ -139,8 +139,8 @@ Don't use the protocol's Logging, Roots or Sampling features. The new revision d
 
 ### First release
 
-All are marked `readOnlyHint` except `request`, which can send a `POST`. `audit` is
-not built yet.
+All are marked `readOnlyHint` except `request`, which can send a `POST`. `audit` is marked
+as neither read-only nor destructive: it sends the app only `GET`s.
 
 | Tool | Returns | Works while the app is down |
 |---|---|---|
@@ -148,7 +148,7 @@ not built yet.
 | `logs` | Last lines of `server.log`. Filters: level, text, request ID, since last restart | Yes |
 | `routes` | Method and pattern of each route, from the running `Router`, or from the source if the app can't be asked | Yes, from the source |
 | `request` | Sends a `GET`, `HEAD` or `POST` to the app. Returns status, headers, a shortened body, duration, and the log lines from while it ran. Lines marked with another request ID are left out | No |
-| `audit` | Findings of `forge bastion.audit`: rule, severity, place, and the guide that explains the fix | Static rules only |
+| `audit` | Findings of `forge bastion.audit`: rule, severity, place and what to do | The code rules only |
 
 `request` is the most useful one. It replaces "curl, then look for the log lines, then guess".
 Its rules: the path must start with one `/`, the host is always the dev server, and redirects are
@@ -179,44 +179,38 @@ page holds, but not the cookie. The tool has `destructiveHint`, so a client can 
 
 Prints findings as text or `--json`. Exits 1 on an error-level finding, so CI can use it.
 
+The rules, with what each one means, are in [the guide](../guides/audit.md). They are pure functions
+in `Forge.AuditRules`. `Forge.BastionAudit` gathers what they look at. The MCP tool calls the same code.
+
 ### Rules over the code
 
-`forge facts` already prints the project's functions, what each refers to, and the capabilities
-each needs. It can run Datalog rules over those facts. A sketch, not yet run:
-
-```
-reached("MyApp.main").
-reached(G) :- reached(F), refs(F, G).
-
-[no_csrf] finding(F) :- reached(F), refs(F, "Router.post"),
-                        not reached("CSRF.protect").
-```
+`forge facts` prints the project's functions and what each refers to. The audit follows those
+references from the app's `main`, and asks which of about 20 watched functions it reaches.
 
 The facts say that a function *names* another one, not the order of the calls or the arguments.
 So this finds an app with no CSRF protection at all. It does not find one route that skips it.
-Report such findings as "check this", not as proof.
 
-| Rule | Severity |
-|---|---|
-| Mutating routes, and nothing reaches `CSRF.protect` | error |
-| Nothing reaches `SecurityHeaders.defaults` | warning |
-| Login route, and nothing reaches `RateLimit.check` or `RateLimit.limit` | warning |
-| `IslandSocket.allow_all_topics` or `Cors.config_open` is reached | warning |
-| A handler reaches `IO.Process` or `IO.FileWrite` | note |
+Three choices that differ from the first sketch:
+
+- **The walk is done by `awk`, not by Datalog rules.** `forge facts --rules` needs a second program,
+  `forge-march`, which not every March install has. Following the references in March itself is
+  slow, because tasks are interpreted.
+- **Routes come from `Forge.Routes.source_routes`.** The facts name `Router.action` but not its method.
+- **No rule for handlers that reach `IO.Process` or `IO.FileWrite`.** Reading an environment variable
+  is `IO.Process`, so it would report ordinary code. `forge facts --why-cap` answers this question.
 
 ### Checks on responses
 
-These need the app running. The audit sends one `GET` to each route without a parameter. It never
-sends a `POST`, because that could change data.
+These need the app running. The audit sends one `GET` to each route without a parameter, up to 50.
+It never sends a `POST`, because that could change data. A page over 50 KB gets a second `GET`
+that accepts gzip and brotli.
 
-| Check | Kind |
-|---|---|
-| Missing CSP, `nosniff` or frame header | security |
-| Session cookie without `HttpOnly` or `SameSite` | security |
-| `POST` form without a CSRF field | security |
-| The same SQL ran 5 or more times in one request (likely N+1) | efficiency |
-| Large response without compression, or without an ETag | efficiency |
-| Many `Eager` islands on one page, or very large `data-march-state` | efficiency |
+A new app gets one warning, `page-without-csp`: `SecurityHeaders.defaults` sets no
+Content-Security-Policy. `SecurityHeaders.csp_base` does, but it blocks inline scripts and styles, so
+turning it on in new apps is a decision of its own.
+
+Not built: a check for the same SQL running many times in one request (phase 4), and one for a missing ETag.
+A page with a form token is different for each visitor, so an ETag there saves nothing.
 
 ---
 
@@ -317,7 +311,7 @@ A guide. An app turns it on with a `.mcp.json`:
 { "mcpServers": { "bastion": { "command": "forge", "args": ["bastion.mcp"] } } }
 ```
 
-**Phase 3: audit.** `forge bastion.audit`, first the code rules, then the response checks. The
+**Phase 3: audit (done).** `forge bastion.audit`, first the code rules, then the response checks. The
 `audit` tool calls it.
 
 **Phase 4: queries.** Gaps 6 and 7 in Depot, then `queries` and `explain`.
@@ -330,5 +324,6 @@ A guide. An app turns it on with a `.mcp.json`:
    compiler's server gains a way for packages to add tools.
 2. How does the sidecar reach an app that serves TLS in dev? It would have to trust a self-signed
    certificate, or the app would need a plain listener on loopback.
+3. Should new apps send a Content-Security-Policy? `forge bastion.audit` warns that they don't.
 
 Decided: `forge bastion.new` writes `.mcp.json`, and `request` can send a `POST`.
