@@ -898,8 +898,6 @@ pfn render_request_form(conn) do
 </div>""" ++ q ++ """)
 end
 
--- ~H doesn't add the CSRF field when the form tag itself holds a value, as this
--- one does in `action`, so it is written out.
 pfn render_reset_form(conn, token, error) do
   let error_html = if error == "" do ""
                    else "<p class=\"error\">" ++ error ++ "</p>" end
@@ -907,7 +905,6 @@ pfn render_reset_form(conn, token, error) do
   <h1>Set a new password</h1>
   """ ++ iv("error_html") ++ """
   <form method="post" action="/users/reset_password/""" ++ iv("token") ++ """">
-    """ ++ iv("CSRF.tag(conn)") ++ """
     <label>New password <input type="password" name="password" required minlength="12"></label>
     <label>Confirm     <input type="password" name="password_confirmation" required></label>
     <button type="submit">Reset password</button>
