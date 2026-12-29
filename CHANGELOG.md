@@ -6,8 +6,9 @@ All notable changes to Bastion are listed here, newest first.
 
 - **A coding agent can see your running app.** `forge bastion.mcp` is an MCP
   server with five tools: `status` (including compile errors), `logs`, `routes`,
-  `audit` and `request`, which can also send forms and log in. New apps have a `.mcp.json` that starts it. In an existing app,
-  copy the file from `guides/coding-agents.md`; your code doesn't change.
+  `audit` and `request`, which can also send forms and log in. New apps have a
+  `.mcp.json` that starts it. In an existing app, copy the file from
+  `guides/coding-agents.md`; your code doesn't change.
 - **`forge bastion.audit` looks for common mistakes:** no CSRF protection, no
   security headers, logins without a rate limit, weak cookies, forms without a
   token, pages that fail or are too heavy. It exits with 1 on an error, so CI can
@@ -38,6 +39,9 @@ All notable changes to Bastion are listed here, newest first.
 - Fixed: `Bastion.Dev.request_timer` and `server_timing` always reported 0 ms.
   They now wrap the plug they time: `Bastion.Dev.request_timer(handler)`, not
   `conn |> Bastion.Dev.request_timer()`.
+- Depends on Depot 0.9.1, which builds with a March compiler that has the fix for
+  march-language/march#1703. Depot 0.9.0 doesn't. No app code has to change, but
+  an app that names Depot in its own `forge.toml` should move to 0.9.1 too.
 - **Islands can use `~H` values, `Json` and most of the standard library.** Bastion
   now builds against March main `91843623`. The page also supplies the clock,
   random numbers and `Math` functions, so an island that uses them loads.
@@ -53,6 +57,8 @@ All notable changes to Bastion are listed here, newest first.
   connection they take may hold functions with effects. A March compiler with the
   fix for march-language/march#1703 needs this. Current compilers accept it too,
   and no app code has to change.
+- Bastion now uses Depot 0.9.1, which declares the same thing for its connection
+  pool. If your app's `forge.toml` names Depot 0.9.0, change it to 0.9.1.
 - **Security: text stored in a session could set other session keys.** Keys and
   values weren't escaped, so a value containing `;current_user_id=1` was read
   back as that key. `Auth.require_auth` stores the requested path, so a crafted
