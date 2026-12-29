@@ -214,6 +214,24 @@ mod Forge.AuditRules do
     end
   end
 
+  -- ── The queries ───────────────────────────────────────────────────────────
+
+  doc "Findings for repeated queries, given as path and SQL. Pages that repeat the same one share a finding."
+  fn check_queries(repeated : List((String, String))) : List(Finding) do
+    let statements = List.fold_left(repeated, [], fn (kept, r) ->
+      let (_, sql) = r
+      if List.member(kept, sql) do kept else List.append(kept, [sql]) end)
+    List.map(statements, fn sql -> {
+      rule: "repeated-query", severity: "warning", place: short_list(paths_with(repeated, sql)),
+      message: "One request ran this query 5 or more times. Load all the rows it needs with one query, using WHERE id IN (...) or Preload. The query: " ++ sql })
+  end
+
+  pfn paths_with(repeated : List((String, String)), sql : String) : List(String) do
+    List.fold_left(repeated, [], fn (kept, r) ->
+      let (path, s) = r
+      if s == sql && !List.member(kept, path) do List.append(kept, [path]) else kept end)
+  end
+
   -- ── The report ────────────────────────────────────────────────────────────
 
   -- `skipped` says what was not checked and why, or is empty.

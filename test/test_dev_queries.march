@@ -1,0 +1,159 @@
+-- Bastion.DevQueries: what it records, and which values it hides. The database
+-- here is a record of functions, so no server is needed.
+mod TestDevQueries do
+
+  needs IO.Clock, IO.Console, IO.FileRead, IO.FileWrite, IO.Mut, IO.NetConnect
+  needs IO.NetListen, IO.Process, IO.Random, IO.Spawn
+
+  import Bastion.DevQueries
+  import Forge.QueryReport
+  import HttpServer
+
+  pfn hidden(sql : String) : String do Bastion.DevQueries.hide_values(sql) end
+
+  pfn sent(sql : String, ms : Int, error : Option(String)) : Unit do
+    Depot.Telemetry.emit(QueryEvent({
+      sql: sql, params: [ParamText("secret-param")], duration_ms: ms, row_count: 1, ok: Option.is_none(error), error: error }))
+  end
+
+  -- The report on one request whose handler is `work`.
+  pfn report_on(tag : String, work) : JsonValue do
+    Bastion.DevQueries.start()
+    let before = Forge.DevClient.int_field(Bastion.DevQueries.report(0), ["last"])
+    let plug = Bastion.DevQueries.track(fn conn -> do
+      work()
+      HttpServer.text(conn, 200, "ok")
+    end)
+    let _ = plug(HttpServer.test_conn(:get, "/posts", [Header("x-request-id", tag)], ""))
+    Depot.Telemetry.detach("bastion_dev_queries")
+    Bastion.DevQueries.report(before)
+  end
+
+  pfn text_on(tag : String, work) : String do
+    match Forge.QueryReport.tagged(report_on(tag, work), tag) do
+    Some(r) -> Forge.QueryReport.request_text(r)
+    None    -> "none"
+    end
+  end
+
+  pfn times(n : Int, work) : Unit do
+    if n == 0 do () else
+      work(n)
+      times(n - 1, work)
+    end
+  end
+
+  -- The id of the query on the only line of a report.
+  pfn id_in(text : String) : Int do
+    match String.split_first(text, ", id ") do
+    Some((_, rest)) ->
+      let end_ = Option.unwrap_or(String.index_of(rest, ":"), 0)
+      Result.unwrap_or(String.to_int(String.slice_bytes(rest, 0, end_)), 0)
+    None -> 0
+    end
+  end
+
+  describe "hide_values" do
+    test "hides strings and numbers, and keeps names and params" do
+      assert hidden("SELECT * FROM t1 WHERE id = 7 AND name = 'Ann'") == "SELECT * FROM t1 WHERE id = ? AND name = ?"
+      assert hidden("SELECT \"a 1's\" FROM t WHERE x = $12 LIMIT 1.5") == "SELECT \"a 1's\" FROM t WHERE x = $12 LIMIT ?"
+    end
+
+    test "finds the end of a string" do
+      assert hidden("SELECT 'it''s; x', 2") == "SELECT ?, ?"
+      assert hidden("SELECT E'a\\'b', c") == "SELECT E?, c"
+      assert hidden("SELECT 'a\\', c") == "SELECT ?, c"
+      assert hidden("SELECT $$it's$$, $a$x $$ y$a$, c") == "SELECT ?, ?, c"
+      assert hidden("SELECT 'never closed") == "SELECT ?"
+    end
+
+    test "drops comments and extra space" do
+      assert hidden("SELECT  a -- it's 1\n\tFROM t /* 'x */ WHERE b") == "SELECT a FROM t WHERE b"
+    end
+  end
+
+  describe "hide_in_error" do
+    test "hides the value and keeps the column" do
+      assert Bastion.DevQueries.hide_in_error("invalid input syntax for type integer: \"abc\"") == "invalid input syntax for type integer: ?"
+      assert Bastion.DevQueries.hide_in_error("column \"nope\" does not exist") == "column \"nope\" does not exist"
+    end
+  end
+
+  describe "report" do
+    test "groups the queries of a request and marks repeated ones" do
+      let text = text_on("t-1", fn () -> do
+        sent("SELECT * FROM posts", 3, None)
+        times(5, fn n -> sent("SELECT * FROM authors WHERE id = " ++ int_to_string(n), 1, None))
+      end)
+      assert String.starts_with(text, "GET /posts: 6 queries, 8 of ")
+      assert String.contains(text, "  1x, 3 ms, 1 row, id ")
+      assert String.contains(text, "  5x, 5 ms, 5 rows, id ")
+      assert String.contains(text, " [repeated]: SELECT * FROM authors WHERE id = ?")
+      assert !String.contains(text, "secret-param")
+    end
+
+    test "marks slow and failed queries, and not four of the same" do
+      let text = text_on("t-2", fn () -> do
+        sent("SELECT pg_sleep(1)", 100, None)
+        times(4, fn _ -> sent("SELECT 1", 0, None))
+        sent("SELECT nope", 0, Some("column \"nope\" does not exist"))
+      end)
+      assert String.contains(text, " [slow]: SELECT pg_sleep(?)")
+      assert !String.contains(text, "repeated")
+      assert String.contains(text, " [failed: column \"nope\" does not exist]: SELECT nope")
+    end
+
+    test "a transaction's own statements aren't repeated queries" do
+      assert !String.contains(text_on("t-3", fn () -> times(6, fn _ -> sent("BEGIN", 0, None))), "repeated")
+    end
+
+    test "leaves out a request without queries" do
+      assert text_on("t-4", fn () -> ()) == "none"
+    end
+
+    test "says when another request ran meanwhile" do
+      let other = Bastion.DevQueries.track(fn conn -> HttpServer.text(conn, 200, "ok"))
+      let found = report_on("t-5", fn () -> do
+        let _ = other(HttpServer.test_conn(:get, "/other", [], ""))
+        times(5, fn _ -> sent("SELECT 1", 0, None))
+      end)
+      assert Forge.QueryReport.repeated(found) == []
+      match Forge.QueryReport.tagged(found, "t-5") do
+      Some(r) -> assert String.contains(Forge.QueryReport.request_text(r), "Another request ran at the same time")
+      None    -> assert false
+      end
+    end
+  end
+
+  -- A database that answers each query with the SQL it got.
+  pfn echo_db(kind : String) : DbConn do
+    let answer = fn sql -> Ok({ columns: ["plan"], rows: [[Some(sql)]], tag: "" })
+    SqliteConn({ key: "echo", exec: fn (sql, _) -> answer(sql), query: answer, dialect: kind })
+  end
+
+  pfn plan_of(sql : String) : Result(String, String) do
+    Bastion.DevQueries.explain(id_in(text_on("explain", fn () -> sent(sql, 0, None))))
+  end
+
+  describe "explain" do
+    test "asks for a plan without running the query" do
+      Bastion.DevQueries.explain_with(fn work -> Ok(work(echo_db("postgres"))))
+      assert plan_of("SELECT * FROM t WHERE id = $1") == Ok("EXPLAIN (GENERIC_PLAN) SELECT * FROM t WHERE id = $1")
+      assert plan_of("DELETE FROM t WHERE a = 'x' LIMIT 3") == Ok("EXPLAIN DELETE FROM t WHERE a = ? LIMIT 3")
+      Bastion.DevQueries.explain_with(fn work -> Ok(work(echo_db("sqlite"))))
+      assert plan_of("SELECT 1") == Ok("EXPLAIN QUERY PLAN SELECT 1")
+    end
+
+    test "refuses what has no plan, and a second statement" do
+      assert Result.is_err(plan_of("BEGIN"))
+      assert Result.is_err(plan_of("SELECT 1; DELETE FROM t"))
+      assert Result.is_err(plan_of("ANALYZE t"))
+      assert Result.is_ok(plan_of("SELECT ';'"))
+    end
+
+    test "refuses an unknown query" do
+      assert Result.is_err(Bastion.DevQueries.explain(0))
+    end
+  end
+
+end

@@ -20,6 +20,7 @@ mod Forge.BastionAudit do
   import Forge.AuditRules
   import Forge.DevClient
   import Forge.Project
+  import Forge.QueryReport
   import Forge.Routes
 
   let max_pages = 50
@@ -35,6 +36,7 @@ mod Forge.BastionAudit do
       Ok(url) ->
         let paths = page_paths(Option.unwrap_or(Forge.DevClient.running_routes(proj), facts.routes))
         let left_out = List.length(paths) - max_pages
+        let before = last_request(proj)
         let tried = List.map(List.take(paths, max_pages), fn p -> load(url, p))
         let pages = List.filter_map(tried, fn t -> Result.to_option(t))
         let failures = List.filter_map(tried, fn t ->
@@ -43,7 +45,11 @@ mod Forge.BastionAudit do
           Ok(_)    -> None
           end)
         let notes = if left_out > 0 do List.append(failures, ["Only the first " ++ int_to_string(max_pages) ++ " pages were checked."]) else failures end
-        Ok({ findings: List.append(findings, Forge.AuditRules.check_pages(pages)),
+        let repeated = match Forge.DevClient.ask(proj, "queries/" ++ int_to_string(before)) do
+          Ok(found) -> Forge.QueryReport.repeated(found)
+          Err(_)    -> []
+        end
+        Ok({ findings: List.concat([findings, Forge.AuditRules.check_pages(pages), Forge.AuditRules.check_queries(repeated)]),
              pages: List.length(pages), skipped: String.join(notes, "\n") })
       end
     end
@@ -127,6 +133,14 @@ mod Forge.BastionAudit do
         let fixed = String.starts_with(path, "/") && !String.contains(path, ":") && !String.contains(path, "*")
         if method == "GET" && fixed && !List.member(kept, path) do List.append(kept, [path]) else kept end
       end)
+  end
+
+  -- The number of the newest request, so that the audit looks only at its own.
+  pfn last_request(proj) : Int do
+    match Forge.DevClient.ask(proj, "queries/1000000000") do
+    Ok(found) -> Forge.DevClient.int_field(found, ["last"])
+    Err(_)    -> 0
+    end
   end
 
   pfn load(url : String, path : String) : Result(Page, String) do

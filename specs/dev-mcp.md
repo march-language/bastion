@@ -156,12 +156,32 @@ returned and not followed. Cookies are kept in the sidecar's memory (`Forge.Cook
 new app refuses a `POST` that has no session and form token. The agent sees the token, which the
 page holds, but not the cookie. The tool has `destructiveHint`, so a client can ask first.
 
-### Later, if the first five get used
+### Queries
+
+| Tool | Returns |
+|---|---|
+| `queries` | The queries of recent requests, grouped by SQL. Marks one that ran 5 or more times in a request, took 100 ms or more, or failed. `request` returns the same for the request it sent |
+| `explain` | The plan for a query the app has already run, picked by ID. Never `ANALYZE`, which runs the query |
+
+`Bastion.DevQueries` records them inside the app, from Depot's query events, only when there is a
+dev token. The sidecar reads them from `/_bastion/dev/queries/<since>`.
+
+- **Which request.** Queries are numbered as they finish, and a request owns the numbers between its
+  start and its end. If another request ran meanwhile, it is marked `shared`: the tool says so, and
+  the audit skips it. A live WebSocket doesn't count as a running request.
+- **No values.** Params aren't recorded. In the SQL, each string and number becomes `?`, which also
+  puts queries that differ only in a value into one group.
+- **`explain` needs a connection,** and Bastion doesn't know the app's pool. The app hands over a
+  function with `Bastion.DevQueries.explain_with`. New apps do.
+- **One statement only.** `explain` puts `EXPLAIN` before the recorded SQL, so it refuses SQL with a
+  `;` outside a string. A second statement would really run.
+- **`GENERIC_PLAN`** lets Postgres 16 plan a query that has `$1` in it without a value.
+- **A batch is one event,** because it is one round trip. So it never counts as repeated.
+
+### Later
 
 | Tool | Needs |
 |---|---|
-| `queries` | Repeated and slow queries over recent requests. Needs the Depot work below |
-| `explain` | The plan for a query the app has already run, picked by ID. `Depot.Explain` builds the SQL. Never `ANALYZE`, which runs the query |
 | `sql` | See [Database access](#database-access) |
 | `islands` | Name, mode, hydration strategy and WASM size of each island |
 
@@ -207,7 +227,9 @@ that accepts gzip and brotli.
 
 A new app has no findings.
 
-Not built: a check for the same SQL running many times in one request (phase 4), and one for a missing ETag.
+The audit also asks the app which queries its `GET`s made, and reports `repeated-query`.
+
+Not built: a check for a missing ETag.
 A page with a form token is different for each visitor, so an ETag there saves nothing.
 
 ---
@@ -270,13 +292,12 @@ capabilities `main` can reach, so every existing app would stop building until i
 | 3 (fixed) | `Router` has no function that lists its routes | `lib/http/router.march` |
 | 4 (fixed) | Nothing calls `Telemetry.request_start` or `request_stop`, so `["bastion","request",...]` events never fire | `lib/http/bastion_server.march` |
 | 5 (fixed) | `Dev.request_timer` and `Dev.server_timing` always report about 0 ms. They time an assignment, not the handler | `lib/runtime/dev.march` |
-| 6 | Depot emits query events for insert, update and delete only. Reads through `Depot.Query` or `Db.exec` are invisible, unless the app uses `query_with_telemetry` | Depot, `lib/mutation/mutation_exec.march` |
-| 7 | A query event doesn't say which request it belongs to. `Logger`'s context can't carry the ID: it is one stack for the whole process, so concurrent requests would mix | Depot and the March runtime |
+| 6 (fixed in Depot 0.10.0) | Depot emits query events for insert, update and delete only. Reads through `Depot.Query` or `Db.exec` are invisible, unless the app uses `query_with_telemetry` | Depot, `lib/mutation/mutation_exec.march` |
+| 7 (avoided) | A query event doesn't say which request it belongs to. `Logger`'s context can't carry the ID: it is one stack for the whole process, so concurrent requests would mix | Depot and the March runtime |
 | 8 (fixed) | New apps don't use `SecurityHeaders.defaults` or `CSRF.protect`, so the audit would complain about every new app | `lib/forge/scaffold.march` |
 
-For 7, a first version can avoid the problem. While `request` runs, collect every query. If
-another request was in flight, say that the list may include its queries. An exact answer needs
-storage local to one green thread, or passing the request ID to Depot.
+For 7, see [Queries](#queries). An exact answer needs storage local to one green thread, or passing
+the request ID to Depot.
 
 ---
 
@@ -312,7 +333,11 @@ A guide. An app turns it on with a `.mcp.json`:
 **Phase 3: audit (done).** `forge bastion.audit`, first the code rules, then the response checks. The
 `audit` tool calls it.
 
-**Phase 4: queries.** Gaps 6 and 7 in Depot, then `queries` and `explain`.
+**Phase 4: queries (done).** Gap 6 in Depot, then `queries`, `explain` and the audit's `repeated-query`.
+Until Bastion depends on Depot 0.10.0, they see inserts, updates and deletes only.
+
+That upgrade needs one more change. Depot 0.10.0 also changes the type of a pool's pid, so the
+`Pid(PoolState)` in the scaffold's `application.march` and `repo.march` no longer compiles.
 
 ---
 

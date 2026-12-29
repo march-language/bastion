@@ -43,7 +43,9 @@ The agent starts `forge bastion.mcp` itself. You never run it by hand.
 | `status` | Whether the app is running, compiling, failed or stopped. Its URL. Whether it was built from the files now on disk. The compiler's errors, if it failed |
 | `logs` | The newest lines of the log. It can filter by level, text or request ID, or show only lines since the last restart. The compiler's warnings are left out unless asked for |
 | `routes` | Each route's method and path |
-| `request` | Sends your app a `GET`, `HEAD` or `POST`, and returns the status, headers, page, duration, and what the app logged meanwhile |
+| `request` | Sends your app a `GET`, `HEAD` or `POST`, and returns the status, headers, page, duration, database queries, and what the app logged meanwhile |
+| `queries` | The database queries of recent requests. It marks repeated, slow and failed ones |
+| `explain` | How the database would run one of those queries, such as whether it uses an index |
 | `audit` | Runs [`forge bastion.audit`](audit.md): missing protections, weak cookies, pages that fail or are too heavy |
 
 `status` and `logs` work while the app is down, which is when you need them most. `routes` then reads your source instead, and says so.
@@ -58,7 +60,31 @@ The cookies stay in the memory of `forge bastion.mcp`, and the agent never sees 
 
 > **A `POST` does what it does in a browser.** It can change or delete rows in your development database, and send real email if your app does that in development. The tool isn't marked as read-only, so your agent may ask you before it uses it.
 
-If your app serves HTTPS with a certificate your computer doesn't trust, `routes` falls back to the source and `request` fails.
+If your app serves HTTPS with a certificate your computer doesn't trust, `routes` falls back to the source, and `request`, `queries` and `explain` fail.
+
+### Database queries
+
+A common mistake is to load a list, and then run one more query for each row. The page works, and gets slower as the list grows. `request` and `queries` make it visible:
+
+```text
+GET /posts: 21 queries, 14 of 32 ms
+  1x, 1 ms, 20 rows, id 1: SELECT id, author_id FROM posts
+  20x, 13 ms, 20 rows, id 2 [repeated]: SELECT name FROM authors WHERE id = $1
+```
+
+A query is marked as repeated if it ran 5 or more times in one request, and as slow if it took 100 ms or more.
+
+> **Reads need Depot 0.10.0 or newer.** Older versions report only inserts, updates and deletes.
+
+If two requests run at the same time, Bastion can't tell whose query is whose. It then says that some of them may belong to the other request.
+
+`explain` asks the database for its plan and doesn't run the query. It has to borrow a connection from your app. In a new app, `application.march` allows that:
+
+```text
+Bastion.DevQueries.explain_with(fn work -> Pool.with_conn(pool, work))
+```
+
+In an existing app, add this line after the one that starts the pool. It does nothing in production. With Postgres, a query with parameters such as `$1` needs version 16 or newer.
 
 ## What leaves your computer
 
@@ -71,13 +97,15 @@ Bastion replaces these with `[redacted]` in the log and in response headers:
 - the password in a URL such as `postgres://me:password@localhost`
 - a value named like a password, secret, token, session or key
 
-This goes by names, so it isn't complete. If your app prints a customer's address, the agent can read it. The page that `request` returns isn't redacted at all. Use made-up data in development.
+In database queries, strings and numbers become `?`, and parameters aren't recorded. A plan can still show a number that is written into the query.
+
+Hiding by name isn't complete. If your app prints a customer's address, the agent can read it. The page that `request` returns isn't redacted at all. Use made-up data in development.
 
 Text in a log or a page can also try to give the agent orders, because a visitor may have written it. The tools tell the agent to treat it as data. Keep reviewing what your agent does.
 
 ## How it is kept private
 
-`forge bastion.server` makes a random token each time it starts. It gives it to your app, and writes it to `.march/dev/server.json`, which only your user can read. Your app answers `/_bastion/dev/routes` only for a caller on the same computer that has the token. Anyone else gets your app's own 404.
+`forge bastion.server` makes a random token each time it starts. It gives it to your app, and writes it to `.march/dev/server.json`, which only your user can read. Your app answers `/_bastion/dev/routes`, `queries` and `explain` only for a caller on the same computer that has the token. Anyone else gets your app's own 404.
 
 In production there is no token, so there is no such endpoint.
 

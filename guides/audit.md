@@ -53,6 +53,7 @@ An **error** should be fixed before you deploy. A **warning** is usually worth f
 | `page-without-nosniff` | warning | Send `X-Content-Type-Options: nosniff`. `SecurityHeaders.defaults` does |
 | `page-can-be-framed` | warning | Send `X-Frame-Options`, or `frame-ancestors` in the policy. `SecurityHeaders.defaults` does |
 | `weak-cookie` | warning | Set the cookie with `HttpOnly` and `SameSite`. If your own script has to read it, leave `HttpOnly` out and ignore this rule |
+| `repeated-query` | warning | One request ran the same query 5 or more times. Load all the rows with one query instead, with `WHERE id IN (...)` or `Preload`. The audit sees reads only with Depot 0.10.0 or newer. See [Database queries](coding-agents.md#database-queries) |
 | `large-page` | note | The page is over 50 KB and isn't compressed. Wrap your handler with `Bastion.Compression.wrap` |
 | `many-eager-islands` | note | More than 5 islands start at once. Let the ones further down wait: see [Islands](islands.md) |
 | `large-island-state` | note | An island's state is over 20 KB. Send less of it |

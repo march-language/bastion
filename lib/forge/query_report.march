@@ -1,0 +1,83 @@
+-- Forge.QueryReport — turns what Bastion.DevQueries recorded into text for the
+-- `queries` and `request` tools of `forge bastion.mcp`, and finds the repeated
+-- queries for `forge bastion.audit`. It does no IO.
+
+mod Forge.QueryReport do
+
+  import Forge.DevClient
+
+  let slow_ms = 100
+
+  pfn items(v : JsonValue, name : String) : List(JsonValue) do
+    match Json.get(v, name) do
+    Some(Json.Array(xs)) -> xs
+    _                    -> []
+    end
+  end
+
+  doc "The requests of a report, newest first."
+  fn requests(report : JsonValue) : List(JsonValue) do items(report, "requests") end
+
+  doc "The request that was sent with this x-request-id."
+  fn tagged(report : JsonValue, tag : String) : Option(JsonValue) do
+    List.find(requests(report), fn r -> Forge.DevClient.text_field(r, ["tag"]) == tag)
+  end
+
+  doc "Does the request have a repeated, slow or failed query?"
+  fn has_problem(request : JsonValue) : Bool do
+    List.any(items(request, "statements"), fn s -> !List.is_empty(marks(s)))
+  end
+
+  doc "One request: a line for it, a line for each statement, and what to do about them."
+  fn request_text(request : JsonValue) : String do
+    let statements = items(request, "statements")
+    let n = Forge.DevClient.int_field(request, ["queries"])
+    let head = Forge.DevClient.text_field(request, ["method"]) ++ " " ++ Forge.DevClient.text_field(request, ["path"])
+      ++ ": " ++ plural(n, "query", "queries") ++ ", " ++ int_to_string(Forge.DevClient.int_field(request, ["query_ms"]))
+      ++ " of " ++ int_to_string(Forge.DevClient.int_field(request, ["ms"])) ++ " ms"
+    let notes = if flag(request, "shared") do
+      ["  Another request ran at the same time, so some of these may be its queries."] else [] end
+    String.join(Cons(head, List.append(notes, List.map(statements, fn s -> statement_line(s)))), "\n")
+  end
+
+  pfn statement_line(s : JsonValue) : String do
+    let noted = match marks(s) do
+      Nil -> ""
+      ms  -> " [" ++ String.join(ms, ", ") ++ "]"
+    end
+    "  " ++ int_to_string(Forge.DevClient.int_field(s, ["times"])) ++ "x, " ++ int_to_string(Forge.DevClient.int_field(s, ["ms"])) ++ " ms, "
+      ++ plural(Forge.DevClient.int_field(s, ["rows"]), "row", "rows") ++ ", id " ++ int_to_string(Forge.DevClient.int_field(s, ["id"]))
+      ++ noted ++ ": " ++ Forge.DevClient.text_field(s, ["sql"])
+  end
+
+  pfn marks(s : JsonValue) : List(String) do
+    let error = Forge.DevClient.text_field(s, ["error"])
+    List.concat([
+      if flag(s, "repeated") do ["repeated"] else [] end,
+      if Forge.DevClient.int_field(s, ["slowest_ms"]) >= slow_ms do ["slow"] else [] end,
+      if String.is_empty(error) do [] else ["failed: " ++ error] end])
+  end
+
+  pfn flag(v : JsonValue, name : String) : Bool do
+    match Json.get(v, name) do
+    Some(Json.Bool(b)) -> b
+    _                  -> false
+    end
+  end
+
+  pfn plural(n : Int, one : String, many : String) : String do
+    int_to_string(n) ++ " " ++ (if n == 1 do one else many end)
+  end
+
+  doc """
+  The path and SQL of each repeated query. Leaves out requests that ran at the
+  same time as another, because their queries may be mixed.
+  """
+  fn repeated(report : JsonValue) : List((String, String)) do
+    let alone = List.filter(requests(report), fn r -> !flag(r, "shared"))
+    List.flat_map(List.reverse(alone), fn r ->
+      let again = List.filter(items(r, "statements"), fn s -> flag(s, "repeated"))
+      List.map(again, fn s -> (Forge.DevClient.text_field(r, ["path"]), Forge.DevClient.text_field(s, ["sql"]))))
+  end
+
+end

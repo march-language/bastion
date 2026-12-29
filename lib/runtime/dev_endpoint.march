@@ -1,16 +1,22 @@
 -- Bastion.DevEndpoint — what a running app tells `forge bastion.mcp`.
 --
--- BastionServer.start_plug answers GET /_bastion/dev/routes with the app's
--- routes, but only for a caller that holds the token `forge bastion.server`
+-- BastionServer.start_plug answers these, but only for a caller that holds the token `forge bastion.server`
 -- made for this run. Everyone else gets what the app says for that path,
 -- normally a 404. See specs/dev-mcp.md.
+--
+--   GET /_bastion/dev/routes       the app's routes
+--   GET /_bastion/dev/queries/12   the queries of each request after number 12
+--   GET /_bastion/dev/explain/34   the plan of query number 34
 --
 -- An app started any other way has no BASTION_DEV_TOKEN, so it has no endpoint.
 
 mod Bastion.DevEndpoint do
 
+  needs IO.Mut
+  needs IO.NetConnect
   needs IO.NetListen
   needs IO.Process
+  needs IO.Random
 
   import HttpServer
   import Router
@@ -38,10 +44,12 @@ mod Bastion.DevEndpoint do
   hooks included, because its response to a dev request is thrown away.
   """
   fn wrap(plug, token : String) do
+    Bastion.DevQueries.start()
+    let tracked = Bastion.DevQueries.track(plug)
     fn conn ->
       if dev_path(conn) && allowed(conn, token, HttpServer.peer_addr(conn)) do
         answer(plug, conn)
-      else plug(conn) end
+      else tracked(conn) end
   end
 
   pfn dev_path(conn : Conn) : Bool do
@@ -70,6 +78,13 @@ mod Bastion.DevEndpoint do
   -- with an assign that makes the first router it reaches list its routes.
   pfn answer(plug, conn : Conn) : Conn do
     match (HttpServer.method(conn), HttpServer.path_info(conn)) do
+    (:get, Cons(_, Cons(_, Cons("queries", Cons(since, Nil))))) ->
+      reply(conn, 200, Bastion.DevQueries.report(Result.unwrap_or(String.to_int(since), 0)))
+    (:get, Cons(_, Cons(_, Cons("explain", Cons(id, Nil))))) ->
+      match Bastion.DevQueries.explain(Result.unwrap_or(String.to_int(id), 0)) do
+      Ok(plan) -> reply(conn, 200, Json.Object([("plan", Json.Str(plan))]))
+      Err(why) -> reply(conn, 200, Json.Object([("error", Json.Str(why))]))
+      end
     (:get, Cons(_, Cons(_, Cons("routes", Nil)))) ->
       let asked = plug(HttpServer.assign(conn, Router.routes_assign(), Router.routes_wanted()))
       match HttpServer.get_assign(asked, Router.routes_assign()) do
