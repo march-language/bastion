@@ -1,0 +1,89 @@
+-- Bastion.DevEndpoint: who may use it, and when there is one at all. A real
+-- server is tried in ci/check_dev_server.py.
+mod TestDevEndpoint do
+
+  needs IO.Clock, IO.Console, IO.FileRead, IO.FileWrite, IO.Mut, IO.NetConnect
+  needs IO.NetListen, IO.Process, IO.Random, IO.Spawn
+
+  import HttpServer
+  import Router
+  import Bastion.DevEndpoint
+
+  pfn secret() : String do "0123456789abcdef0123456789abcdef" end
+
+  pfn asked(headers : List(Header)) : Conn do
+    HttpServer.test_conn(:get, "/_bastion/dev/routes", headers, "")
+  end
+
+  pfn good() : Header do Header("authorization", "Bearer " ++ secret()) end
+
+  pfn may(headers : List(Header), peer : String) : Bool do
+    Bastion.DevEndpoint.allowed(asked(headers), secret(), peer)
+  end
+
+  -- Bastion.DevEndpoint.token() with these variables. There is no way to unset
+  -- one; ci/check_new_app.sh tries an app without them.
+  pfn token_with(env : String, given : String) : Option(String) do
+    let before = Option.unwrap_or(Authority.must(Process.env("MARCH_ENV")), "dev")
+    Authority.must(Process.set_env("MARCH_ENV", env))
+    Authority.must(Process.set_env("BASTION_DEV_TOKEN", given))
+    let found = Bastion.DevEndpoint.token()
+    Authority.must(Process.set_env("MARCH_ENV", before))
+    Authority.must(Process.set_env("BASTION_DEV_TOKEN", ""))
+    found
+  end
+
+  describe "Bastion.DevEndpoint" do
+    test "lets in a local caller that holds the token" do
+      assert may([good()], "127.0.0.1")
+      assert may([good()], "::1")
+      assert may([good()], "::ffff:127.0.0.1")
+    end
+
+    test "refuses no token and a wrong one" do
+      assert !may([], "127.0.0.1")
+      assert !may([Header("authorization", "Bearer " ++ secret() ++ "0")], "127.0.0.1")
+      assert !may([Header("authorization", secret())], "127.0.0.1")
+      assert !may([Header("authorization", "Bearer ")], "127.0.0.1")
+    end
+
+    test "refuses a web page, even with the token" do
+      assert !may([good(), Header("Origin", "http://localhost:4000")], "127.0.0.1")
+    end
+
+    test "refuses another machine, and a caller without an address" do
+      assert !may([good()], "192.168.1.7")
+      assert !may([good()], "::ffff:192.168.1.7")
+      assert !may([good()], "")
+    end
+
+    test "doesn't exist without a proper token" do
+      assert token_with("dev", secret()) == Some(secret())
+      assert token_with("dev", "") == None
+      assert token_with("dev", "short") == None
+    end
+
+    test "doesn't exist outside development, even with a token" do
+      assert token_with("production", secret()) == None
+      assert token_with("test", secret()) == None
+    end
+
+    test "someone it refuses gets the app's own answer" do
+      let plug = fn conn -> HttpServer.text(conn, 418, "the app")
+      let wrapped = Bastion.DevEndpoint.wrap(plug, secret())
+      let sent = wrapped(asked([good()]))
+      assert HttpServer.status(sent) == 418
+    end
+
+    test "a router lists its routes only when the server asks" do
+      let router = Router.new()
+        |> Router.get("/a/:id", fn conn -> HttpServer.text(conn, 200, "a"))
+        |> Router.post("/b", fn conn -> HttpServer.text(conn, 200, "b"))
+      let plug = Router.to_plug(router)
+      let conn = HttpServer.test_conn(:get, "/a/1", [], "")
+      assert HttpServer.resp_body(plug(conn)) == "a"
+      let listed = plug(HttpServer.assign(conn, Router.routes_assign(), Router.routes_wanted()))
+      assert HttpServer.get_assign(listed, Router.routes_assign()) == Some("GET /a/:id\nPOST /b")
+    end
+  end
+end

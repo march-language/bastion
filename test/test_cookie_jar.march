@@ -1,0 +1,30 @@
+-- Forge.CookieJar: the cookies of `forge bastion.mcp`.
+mod TestCookieJar do
+
+  import Forge.CookieJar
+
+  describe "Forge.CookieJar" do
+    test "sends back what it was given, without the settings" do
+      let jar = Forge.CookieJar.store([], "_session=abc.d==; Path=/; HttpOnly")
+      assert Forge.CookieJar.header(jar) == Some("_session=abc.d==")
+      let two = Forge.CookieJar.store(jar, "theme=dark")
+      assert Forge.CookieJar.header(two) == Some("_session=abc.d==; theme=dark")
+      assert Forge.CookieJar.header([]) == None
+    end
+
+    test "a new value replaces the old one" do
+      let jar = Forge.CookieJar.store(Forge.CookieJar.store([], "a=1"), "a=2; Path=/")
+      assert jar == [("a", "2")]
+    end
+
+    test "removes a cookie the app deletes" do
+      assert Forge.CookieJar.store([("a", "1"), ("b", "2")], "a=; Path=/") == [("b", "2")]
+      assert Forge.CookieJar.store([("a", "1")], "a=x; Max-Age=0") == []
+      assert Forge.CookieJar.store([("a", "1")], "a=x; Max-Age=60") == [("a", "x")]
+    end
+
+    test "ignores a header that isn't a cookie" do
+      assert Forge.CookieJar.store([("a", "1")], "nonsense") == [("a", "1")]
+    end
+  end
+end

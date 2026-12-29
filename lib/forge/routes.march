@@ -1,14 +1,13 @@
 -- Forge.Routes — forge bastion routes
 --
--- Reads the project's router.march file(s) and prints all registered routes
+-- Reads lib/<app>.march and any router file in lib/<app>/, and prints the routes
 -- in a formatted table.
 --
--- Route detection: scans for the comment convention:
+-- It finds a route written in any of these ways, and removes duplicates:
+--   Router.get("/path", handler), Router.action(...), Router.scope(...)
+--     (see route_source.march)
 --   -- ROUTE: GET /path
--- and also for bare match-arm patterns of the form:
---   (:get,  [...])  ->
---   (:post, [...])  ->
--- The two strategies are combined and de-duplicated.
+--   (:get,  [...])  ->     a match arm
 --
 -- Ported from cmd_bastion_routes.ml.
 
@@ -18,6 +17,8 @@ mod Forge.Routes do
   needs IO.FileRead
   needs IO.FileWrite
   needs IO.Process
+
+  import Forge.RouteSource
 
 -- A single recognised route (named ParsedRoute to avoid collision with Router.Route).
 type ParsedRoute = { method_str: String, path: String, handler: String }
@@ -336,30 +337,38 @@ end
 
 -- ── Router file discovery ────────────────────────────────────────────────────
 
+-- The files that define the app's routes: the app module, where a new app builds
+-- its router, and any router file in lib/<app>/.
 pfn find_router_files(proj) do
-  let root    = proj.root
-  let lib_dir = root ++ "/lib"
-  let primary = lib_dir ++ "/" ++ proj.name ++ "/router.march"
-  if Authority.must(File.exists(primary)) do
-    [primary]
-  else
-    let sub = lib_dir ++ "/" ++ proj.name
-    if Authority.must(Dir.exists(sub)) do
-      match Authority.must(Dir.list(sub)) do
-      Err(_) -> []
-      Ok(entries) ->
-        List.filter_map(entries, fn name -> do
-          if String.ends_with(name, "router.march")
-             || (String.starts_with(name, "router") && String.ends_with(name, ".march")) do
-            Some(sub ++ "/" ++ name)
-          else
-            None
-          end
-        end)
-      end
-    else
-      []
+  let lib_dir = proj.root ++ "/lib"
+  let sub     = lib_dir ++ "/" ++ proj.name
+  let named   = List.filter(march_files(sub), fn path ->
+    String.contains(Path.basename(path), "router"))
+  List.filter(Cons(lib_dir ++ "/" ++ proj.name ++ ".march", named), fn path ->
+    Authority.must(File.exists(path)))
+end
+
+-- Every .march file under `dir`, sorted, or [] if there is no such directory.
+pfn march_files(dir) do
+  if Authority.must(Dir.exists(dir)) do
+    match Authority.must(Dir.list(dir)) do
+    Err(_) -> []
+    Ok(names) ->
+      let sorted = List.sort_by(names, fn (a, b) -> a <= b)
+      List.flat_map(sorted, fn name -> do
+        let path = dir ++ "/" ++ name
+        if String.ends_with(name, ".march") do [path] else march_files(path) end
+      end)
     end
+  else
+    []
+  end
+end
+
+pfn read_or_empty(path) do
+  match Authority.must(File.read(path)) do
+  Ok(src) -> src
+  Err(_)  -> ""
   end
 end
 
@@ -508,21 +517,22 @@ fn gen_module(mod_name : String, routes : List(ParsedRoute)) : String do
 end
 
 pfn load_all_routes(proj) do
-  let files = find_router_files(proj)
-  List.flat_map(files, fn path -> do
-    match Authority.must(File.read(path)) do
-    Err(_) -> []
-    Ok(src) ->
-      let lines = String.split(src, "\n")
-      let comment_routes = parse_comment_routes(lines)
-      let arm_routes     = parse_arm_routes(lines)
-      let known = List.map(comment_routes, fn r -> route_key(r))
-      let extra = List.filter(arm_routes, fn r ->
-        !List.any(known, fn k -> k == route_key(r))
-      )
-      List.append(comment_routes, extra)
-    end
+  let files  = find_router_files(proj)
+  let roots  = List.map(files, fn path -> read_or_empty(path))
+  let others = List.filter(march_files(proj.root ++ "/lib"), fn path -> !List.member(files, path))
+  let built  = Forge.RouteSource.routes(roots, List.map(others, fn path -> read_or_empty(path)))
+  let listed = List.flat_map(roots, fn src -> do
+    let lines = String.split(src, "\n")
+    List.append(parse_comment_routes(lines), parse_arm_routes(lines))
   end)
+  -- source_routes drops the repeats; the first one found is kept.
+  List.append(listed, List.map(built, fn r ->
+    { method_str: r.method_str, path: r.path, handler: r.handler }))
+end
+
+doc "The routes found in a project's source, without repeats. Runs nothing."
+fn source_routes(proj) : List(ParsedRoute) do
+  dedup(load_all_routes(proj))
 end
 
 -- ── Run ──────────────────────────────────────────────────────────────────────
@@ -534,11 +544,10 @@ fn run() do
   Ok(proj) ->
     let files = find_router_files(proj)
     if List.is_empty(files) do
-      println("No router file found (expected lib/" ++ proj.name ++ "/router.march).")
+      println("No router file found (expected lib/" ++ proj.name ++ ".march or lib/" ++ proj.name ++ "/router.march).")
       Ok(())
     else
-      let all_routes = load_all_routes(proj)
-      print_routes(dedup(all_routes))
+      print_routes(source_routes(proj))
       Ok(())
     end
   end
@@ -560,8 +569,7 @@ fn run_gen() do
       println("No router file found — cannot generate Routes module.")
       Err("no router found")
     else
-      let all_routes = load_all_routes(proj)
-      let routes     = dedup(all_routes)
+      let routes = source_routes(proj)
       if List.is_empty(routes) do
         println("No routes found in " ++ String.join(files, ", "))
         Ok(())

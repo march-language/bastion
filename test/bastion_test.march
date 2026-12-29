@@ -1609,6 +1609,14 @@ describe "Router.fallback" do
   end
 end
 
+describe "Router.routes" do
+  test "lists methods and patterns in dispatch order, with scope prefixes" do
+    let users = Router.new() |> Router.get("/", fn conn -> conn) |> Router.delete("/:id", fn conn -> conn)
+    let router = Router.new() |> Router.get("/", fn conn -> conn) |> Router.scope("/admin/users", users)
+    assert Router.routes(router) == [(:get, "/"), (:get, "/admin/users"), (:delete, "/admin/users/:id")]
+  end
+end
+
 describe "Router.scope" do
   test "scoped routes have prefix prepended" do
     let sub    = Router.new()

@@ -1,0 +1,85 @@
+-- The wrappers that time a request: BastionServer.with_telemetry, and
+-- Bastion.Dev.request_timer and server_timing.
+mod TestRequestTiming do
+
+  needs IO.Clock, IO.Console, IO.FileRead, IO.FileWrite, IO.Mut, IO.NetConnect
+  needs IO.NetListen, IO.Process, IO.Random, IO.Spawn
+
+  import HttpServer
+  import BastionServer
+  import Bastion.Dev
+  import Bastion.Telemetry
+
+  pfn wait_until(time : Int) : Unit do
+    if System.monotonic_time() < time do wait_until(time) else () end
+  end
+
+  pfn slow_plug(conn) do
+    let _ = wait_until(System.monotonic_time() + 30)
+    HttpServer.send_resp(conn, 201, "done")
+  end
+
+  pfn panicking_plug(conn) do
+    let _ = panic("plug exploded")
+    conn
+  end
+
+  pfn events() : Vault(List(String)) do
+    Authority.must(Vault.open("test_request_timing"))
+  end
+
+  pfn millis(header : Option(String), before : String, after : String) : Int do
+    let v = Option.unwrap_or(header, "")
+    let digits = String.byte_size(v) - String.byte_size(before) - String.byte_size(after)
+    if digits > 0 && String.starts_with(v, before) && String.ends_with(v, after) do
+      Option.unwrap_or(string_to_int(String.slice_bytes(v, String.byte_size(before), digits)), -1)
+    else -1 end
+  end
+
+  describe "BastionServer.with_telemetry" do
+    test "emits a start and a stop event, without the request's headers" do
+      Vault.set(events(), "seen", [])
+      Bastion.Telemetry.attach("request_timing", [["bastion", "request"]], fn (name, ms, md) -> do
+        let field = fn key -> Option.unwrap_or(Bastion.Telemetry.meta(md, key), "none")
+        let status = Option.unwrap_or(Bastion.Telemetry.measurement(ms, "status"), 0)
+        let slow = Option.unwrap_or(Bastion.Telemetry.measurement(ms, "duration_ms"), 0) >= 25
+        Vault.push_capped(events(), "seen", String.join([String.join(name, "."), field("method"),
+          field("path"), field("request_id"), int_to_string(status), bool_to_string(slow),
+          bool_to_string(String.contains(to_string(md), "hunter2"))], " "), 0)
+      end)
+      let plug = BastionServer.with_telemetry(slow_plug)
+      let conn = HttpServer.test_conn(:post, "/notes", [Header("cookie", "secret=hunter2")], "")
+      let sent = plug(HttpServer.assign(conn, "request_id", "r1"))
+      Bastion.Telemetry.detach("request_timing")
+      assert HttpServer.status(sent) == 201
+      assert Vault.get_or(events(), "seen", []) == [
+        "bastion.request.start POST /notes none 0 false false",
+        "bastion.request.stop POST /notes r1 201 true false"]
+    end
+  end
+
+  describe "BastionServer.with_telemetry on a panic" do
+    test "answers 500 and still emits the stop event" do
+      Vault.set(events(), "seen", [])
+      Bastion.Telemetry.attach("request_panic", [["bastion", "request", "stop"]], fn (_, ms, _) ->
+        Vault.push_capped(events(), "seen",
+          int_to_string(Option.unwrap_or(Bastion.Telemetry.measurement(ms, "status"), 0)), 0))
+      let plug = BastionServer.with_telemetry(fn conn -> panicking_plug(conn))
+      let sent = plug(HttpServer.test_conn(:get, "/", [], ""))
+      Bastion.Telemetry.detach("request_panic")
+      assert HttpServer.status(sent) == 500
+      assert Vault.get_or(events(), "seen", []) == ["500"]
+    end
+  end
+
+  describe "Bastion.Dev timers" do
+    test "measure the handler, not the plug itself" do
+      let plug = Bastion.Dev.server_timing(Bastion.Dev.request_timer(slow_plug))
+      let sent = plug(HttpServer.test_conn(:get, "/", [], ""))
+      let time = millis(HttpServer.get_resp_header(sent, "x-request-time"), "", "ms")
+      let total = millis(HttpServer.get_resp_header(sent, "server-timing"), "total;dur=", "")
+      assert time >= 25 && time < 5000
+      assert total >= 25 && total < 5000
+    end
+  end
+end

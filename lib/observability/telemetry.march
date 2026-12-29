@@ -27,7 +27,7 @@
 --   Bastion.Telemetry.execute(
 --     ["bastion", "request", "stop"],
 --     { status: 200, duration_ms: 42 },
---     { conn: conn }
+--     { path: "/users" }
 --   )
 --
 --   -- Detach when no longer needed:
@@ -137,7 +137,7 @@ mod Bastion.Telemetry do
 
       Bastion.Telemetry.execute(["bastion", "request", "stop"],
         { status: 200, duration_ms: 42 },
-        { conn: conn })
+        { path: "/users" })
   """
   fn execute(event_name : List(String), measurements, metadata) do
     let ids = Vault.keys(fn_table())
@@ -213,28 +213,36 @@ mod Bastion.Telemetry do
   -- ── Framework event helpers ───────────────────────────────────────────────
 
   doc """
-  Emit the standard request start event.  Call at the beginning of your pipeline.
+  Emit `["bastion", "request", "start"]`.  `BastionServer.with_telemetry`
+  calls this for every request, so you don't need to.
 
-      Bastion.Telemetry.request_start(conn)
+  Metadata: `method` and `path`.  Never the conn: its headers hold cookies and
+  tokens, which a handler would then log or store.
   """
   fn request_start(conn) do
     execute(
       ["bastion", "request", "start"],
       { timestamp_ms: Authority.must(System.now_ms()) },
-      { conn: conn }
+      { method: HttpServer.method_to_string(HttpServer.method(conn)),
+        path: HttpServer.path(conn) }
     )
   end
 
   doc """
-  Emit the standard request stop event.  Call after the handler returns.
+  Emit `["bastion", "request", "stop"]`.  `BastionServer.with_telemetry`
+  calls this for every request, so you don't need to.
 
-  duration_ms — wall clock time from request_start to now
+  Measurements: `duration_ms`, the time your plug took, and `status`, which is
+  0 for a WebSocket upgrade.  Metadata: `method`, `path` and `request_id`
+  ("" unless `Middleware.request_id` ran).
   """
   fn request_stop(conn, duration_ms : Int) do
     execute(
       ["bastion", "request", "stop"],
       { duration_ms: duration_ms, status: HttpServer.status(conn) },
-      { conn: conn }
+      { method: HttpServer.method_to_string(HttpServer.method(conn)),
+        path: HttpServer.path(conn),
+        request_id: Option.unwrap_or(HttpServer.get_assign(conn, "request_id"), "") }
     )
   end
 

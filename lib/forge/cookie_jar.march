@@ -1,0 +1,42 @@
+-- Forge.CookieJar — the cookies that `forge bastion.mcp` holds between requests,
+-- so that an agent can send a form or log in. They stay in memory, and the agent
+-- never sees their values.
+--
+-- It talks to one app, so a cookie's path and domain don't matter here.
+
+mod Forge.CookieJar do
+
+  doc "The jar after a response with this `set-cookie` value. An empty value or `Max-Age=0` removes the cookie."
+  fn store(jar : List((String, String)), set_cookie : String) : List((String, String)) do
+    let parts = List.map(String.split(set_cookie, ";"), fn p -> String.trim(p))
+    match parts do
+    Nil -> jar
+    Cons(pair, settings) ->
+      match String.split_first(pair, "=") do
+      None -> jar
+      Some((name, value)) ->
+        let others = List.filter(jar, fn c -> !named(c, name))
+        let gone = String.is_empty(value) ||
+          List.any(settings, fn s -> String.to_lowercase(s) == "max-age=0")
+        if gone do others else List.append(others, [(name, value)]) end
+      end
+    end
+  end
+
+  doc "The `cookie` header to send, or None for an empty jar."
+  fn header(jar : List((String, String))) : Option(String) do
+    if List.is_empty(jar) do None
+    else Some(String.join(List.map(jar, fn c -> pair_text(c)), "; ")) end
+  end
+
+  pfn named(cookie : (String, String), name : String) : Bool do
+    let (n, _) = cookie
+    n == name
+  end
+
+  pfn pair_text(cookie : (String, String)) : String do
+    let (name, value) = cookie
+    name ++ "=" ++ value
+  end
+
+end

@@ -4,6 +4,41 @@ All notable changes to Bastion are listed here, newest first.
 
 ## Unreleased
 
+- **A coding agent can see your running app.** `forge bastion.mcp` is an MCP
+  server with five tools: `status` (including compile errors), `logs`, `routes`,
+  `audit` and `request`, which can also send forms and log in. New apps have a
+  `.mcp.json` that starts it. In an existing app, copy the file from
+  `guides/coding-agents.md`; your code doesn't change.
+- **`forge bastion.audit` looks for common mistakes:** no CSRF protection, no
+  security headers, logins without a rate limit, weak cookies, forms without a
+  token, pages that fail or are too heavy. It exits with 1 on an error, so CI can
+  run it. See `guides/audit.md`.
+- `forge bastion.server` gives the app a random token, and the app answers
+  `/_bastion/dev/routes` for a local caller that has it. An app started any other
+  way, such as a release, has no such endpoint.
+- **New apps are safer by default.** Their `main` now runs
+  `SecurityHeaders.defaults`, `Session.load`, `CSRF.ensure_token` and
+  `CSRF.protect`. A production release needs the `SECRET_KEY_BASE` variable, at
+  least 64 characters long, and doesn't start without it. Existing apps don't
+  change.
+- **`forge bastion.server` keeps its state in `.march/dev/`.** `server.json` says
+  whether the app is compiling, running or failed, and on which port.
+  `server.log` has the compiler's and the app's output. Scripts and coding agents
+  can read them, and new apps get an `AGENTS.md` that explains how.
+- **`BastionServer.with_telemetry(handler)` emits request events.**
+  `["bastion", "request", "start"]` and `"stop"` were documented but never sent.
+  New apps use it. In an existing app, wrap the handler you pass to `start_plug`
+  and add `needs IO.Clock` to that module.
+- `Bastion.Telemetry.request_start` and `request_stop` no longer pass the whole
+  conn, which put cookies and tokens in front of every handler. Their metadata is
+  the method, the path and, on stop, the request ID.
+- Fixed: `forge bastion.routes` found no routes in a new app. It now reads
+  `Router.get`, `Router.action` and `Router.scope` calls, starting from
+  `lib/<app>.march`.
+- `Router.routes(router)` lists a router's methods and paths.
+- Fixed: `Bastion.Dev.request_timer` and `server_timing` always reported 0 ms.
+  They now wrap the plug they time: `Bastion.Dev.request_timer(handler)`, not
+  `conn |> Bastion.Dev.request_timer()`.
 - Depends on Depot 0.9.1, which builds with a March compiler that has the fix for
   march-language/march#1703. Depot 0.9.0 doesn't. No app code has to change, but
   an app that names Depot in its own `forge.toml` should move to 0.9.1 too.

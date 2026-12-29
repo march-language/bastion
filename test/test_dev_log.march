@@ -1,0 +1,143 @@
+-- Forge.DevLog: what `forge bastion.mcp` reads out of the dev server's log.
+mod TestDevLog do
+
+  needs IO.Clock, IO.Console, IO.FileRead, IO.FileWrite, IO.Mut, IO.NetConnect
+  needs IO.NetListen, IO.Process, IO.Random, IO.Spawn
+
+  import Forge.DevLog
+
+  -- As the dev server writes it: a warning, two errors, then the next start.
+  pfn sample() : List(String) do
+    String.split("""
+old line
+--> Change detected, restarting...
+-- WARNING: UNUSED ------- /app/lib/a.march
+
+Unused import. [unused_import]
+
+3 |   import B
+      ^^^^^^^^
+
+
+    fix, with a placeholder:
+
+-- TYPE MISMATCH -- /app/lib/page.march
+
+expected `Int` but got `String`. [type_mismatch]
+
+2 |   fn broken() : Int do "x" end
+                           ^^^
+
+
+-- NAMING ---- /app/lib/page.march
+
+I cannot find `nosuch`.
+
+
+-- HINT: REFINEMENT -- /app/lib/b.march
+
+not verified
+
+
+
+error: program exited with code 1
+--> The app stopped. Waiting for a change...
+[INFO] GET / {path=/, request_id=r1}
+[ERROR] boom {request_id=r2}
+plain line""", "\n")
+  end
+
+  describe "Forge.DevLog" do
+    test "starts at the last restart" do
+      let ls = Forge.DevLog.since_restart(sample())
+      assert !List.member(ls, "old line")
+      assert List.member(ls, "plain line")
+      assert Forge.DevLog.since_restart(["a", "b"]) == ["a", "b"]
+    end
+
+    test "finds the compiler's errors and nothing else" do
+      let text = String.join(Forge.DevLog.compile_errors(sample()), "\n")
+      assert String.starts_with(text, "-- TYPE MISMATCH -- /app/lib/page.march")
+      assert String.contains(text, "expected `Int`")
+      assert String.contains(text, "I cannot find `nosuch`")
+      assert !String.contains(text, "UNUSED")
+      assert !String.contains(text, "not verified")
+      assert !String.contains(text, "program exited")
+    end
+
+    test "leaves out warnings and hints, and counts them" do
+      let (kept, count) = Forge.DevLog.without_warnings(sample())
+      let text = String.join(kept, "\n")
+      assert count == 2
+      assert !String.contains(text, "unused_import")
+      assert !String.contains(text, "a placeholder")
+      assert String.contains(text, "TYPE MISMATCH")
+      assert String.contains(text, "error: program exited with code 1")
+      assert String.contains(text, "plain line")
+    end
+
+    test "filters by level and by text" do
+      assert Forge.DevLog.at_least(sample(), "warn") == ["[ERROR] boom {request_id=r2}"]
+      assert List.length(Forge.DevLog.at_least(sample(), "info")) == 2
+      assert Forge.DevLog.containing(sample(), "BOOM") == ["[ERROR] boom {request_id=r2}"]
+      assert !Forge.DevLog.is_level("loud")
+    end
+
+    test "leaves out lines that belong to another request" do
+      let ls = ["a {request_id=r1}", "b {request_id=r2}", "", "printed"]
+      assert Forge.DevLog.for_request(ls, "r1") == ["a {request_id=r1}", "printed"]
+    end
+
+    test "takes the last lines" do
+      assert Forge.DevLog.last(["a", "b", "c"], 2) == ["b", "c"]
+      assert Forge.DevLog.last(["a"], 5) == ["a"]
+    end
+  end
+
+  pfn redact(text : String) : String do
+    match Authority.must(Process.run("sh", ["-c", "printf '%s' \"$1\" | LC_ALL=C sed -E \"$2\"", "test",
+      text, Forge.DevLog.redact_script()])) do
+    Ok(r)  -> Process.stdout(r)
+    Err(e) -> e
+    end
+  end
+
+  describe "Forge.DevLog.redact_script" do
+    test "removes terminal colours" do
+      let esc = Option.unwrap_or(String.from_codepoint(27), "")
+      assert redact(esc ++ "[1;31mred" ++ esc ++ "[0m plain") == "red plain"
+    end
+
+    test "hides cookies and authorization to the end of the line" do
+      assert redact("Cookie: a=1; b=2") == "Cookie: [redacted]"
+      assert redact("set-cookie: s=1; Path=/") == "set-cookie: [redacted]"
+      assert redact("authorization: Basic abc") == "authorization: [redacted]"
+      assert redact("sent Bearer abc.def, ok") == "sent Bearer [redacted], ok"
+    end
+
+    test "hides every query parameter's value" do
+      assert redact("GET /a?email=me%40x.org&page=2 {id=7}") ==
+        "GET /a?email=[redacted]&page=[redacted] {id=7}"
+    end
+
+    test "hides the password in a URL" do
+      assert redact("postgres://me:p@ss@db:5432/app") == "postgres://me:[redacted]@db:5432/app"
+      assert redact("http://localhost:4000/a") == "http://localhost:4000/a"
+    end
+
+    test "hides values whose names look secret" do
+      assert redact("SECRET_KEY_BASE=abc next") == "SECRET_KEY_BASE=[redacted] next"
+      assert redact("{\"password\": \"a b\", \"n\": 1}") == "{\"password\": \"[redacted]\", \"n\": 1}"
+      assert redact("{\"token\":\"a\\\"b\"}") == "{\"token\":\"[redacted]\"}"
+      assert !String.contains(redact("sent {\\\"password\\\":\\\"hunter2\\\"}"), "hunter2")
+      assert redact("api_key = \"k\"") == "api_key = \"[redacted]\""
+      assert redact("{user=7, token=abc}") == "{user=7, token=[redacted]}"
+    end
+
+    test "leaves ordinary lines and March code alone" do
+      let same = ["[INFO] GET / {path=/, request_id=r1}", "2 |   fn f(token : String) : Int do",
+        "at 12:30:01", "3 |   if token == other do", "3 |   if token == \"a\" do", "4 |   let x = token", "a = b", ""]
+      assert List.map(same, fn l -> redact(l)) == same
+    end
+  end
+end

@@ -1,0 +1,175 @@
+-- Forge.DevLog — read .march/dev/server.log for `forge bastion.mcp`.
+--
+-- The log mixes three kinds of text: the compiler's messages, the app's output,
+-- and the dev server's own lines, which start with "--> ". The functions here
+-- take lines and return lines, so test/test_dev_log.march can check them.
+
+mod Forge.DevLog do
+
+  let restart_line = "--> Change detected, restarting..."
+
+  doc "The lines written since the dev server last restarted the app."
+  fn since_restart(ls : List(String)) : List(String) do
+    since_loop(ls, ls)
+  end
+
+  pfn since_loop(rest : List(String), keep : List(String)) : List(String) do
+    match rest do
+    Nil        -> keep
+    Cons(l, t) -> since_loop(t, if l == restart_line do t else keep end)
+    end
+  end
+
+  -- ── Compiler messages ─────────────────────────────────────────────────────
+
+  -- A message starts with "-- TYPE MISMATCH -- lib/page.march", or for the
+  -- milder ones "-- WARNING: UNUSED -- ..." and "-- HINT: ...". Extra dashes fill
+  -- the line up when the path is short. A message has blank lines inside. It ends
+  -- at the next message, or at a line that isn't indented after two blank ones.
+  type Kind = Problem | Mild | Neither
+
+  pfn heading(l : String) : Kind do
+    if !String.starts_with(l, "-- ") do Neither
+    else
+      match String.split_first(String.slice_bytes(l, 3, String.byte_size(l) - 3), " --") do
+      Some((title, _)) when title == String.to_uppercase(title) ->
+        if String.starts_with(title, "WARNING: ") || String.starts_with(title, "HINT: ") do Mild
+        else Problem end
+      _ -> Neither
+      end
+    end
+  end
+
+  pfn ends_message(l : String, blanks : Int) : Bool do
+    String.starts_with(l, "--> ") ||
+    (blanks >= 2 && !String.is_empty(l) && !String.starts_with(l, " "))
+  end
+
+  -- Each line with the kind of message it belongs to.
+  pfn kinds(ls : List(String), now : Kind, blanks : Int, acc : List((Kind, String))) : List((Kind, String)) do
+    match ls do
+    Nil -> List.reverse(acc)
+    Cons(l, rest) ->
+      let kind = match heading(l) do
+        Neither -> if ends_message(l, blanks) do Neither else now end
+        k     -> k
+      end
+      kinds(rest, kind, if String.is_empty(l) do blanks + 1 else 0 end, Cons((kind, l), acc))
+    end
+  end
+
+  doc "The compiler's error messages, without its warnings and hints."
+  fn compile_errors(ls : List(String)) : List(String) do
+    List.filter_map(kinds(ls, Neither, 0, []), fn pair ->
+      match pair do
+      (Problem, l) -> Some(l)
+      _            -> None
+      end)
+  end
+
+  doc "Everything but the compiler's warnings and hints, and how many of those there were."
+  fn without_warnings(ls : List(String)) : (List(String), Int) do
+    let kept = List.filter_map(kinds(ls, Neither, 0, []), fn pair ->
+      match pair do
+      (Mild, _) -> None
+      (_, l)    -> Some(l)
+      end)
+    (kept, List.length(List.filter(ls, fn l -> mild_heading(l))))
+  end
+
+  pfn mild_heading(l : String) : Bool do
+    match heading(l) do
+    Mild -> true
+    _    -> false
+    end
+  end
+
+  -- ── Filters ───────────────────────────────────────────────────────────────
+
+  pfn rank(level : String) : Int do
+    match level do
+    "debug" -> 0
+    "info"  -> 1
+    "warn"  -> 2
+    "error" -> 3
+    _       -> -1
+    end
+  end
+
+  doc "True for a level that `at_least` accepts."
+  fn is_level(level : String) : Bool do rank(level) >= 0 end
+
+  doc "The Logger lines at `level` or above: debug, info, warn or error."
+  fn at_least(ls : List(String), level : String) : List(String) do
+    List.filter(ls, fn l -> line_rank(l) >= rank(level))
+  end
+
+  pfn line_rank(l : String) : Int do
+    match String.split_first(l, "] ") do
+    Some((tag, _)) ->
+      if String.starts_with(tag, "[") do
+        rank(String.to_lowercase(String.slice_bytes(tag, 1, String.byte_size(tag) - 1)))
+      else -1 end
+    None -> -1
+    end
+  end
+
+  doc "The lines that contain `text`, in upper or lower case."
+  fn containing(ls : List(String), text : String) : List(String) do
+    let wanted = String.to_lowercase(text)
+    List.filter(ls, fn l -> String.contains(String.to_lowercase(l), wanted))
+  end
+
+  doc """
+  From the lines written while request `id` ran, those that aren't marked as
+  another request's.  A line without any request ID may still be another's.
+  """
+  fn for_request(ls : List(String), id : String) : List(String) do
+    List.filter(ls, fn l ->
+      !String.is_empty(l) && (String.contains(l, id) || !String.contains(l, "request_id=")))
+  end
+
+  doc "The last `n` lines."
+  fn last(ls : List(String), n : Int) : List(String) do
+    List.drop(ls, List.length(ls) - n)
+  end
+
+  -- ── Redaction ─────────────────────────────────────────────────────────────
+
+  doc """
+  A `sed -E` script that removes terminal colours, and replaces values that look
+  secret with `[redacted]`: cookies and `Authorization` headers, query parameters,
+  the password in a URL, and anything named like a password, token or key.  It goes
+  by names, so it can't recognise a secret that is printed on its own.
+
+  The log goes through it before March reads it. Doing the same in March takes
+  seconds, because forge tasks are interpreted.
+  """
+  fn redact_script() : String do
+    let escape = Option.unwrap_or(String.from_codepoint(27), "")
+    let words = String.join(List.map(["password", "passwd", "secret", "token", "apikey", "api_key",
+      "api-key", "private_key", "session", "credential", "csrf"], fn w -> any_case(w)), "|")
+    let word = "[A-Za-z0-9_.-]*"
+    let stop = " \"'&,;)}#"
+    String.join([
+      "s~" ++ escape ++ "\\[[0-9;]*[A-Za-z]~~g",
+      -- cookie: a=b; c=d
+      "s~(" ++ any_case("cookie") ++ "|" ++ any_case("authorization") ++ ")(\"? *[:=]).*~\\1\\2 [redacted]~",
+      "s~(" ++ any_case("bearer") ++ " )[^" ++ stop ++ "]+~\\1[redacted]~g",
+      -- postgres://user:password@host
+      "s~(://[^ \"'/:@]*:)[^ \"']*@~\\1[redacted]@~g",
+      -- ?page=2&sort=name
+      "s~([?&][^" ++ stop ++ "=?]+=)[^" ++ stop ++ "]+~\\1[redacted]~g",
+      -- API_TOKEN=abc, but not token == other
+      "s~((" ++ words ++ ")" ++ word ++ "=)[^=" ++ stop ++ "][^" ++ stop ++ "]*~\\1[redacted]~g",
+      -- "password": "abc" and password = "abc", also inside a JSON string
+      "s~((" ++ words ++ ")" ++ word ++ "\\\\?\"? *[:=] *\\\\?\")([^\"\\]|\\\\.)+~\\1[redacted]~g"
+    ], "\n")
+  end
+
+  -- "key" -> "[kK][eE][yY]". Not every sed can ignore case.
+  pfn any_case(w : String) : String do
+    String.join(List.map(String.split(w, ""), fn c -> "[" ++ c ++ String.to_uppercase(c) ++ "]"), "")
+  end
+
+end

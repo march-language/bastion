@@ -20,10 +20,39 @@ forge check
 forge test
 forge bastion.release --dockerfile
 
+# The audit has nothing to say about the code of a new app, and exits with 1 once
+# a form can be sent from another site.
+forge bastion.audit --code-only 2> "$work/audit.log" > "$work/audit" && grep -qx 'No problems found.' "$work/audit" || {
+  tail -n 40 "$work/audit.log" "$work/audit" >&2
+  exit 1
+}
+cp lib/ci_app.march "$work/ci_app.march"
+sed -e 's/CSRF\.protect/not_protected/' \
+  -e 's/^  pfn health(/  pfn not_protected(conn) do conn end\n\n&/' \
+  -e 's/^    |> Router\.get("\/health"/    |> Router.post("\/save", fn conn -> health(conn))\n&/' \
+  "$work/ci_app.march" > lib/ci_app.march
+code=0
+forge bastion.audit --code-only --json 2> "$work/audit.log" > "$work/audit" || code=$?
+if [ "$code" != 1 ] || ! grep -q '"rule":"no-csrf","severity":"error","place":"lib/ci_app.march:[0-9]*, CiApp.build_router"' "$work/audit"; then
+  echo "the audit missed an app without CSRF protection (exit $code)" >&2
+  tail -n 40 "$work/audit.log" "$work/audit" >&2
+  exit 1
+fi
+sed 's/^  pfn health(/  pfn broken() : Int do nosuch() end\n\n&/' "$work/ci_app.march" > lib/ci_app.march
+code=0
+forge bastion.audit --code-only > "$work/audit" 2> "$work/audit.log" || code=$?
+if [ "$code" != 2 ] || ! grep -A 5 "it can't be audited" "$work/audit.log" | grep -q nosuch; then
+  echo "the audit didn't say why it can't check a broken app (exit $code)" >&2
+  tail -n 40 "$work/audit.log" "$work/audit" >&2
+  exit 1
+fi
+cp "$work/ci_app.march" lib/ci_app.march
+echo "The audit passes a new app and fails one without CSRF protection"
+
 # Start from the packaged directory so the smoke test checks packaged assets.
 cd _build/release/ci_app
 test -f Dockerfile
-MARCH_ENV=production BASTION_HOST=127.0.0.1 PORT=4100 bin/ci_app > "$work/server.log" 2>&1 &
+SECRET_KEY_BASE=$(openssl rand -hex 64) MARCH_ENV=production BASTION_HOST=127.0.0.1 PORT=4100 bin/ci_app > "$work/server.log" 2>&1 &
 server=$!
 waited=0
 until curl -fsS -o "$work/health" http://127.0.0.1:4100/health 2>/dev/null; do
@@ -46,4 +75,36 @@ for marker in 'Idiomorph' 'data-march-island' '__bastionWasm = new WasmBridge'; 
     exit 1
   }
 done
+# The dev endpoint must not exist in a release, even for a caller with the token.
+# Without MARCH_ENV the app thinks it is in development, but it has no token.
+token=$(openssl rand -hex 32)
+no_dev_endpoint() {
+  code=$(curl -s -o "$work/dev" -w '%{http_code}' -H "Authorization: Bearer $token" "http://127.0.0.1:$1/_bastion/dev/routes")
+  if [ "$code" != 404 ]; then
+    echo "the release answered /_bastion/dev/routes with $code" >&2
+    exit 1
+  fi
+}
+no_dev_endpoint 4100
+kill "$server"; wait "$server" 2>/dev/null || true
+for env in "MARCH_ENV=production BASTION_DEV_TOKEN=$token" "SMOKE_TEST=1"; do
+  # shellcheck disable=SC2086  # each word is one variable
+  env -u MARCH_ENV -u BASTION_DEV_TOKEN $env SECRET_KEY_BASE="$(openssl rand -hex 64)" \
+    BASTION_HOST=127.0.0.1 PORT=4101 bin/ci_app > "$work/server.log" 2>&1 &
+  server=$!
+  waited=0
+  until curl -fsS -o /dev/null http://127.0.0.1:4101/health 2>/dev/null; do
+    waited=$((waited + 1))
+    if [ "$waited" -ge 90 ] || ! kill -0 "$server" 2>/dev/null; then
+      echo "the release did not start with ${env%%=*} (waited ${waited}s)" >&2
+      cat "$work/server.log" >&2
+      exit 1
+    fi
+    sleep 1
+  done
+  no_dev_endpoint 4101
+  kill "$server"; wait "$server" 2>/dev/null || true
+done
+server=
+echo "The release has no dev endpoint"
 echo "Release served /health, /css/app.css, and /_bastion/islands.js"

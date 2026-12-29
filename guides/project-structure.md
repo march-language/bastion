@@ -27,12 +27,14 @@ hello/
 ├── islands/                     components that run in the browser
 ├── test/hello_test.march
 ├── forge.toml                   the app's name and the libraries it uses
+├── AGENTS.md                    commands and common mistakes, for coding agents
+├── .mcp.json                    lets a coding agent see the running app
 └── .env.example                 variables you can set in production
 ```
 
 ## The files you'll edit first
 
-**`lib/hello.march`** is where the app starts. `build_router` lists the routes, and `main` starts the server. In between, `main` passes each request through a few steps: the counter's connection, static files, request IDs and logging, then your routes. [Request lifecycle](request-lifecycle.md) explains how that works.
+**`lib/hello.march`** is where the app starts. `build_router` lists the routes, and `main` starts the server. In between, `main` passes each request through a few steps: security headers, the counter's connection, static files, request IDs, logging and form protection, then your routes. [Request lifecycle](request-lifecycle.md) explains how that works.
 
 **`lib/page_controller.march`** holds the functions that build pages, and the `layout` they share. As the app grows, add a controller for each area, such as `message_controller.march`.
 
@@ -51,6 +53,8 @@ The `MARCH_ENV` variable chooses the settings file:
 | `prod` or `production` | `config/prod.march` | the `PORT` variable, or 4000 |
 
 Apart from the port, development settings are plain values in `dev.march`, so edit the file to change them. Read a setting with a function call, such as `Config.port()`.
+
+`secret_key_base` signs the session cookie. `dev.march` has a random one, made for your app. In production, set the `SECRET_KEY_BASE` variable to at least 64 random characters, for example from `openssl rand -hex 64`. Without it the app stops with an error when it starts, because anyone who guesses the secret can sign in as someone else.
 
 ## The database is optional
 

@@ -1052,7 +1052,7 @@ fn run() do
   println("")
   println("   In controllers, read the current user with Auth.current_user(conn).")
   println("")
-  println("3. Load the session and check form tokens before your router runs:")
+  println("3. Load the session and check form tokens before your router runs (a new app's main already does):")
   println("")
   println("     let conn = Bastion.Session.load(conn, secret_key_base)")
   println("     let conn = CSRF.ensure_token(conn)")

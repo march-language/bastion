@@ -10,6 +10,7 @@ mod Forge.Scaffold do
   needs IO.FileRead
   needs IO.FileWrite
   needs IO.Process
+  needs IO.Random
 
 -- ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -41,8 +42,8 @@ end
 -- ── Templates ────────────────────────────────────────────────────────────────
 
 -- The bastion release new apps depend on: this one. Keep it in step with
--- forge.toml's version (CI checks).
-pfn bastion_version() do "0.10.0" end
+doc "The version of Bastion these tasks belong to: forge.toml's (CI checks)."
+fn bastion_version() : String do "0.10.0" end
 
 pfn forge_toml(name) do
   "[package]\nname = \"" ++ name ++ "\"\nversion = \"0.1.0\"\ntype = \"app\"\ndescription = \"\"\nauthor = \"\"\n\n[deps]\nbastion = \"" ++ bastion_version() ++ "\"\n"
@@ -51,6 +52,7 @@ end
 pfn main_source(pascal) do
   "mod " ++ pascal ++ " do\n"
   ++ "\n"
+  ++ "  needs IO.Clock\n"
   ++ "  needs IO.Console\n"
   ++ "  needs IO.NetListen\n"
   ++ "  needs IO.Mut\n"
@@ -68,6 +70,9 @@ pfn main_source(pascal) do
   ++ "  import IslandSocket\n"
   ++ "  import IslandAssets\n"
   ++ "  import Static\n"
+  ++ "  import SecurityHeaders\n"
+  ++ "  import Bastion.Session\n"
+  ++ "  import CSRF\n"
   ++ "  import PageController\n"
   ++ "  import Counter\n"
   ++ "\n"
@@ -101,9 +106,10 @@ pfn main_source(pascal) do
   ++ "    let island_ws     = IslandSocket.plug(IslandSocket.default_config(), registry)\n"
   ++ "    let island_assets = IslandAssets.plug(IslandAssets.default_config())\n"
   ++ "    let static_files  = Static.serve(\"priv/static\")\n"
+  ++ "    let secret        = Config.secret_key_base()\n"
   ++ "\n"
   ++ "    let handler = fn conn -> do\n"
-  ++ "      let c = island_ws(conn)\n"
+  ++ "      let c = island_ws(SecurityHeaders.defaults(conn))\n"
   ++ "      match HttpServer.halted(c) do\n"
   ++ "      true -> c\n"
   ++ "      false -> do\n"
@@ -120,6 +126,9 @@ pfn main_source(pascal) do
   ++ "            let c = Middleware.logger(c)\n"
   ++ "            -- CORS is not enabled by default; configure an explicit origin\n"
   ++ "            -- allowlist instead:  let c = Middleware.cors([\"https://example.com\"])(c)\n"
+  ++ "            -- Read the session, then refuse a form sent without its token.\n"
+  ++ "            let c = Bastion.Session.load(c, secret)\n"
+  ++ "            let c = CSRF.protect(CSRF.ensure_token(c))\n"
   ++ "            match HttpServer.halted(c) do\n"
   ++ "            true  -> c\n"
   ++ "            false -> plug(c)\n"
@@ -131,6 +140,9 @@ pfn main_source(pascal) do
   ++ "      end\n"
   ++ "      end\n"
   ++ "    end\n"
+  ++ "\n"
+  ++ "    -- Emits a telemetry event for each request, with its status and duration.\n"
+  ++ "    let handler = BastionServer.with_telemetry(handler)\n"
   ++ "\n"
   ++ "    let port = Config.port()\n"
   ++ "    println(\"" ++ pascal ++ " listening on http://localhost:\" ++ int_to_string(port))\n"
@@ -304,6 +316,9 @@ pfn config_main() do
   ++ "  fn db_pool_min()  : Int    do match e() do \"prod\" -> Config.Prod.db_pool_min  | \"test\" -> Config.Test.db_pool_min  | _ -> Config.Dev.db_pool_min  end end\n"
   ++ "  fn db_pool_max()  : Int    do match e() do \"prod\" -> Config.Prod.db_pool_max  | \"test\" -> Config.Test.db_pool_max  | _ -> Config.Dev.db_pool_max  end end\n"
   ++ "\n"
+  ++ "  -- Signs the session cookie. Anyone who has it can forge a session.\n"
+  ++ "  fn secret_key_base() : String do match e() do \"prod\" -> Config.Prod.secret_key_base() | \"test\" -> Config.Test.secret_key_base | _ -> Config.Dev.secret_key_base end end\n"
+  ++ "\n"
   ++ "  -- This module shadows the stdlib's `Config`, which bastion calls by name (its\n"
   ++ "  -- session cookie asks `Config.is_prod()`), so it keeps that signature.\n"
   ++ "  fn is_prod() : Result(Bool, CapError) do Ok(e() == \"prod\") end\n"
@@ -311,7 +326,7 @@ pfn config_main() do
   ++ "end\n"
 end
 
-pfn config_dev(name) do
+pfn config_dev(name, secret) do
   "mod Config.Dev do\n"
   ++ "  needs IO.Process\n"
   ++ "  let port         : Int    = match Authority.must(Process.env(\"PORT\")) do Some(p) -> (match string_to_int(p) do Some(n) -> n | None -> 4000 end) | None -> 4000 end\n"
@@ -326,6 +341,8 @@ pfn config_dev(name) do
   ++ "  let db_password  : String = \"\"\n"
   ++ "  let db_pool_min  : Int    = 2\n"
   ++ "  let db_pool_max  : Int    = 10\n"
+  ++ "  -- For development only. Production reads SECRET_KEY_BASE instead.\n"
+  ++ "  let secret_key_base : String = \"" ++ secret ++ "\"\n"
   ++ "end\n"
 end
 
@@ -343,6 +360,7 @@ pfn config_test(name) do
   ++ "  let db_password  : String = \"\"\n"
   ++ "  let db_pool_min  : Int    = 1\n"
   ++ "  let db_pool_max  : Int    = 5\n"
+  ++ "  let secret_key_base : String = \"" ++ String.repeat("test-only-secret", 4) ++ "\"\n"
   ++ "end\n"
 end
 
@@ -361,6 +379,14 @@ pfn config_prod() do
   ++ "  let db_password  : String = Authority.must(Env.get(\"DB_PASSWORD\", \"\"))\n"
   ++ "  let db_pool_min  : Int    = match Authority.must(Process.env(\"DB_POOL_MIN\")) do Some(p) -> (match string_to_int(p) do Some(n) -> n | None -> 5 end) | None -> 5 end\n"
   ++ "  let db_pool_max  : Int    = match Authority.must(Process.env(\"DB_POOL_MAX\")) do Some(p) -> (match string_to_int(p) do Some(n) -> n | None -> 20 end) | None -> 20 end\n"
+  ++ "\n"
+  ++ "  -- The app must not start with a missing or guessable secret.\n"
+  ++ "  fn secret_key_base() : String do\n"
+  ++ "    let secret = Authority.must(Env.get(\"SECRET_KEY_BASE\", \"\"))\n"
+  ++ "    if String.byte_size(secret) < 64 do\n"
+  ++ "      panic(\"Set SECRET_KEY_BASE to at least 64 random characters, for example from: openssl rand -hex 64\")\n"
+  ++ "    else secret end\n"
+  ++ "  end\n"
   ++ "end\n"
 end
 
@@ -451,6 +477,10 @@ pfn env_example(name) do
   ++ "\n"
   ++ "MARCH_ENV=dev\n"
   ++ "PORT=4000\n"
+  ++ "\n"
+  ++ "# Signs the session cookie. Required in production, at least 64 characters.\n"
+  ++ "# Make one with: openssl rand -hex 64\n"
+  ++ "SECRET_KEY_BASE=\n"
   ++ "\n"
   ++ "# Logging\n"
   ++ "LOG_LEVEL=debug\n"
@@ -580,8 +610,59 @@ pfn readme(name, pascal) do
   "```bash\n" ++
   "forge bastion.release\n" ++
   "cd _build/release/" ++ name ++ "\n" ++
+  "export SECRET_KEY_BASE=$(openssl rand -hex 64)   # keep it: a new one signs everyone out\n" ++
   "MARCH_ENV=production ./bin/" ++ name ++ "\n" ++
   "```\n"
+end
+
+-- What a coding agent needs to know that the code doesn't show.
+-- Clients that read it ask the developer before they start the server.
+pfn mcp_json() do
+  "{\n  \"mcpServers\": {\n    \"bastion\": {\n      \"command\": \"forge\",\n      \"args\": [\"bastion.mcp\"]\n    }\n  }\n}\n"
+end
+
+pfn agents_md(name, pascal) do
+  "# " ++ pascal ++ "\n\n" ++
+  "A web app written in [March](https://march-lang.org) with the Bastion framework.\n\n" ++
+  "## Commands\n\n" ++
+  "| Command | What it does |\n" ++
+  "|---|---|\n" ++
+  "| `forge check` | Typecheck in a few seconds. Run it after every edit |\n" ++
+  "| `forge test` | Run the tests in `test/` |\n" ++
+  "| `forge bastion.server` | Run the app on port 4000 and restart it when a file changes. `forge bastion.server 4001` uses another port |\n" ++
+  "| `forge bastion.routes` | List the routes |\n" ++
+  "| `forge search \"name\"` | Find a function, type or module, with its signature |\n" ++
+  "| `forge bastion.gen.*` | Write a handler, island, channel, schema, context, migration or login pages |\n\n" ++
+  "## See what the running app is doing\n\n" ++
+  "While `forge bastion.server` runs, it keeps two files. Read them instead of starting a second server.\n\n" ++
+  "- `.march/dev/server.json`: `state` is `compiling`, `running` or `failed`. `build` goes up by one " ++
+  "with each restart. `app.port` is the port, once the app is up. No file means no server.\n" ++
+  "- `.march/dev/server.log`: compiler errors and the app's output. The last lines are the newest.\n\n" ++
+  "`.mcp.json` starts `forge bastion.mcp`, which gives an agent the same as tools: `status`, `logs`, " ++
+  "`routes`, `request` and `audit`. Prefer them if you have them.\n\n" ++
+  "After an edit, wait until `build` has gone up and `state` is no longer `compiling`. If it is `failed`, the reason is in the log.\n\n" ++
+  "## Where things are\n\n" ++
+  "- `lib/" ++ name ++ ".march`: the routes (`build_router`), and the steps each request goes through (`main`)\n" ++
+  "- `lib/page_controller.march`: the pages and their shared `layout`\n" ++
+  "- `config/`: settings for each environment, chosen by `MARCH_ENV`\n" ++
+  "- `priv/static/`: files anyone can download. Never put anything private there\n\n" ++
+  "## Common mistakes in March\n\n" ++
+  "- `if` needs `do` and an `else`: `if x > 0 do x else 0 end`. There is no `then`.\n" ++
+  "- Lambdas use an arrow: `fn x -> x + 1`. With no arguments: `fn () -> 42`.\n" ++
+  "- `fn` is public and `pfn` is private. There is no `pub`, and no `return`: the last expression is the result.\n" ++
+  "- Values don't change. `HttpServer.put_resp_header(conn, name, value)` returns a new `conn`; use that one.\n" ++
+  "- A module that does IO, or calls one that does, declares it: `needs IO.FileRead`. `forge check` names the missing one.\n" ++
+  "- Modules are found by file name, so names must be unique in all of `lib/`.\n\n" ++
+  "## Common mistakes in Bastion\n\n" ++
+  "- Routes match from top to bottom. Put `/posts/new` above `/posts/:id`.\n" ++
+  "- `Router.get` takes a function that returns a `Conn`. For one that returns `Controller.ActionResult`, use `Router.action(:get, ...)`.\n" ++
+  "- A `<form method=\"post\">` in `~H` gets its CSRF token from a variable named `conn`. " ++
+  "Pass `conn` to the function that renders the form, or every submission gets a 403.\n" ++
+  "- `~H` escapes a `String` and inserts an `IOList` as HTML. Keep it that way for anything a user typed.\n" ++
+  "- Pass user input to SQL as parameters (`$1`), never with `++`.\n" ++
+  "- `SecurityHeaders.defaults` makes browsers refuse images, scripts and fonts from other sites " ++
+  "unless those sites allow it. Serve them from `priv/static/`.\n" ++
+  "- Keep `SecurityHeaders.defaults`, `Session.load` and `CSRF.protect` in `main`. Don't remove them to make a request work.\n"
 end
 
 -- ── Scaffold ─────────────────────────────────────────────────────────────────
@@ -611,13 +692,15 @@ fn scaffold(name) do
     write(".gitignore", gitignore())
     write(".env.example", env_example(name))
     write("README.md", readme(name, pascal))
+    write("AGENTS.md", agents_md(name, pascal))
+    write(".mcp.json", mcp_json())
     write("lib/" ++ name ++ ".march", main_source(pascal))
     write("lib/" ++ name ++ "/application.march", application_source(pascal))
     write("lib/" ++ name ++ "/repo.march", repo_source(pascal, name))
     write("lib/page_controller.march", page_controller_source(pascal))
     write("lib/counter.march", counter_island_source())
     write("config/config.march", config_main())
-    write("config/dev.march", config_dev(name))
+    write("config/dev.march", config_dev(name, Authority.must(Crypto.random_hex(32))))
     write("config/test.march", config_test(name))
     write("config/prod.march", config_prod())
     write("priv/static/css/app.css", app_css())

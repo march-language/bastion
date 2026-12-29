@@ -1,5 +1,6 @@
 mod Hello do
 
+  needs IO.Clock
   needs IO.Console
   needs IO.NetListen
   needs IO.Mut
@@ -17,6 +18,9 @@ mod Hello do
   import IslandSocket
   import IslandAssets
   import Static
+  import SecurityHeaders
+  import Bastion.Session
+  import CSRF
   import PageController
   import Counter
 
@@ -51,9 +55,10 @@ mod Hello do
     let island_ws     = IslandSocket.plug(IslandSocket.default_config(), registry)
     let island_assets = IslandAssets.plug(IslandAssets.default_config())
     let static_files  = Static.serve("priv/static")
+    let secret        = Config.secret_key_base()
 
     let handler = fn conn -> do
-      let c = island_ws(conn)
+      let c = island_ws(SecurityHeaders.defaults(conn))
       match HttpServer.halted(c) do
       true -> c
       false -> do
@@ -70,6 +75,9 @@ mod Hello do
             let c = Middleware.logger(c)
             -- CORS is not enabled by default; configure an explicit origin
             -- allowlist instead:  let c = Middleware.cors(["https://example.com"])(c)
+            -- Read the session, then refuse a form sent without its token.
+            let c = Bastion.Session.load(c, secret)
+            let c = CSRF.protect(CSRF.ensure_token(c))
             match HttpServer.halted(c) do
             true  -> c
             false -> plug(c)
@@ -81,6 +89,9 @@ mod Hello do
       end
       end
     end
+
+    -- Emits a telemetry event for each request, with its status and duration.
+    let handler = BastionServer.with_telemetry(handler)
 
     let port = Config.port()
     println("Hello listening on http://localhost:" ++ int_to_string(port))

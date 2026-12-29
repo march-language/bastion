@@ -91,6 +91,8 @@ Routes brought in with `scope` keep the fallback of the router they were defined
 
 Save the module as `lib/message_routes.march`. In `lib/hello.march`, add `import MessageRoutes`, then add this step to the end of `build_router`: `|> Router.scope("", MessageRoutes.router())`. Open <http://localhost:4000/messages/42>. The JSON router, `api_router`, isn't part of this step.
 
+To see every route in your app, run `forge bastion.routes`. It reads your source, so it only finds paths written as plain strings. In code, `Router.routes(router)` returns the list as `(method, path)` pairs.
+
 ## Common mistakes
 
 - **A general route above a specific one.** `/:id` also matches `/new`, so put `/new` first.

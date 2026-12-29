@@ -1,0 +1,109 @@
+-- Forge.RouteSource finds the routes `forge bastion.routes` prints. The source
+-- below has the shapes a new app and the routing guide use.
+mod TestRouteSource do
+
+  import Forge.RouteSource
+
+  pfn found(roots : List(String), others : List(String)) : List(String) do
+    List.map(Forge.RouteSource.routes(roots, others), fn r ->
+      r.method_str ++ " " ++ r.path ++ " " ++ r.handler)
+  end
+
+  pfn src(lines : List(String)) : String do String.join(lines, "\n") end
+
+  describe "routes" do
+    test "reads the router of a new app" do
+      assert found([src([
+        "mod Hello do",
+        "  import Router",
+        "  pfn build_router() : Router do",
+        "    Router.new()",
+        "    |> Router.action(:get, \"/\",      fn conn -> PageController.home(conn))",
+        "    |> Router.get(\"/health\", fn conn -> health(conn))",
+        "    |> Router.post(\"/notes/:id\", save)",
+        "  end",
+        "  fn main() do",
+        "    let plug = Router.to_plug(build_router())",
+        "  end",
+        "end"])], [])
+        == ["GET / PageController.home", "GET /health health", "POST /notes/:id save"]
+    end
+
+    test "reads calls without a pipe, and handlers on several lines" do
+      assert found([src([
+        "mod Hello do",
+        "  fn router() do",
+        "    let r = Router.new()",
+        "    Router.action(Router.get(r, \"/a\", fn conn -> a(conn, \"x, y)\")),",
+        "      :delete, \"/b\", fn conn -> do",
+        "        let c = conn",
+        "        b(c)",
+        "      end)",
+        "  end",
+        "end"])], []) == ["GET /a a", "DELETE /b (inline)"]
+    end
+
+    test "follows a scope into another module, once" do
+      let main_src = src([
+        "mod Hello do",
+        "  alias Hello.Admin as Admin",
+        "  pfn build_router() do",
+        "    Router.new()",
+        "    |> Router.get(\"/\", fn conn -> home(conn))",
+        "    |> Router.scope(\"/admin\", Admin.router())",
+        "    |> Router.scope(\"/api\", api_router())",
+        "  end",
+        "  pfn api_router() do",
+        "    Router.new() |> Router.get(\"/\", fn conn -> index(conn))",
+        "  end",
+        "end"])
+      let admin = src([
+        "mod Hello.Admin do",
+        "  fn router() do",
+        "    Router.new() |> Router.scope(\"/users\", users())",
+        "  end",
+        "  pfn users() do",
+        "    let one : Router = Router.new() |> Router.get(\"/\", fn conn -> show(conn))",
+        "    Router.new() |> Router.scope(\"/:id\", one)",
+        "  end",
+        "end"])
+      assert found([main_src], [admin])
+        == ["GET / home", "GET /admin/users/:id show", "GET /api index"]
+    end
+
+    test "follows a scope into a let, or a router written in place" do
+      assert found([src([
+        "mod Hello do",
+        "  fn main() do",
+        "    let api = Router.new() |> Router.get(\"/ping\", ping)",
+        "    Router.new()",
+        "    |> Router.scope(\"/api\", api)",
+        "    |> Router.scope(\"/in\", Router.new() |> Router.put(\"/place\", put_it))",
+        "  end",
+        "end"])], []) == ["GET /api/ping ping", "PUT /in/place put_it"]
+    end
+
+    test "ignores comments, docstrings and other modules" do
+      assert found([src([
+        "mod Hello do",
+        "  doc \"\"\"",
+        "      Router.get(\"/doc\", f)",
+        "  \"\"\"",
+        "  fn router() do",
+        "    -- |> Router.get(\"/old\", old)",
+        "    AdminRouter.get(\"/admin\", f)",
+        "    Router.new() |> Router.get(\"/a--b\", f)  -- Router.get(\"/c\", f)",
+        "  end",
+        "end"])], []) == ["GET /a--b f"]
+    end
+
+    test "stops when two routers scope each other" do
+      let cyclic = src([
+        "mod Hello do",
+        "  fn top() do Router.new() |> Router.scope(\"/a\", a()) end",
+        "  fn a() do Router.new() |> Router.get(\"/x\", f) |> Router.scope(\"/a\", a()) end",
+        "end"])
+      assert List.member(found([cyclic], []), "GET /a/x f")
+    end
+  end
+end
