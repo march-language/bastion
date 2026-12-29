@@ -122,7 +122,7 @@ A fuller, runnable version — scopes, path/query params, JSON bodies, static
 files, and a 404 fallback — lives in
 [`examples/blog.march`](examples/blog.march).
 
-### HTTPS and HTTP/2
+### HTTPS, HTTP/2 and HTTP/3
 
 Turn on TLS, HTTP/2 and a redirect from plain HTTP in the options; handlers
 and middleware don't change:
@@ -146,7 +146,10 @@ BastionServer.start_plug(plug, opts)
   requests at once, so a per-connection guess undercounts.
 - **Bundling matters less.** With many requests sharing one connection, a
   page that loads a dozen small assets costs about what one bundle did.
-- TLS and HTTP/2 need a compiled build (`forge build`); the development
+- **HTTP/3 is one more line,** `|> Bastion.with_http3()`, on a machine with
+  OpenSSL 3.5. Browsers move to it by themselves. See
+  [the guide](guides/https.md) for the firewall and port rules.
+- TLS, HTTP/2 and HTTP/3 need a compiled build (`forge build`); the development
   server is plain HTTP/1.1.
 
 ### Request & response helpers

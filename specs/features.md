@@ -36,7 +36,7 @@ These features have corresponding code in `lib/` and are usable today (within th
 | Response compression | `compression.march` | `Bastion.Compression.wrap/1`, `wrap_with/2` + `CompressionConfig`: brotli or gzip by `Accept-Encoding`, size threshold, `compressible` types, `Vary`, weak ETag; skips `no-transform`, 206 and already-encoded responses. Wraps the answering plug, since a sent conn is final |
 | Typed middleware | `typed_middleware.march` | Phantom-typed pipeline enforcing plug order at compile time: `wrap`/`unwrap`, `parse_body`, `load_session`, `load_current_user`, `require_auth`/`authenticated`, `with_db`, request-kind predicates, `web_pipeline`/`full_pipeline` |
 | Error views | `error_view.march`, `fallback_controller.march` | `ErrorView.render`/`render_default`/`status_text`/`default_message`; `FallbackController.call`/`call_json`/`new` (HTML or JSON error dispatch) |
-| Framework entry + server | `bastion.march`, `bastion_server.march` | `Opts` + `default_opts`/`with_port`/`with_max_connections`/`with_idle_timeout`; `BastionServer.start`/`start_plug`/`spawn_n`/`wait_for`; after-send hook dispatch (`session_commit`, `pool_checkin`). No process-supervisor tree |
+| Framework entry + server | `bastion.march`, `bastion_server.march` | `Opts` + `default_opts`/`with_port`/`with_max_connections`/`with_idle_timeout`; `with_tls`/`with_http2`/`with_http3`/`with_https_redirect` (HTTP/3 links QUIC only in apps that call it, and needs OpenSSL 3.5); `BastionServer.start`/`start_plug`/`spawn_n`/`wait_for`; after-send hook dispatch (`session_commit`, `pool_checkin`). No process-supervisor tree |
 
 ### Views & assets
 

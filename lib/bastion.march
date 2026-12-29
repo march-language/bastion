@@ -19,6 +19,7 @@
 mod Bastion do
   needs IO.FileRead
   needs IO.FileWrite
+  needs IO.NetListen
   needs IO.Process
 
   needs IO.Console
@@ -50,92 +51,98 @@ mod Bastion do
   --                     by then.
   --   transport       — TLS and protocol settings (`ServerTransport`): plain
   --                     HTTP/1.1 by default. Set with `with_tls`,
-  --                     `with_http2` and `with_https_redirect`.
+  --                     `with_http2`, `with_http3` and `with_https_redirect`.
   type Opts = Opts(Int, Int, Int, Int, Int, Int, ServerTransport)
 
   -- How the server's port is served: the TLS certificate and key files
-  -- (None: plain HTTP), whether it also speaks HTTP/2, and a plain-HTTP port
-  -- that redirects every request to it (None: no such port).  HTTP/2 is
-  -- always offered beside HTTP/1.1, never alone, so WebSocket upgrades
-  -- (channels, islands, dev live reload), which need HTTP/1.1, keep working.
-  type ServerTransport = ServerTransport(Option((String, String)), Bool, Option(Int))
+  -- (None: plain HTTP), whether it also speaks HTTP/2, a plain-HTTP port
+  -- that redirects every request to it (None: no such port), and the call that
+  -- turns HTTP/3 on (None: off).  HTTP/2 and HTTP/3 are always offered beside
+  -- HTTP/1.1, never alone, so WebSocket upgrades (channels, islands, dev live
+  -- reload), which need HTTP/1.1, keep working.
+  --
+  -- HTTP/3 is a function and not a Bool because a program that can reach
+  -- `HttpServer.http3` links QUIC and needs OpenSSL 3.5 to compile. Only
+  -- `with_http3` names it, so apps that don't call that need neither.
+  type ServerTransport = ServerTransport(Option((String, String)), Bool, Option(Int),
+    Option(HttpServer.Server -> HttpServer.Server))
 
   doc "Returns a default Opts with the given port, 1000 max connections, 60s idle timeout, 10000 max WebSocket connections, the default broadcast worker cap and the default PubSub shard count."
   fn default_opts(port : Int) : Opts do
     Opts(port, 1000, 60, 10000, Bastion.PubSub.builtin_default_max_workers(), Bastion.PubSub.builtin_default_shards(),
-      ServerTransport(None, false, None))
+      ServerTransport(None, false, None, None))
   end
 
   doc "Returns the port from an Opts value."
-  fn opts_port(opts : Opts) : Int do
+  fn opts_port(opts : Opts needs c) : Int do
     match opts do
     Opts(port, _, _, _, _, _, _) -> port
     end
   end
 
   doc "Alias for opts_port. Returns the port from an Opts value."
-  fn port(opts : Opts) : Int do
+  fn port(opts : Opts needs c) : Int do
     opts_port(opts)
   end
 
   doc "Returns a new Opts with the port replaced."
-  fn with_port(opts : Opts, port : Int) : Opts do
+  fn with_port(opts : Opts needs c, port : Int) : (Opts needs c) do
     match opts do
     Opts(_, mc, it, mw, bw, sh, tp) -> Opts(port, mc, it, mw, bw, sh, tp)
     end
   end
 
   doc "Returns a new Opts with max_connections replaced."
-  fn with_max_connections(opts : Opts, n : Int) : Opts do
+  fn with_max_connections(opts : Opts needs c, n : Int) : (Opts needs c) do
     match opts do
     Opts(port, _, it, mw, bw, sh, tp) -> Opts(port, n, it, mw, bw, sh, tp)
     end
   end
 
   doc "Returns a new Opts with idle_timeout (in seconds) replaced."
-  fn with_idle_timeout(opts : Opts, secs : Int) : Opts do
+  fn with_idle_timeout(opts : Opts needs c, secs : Int) : (Opts needs c) do
     match opts do
     Opts(port, mc, _, mw, bw, sh, tp) -> Opts(port, mc, secs, mw, bw, sh, tp)
     end
   end
 
   doc "Returns the max_ws_connections limit from an Opts value."
-  fn opts_max_ws_connections(opts : Opts) : {Int | _ > 0} do
+  fn opts_max_ws_connections(opts : Opts needs c) : {Int | _ > 0} do
     match opts do
     Opts(_, _, _, n, _, _, _) -> if n > 0 do n else 10000 end
     end
   end
 
   doc "Returns a new Opts with max_ws_connections replaced."
-  fn with_max_ws_connections(opts : Opts, n : {Int | _ > 0}) : Opts do
+  fn with_max_ws_connections(opts : Opts needs c, n : {Int | _ > 0}) : (Opts needs c) do
     match opts do
     Opts(port, mc, it, _, bw, sh, tp) -> Opts(port, mc, it, n, bw, sh, tp)
     end
   end
 
   doc "Returns the cap on parallel PubSub broadcast workers from an Opts value."
-  fn opts_max_broadcast_workers(opts : Opts) : {Int | _ > 0} do
+  fn opts_max_broadcast_workers(opts : Opts needs c) : {Int | _ > 0} do
     match opts do
     Opts(_, _, _, _, n, _, _) -> if n > 0 do n else Bastion.PubSub.builtin_default_max_workers() end
     end
   end
 
   doc "Returns a new Opts with the cap on parallel PubSub broadcast workers replaced."
-  fn with_max_broadcast_workers(opts : Opts, n : {Int | _ > 0}) : Opts do
+  fn with_max_broadcast_workers(opts : Opts needs c, n : {Int | _ > 0}) : (Opts needs c) do
     match opts do
     Opts(port, mc, it, mw, _, sh, tp) -> Opts(port, mc, it, mw, n, sh, tp)
     end
   end
 
   doc "Returns the PubSub shard count from an Opts value."
-  fn opts_pubsub_shards(opts : Opts) : {Int | _ > 0} do
+  fn opts_pubsub_shards(opts : Opts needs c) : {Int | _ > 0} do
     match opts do
     Opts(_, _, _, _, _, n, _) -> if n > 0 do n else Bastion.PubSub.builtin_default_shards() end
     end
   end
 
   doc "Returns a new Opts with the PubSub shard count replaced.  S is process-wide and frozen by the first subscribe; BastionServer applies a non-default `n` at startup, before any subscribe."
-  fn with_pubsub_shards(opts : Opts, n : {Int | _ > 0}) : Opts do
+  fn with_pubsub_shards(opts : Opts needs c, n : {Int | _ > 0}) : (Opts needs c) do
     match opts do
     Opts(port, mc, it, mw, bw, _, tp) -> Opts(port, mc, it, mw, bw, n, tp)
     end
@@ -153,10 +160,10 @@ mod Bastion do
                           "/etc/letsencrypt/live/example.com/privkey.pem")
       |> Bastion.with_http2()
   """
-  fn with_tls(opts : Opts, cert_path : String, key_path : String) : Opts do
+  fn with_tls(opts : Opts needs c, cert_path : String, key_path : String) : (Opts needs c) do
     match opts do
-    Opts(port, mc, it, mw, bw, sh, ServerTransport(_, h2, rp)) ->
-      Opts(port, mc, it, mw, bw, sh, ServerTransport(Some((cert_path, key_path)), h2, rp))
+    Opts(port, mc, it, mw, bw, sh, ServerTransport(_, h2, rp, h3)) ->
+      Opts(port, mc, it, mw, bw, sh, ServerTransport(Some((cert_path, key_path)), h2, rp, h3))
     end
   end
 
@@ -171,10 +178,44 @@ mod Bastion do
   One HTTP/2 connection carries many requests at once, so size rate limits
   per request (`RateLimit`), not per connection.
   """
-  fn with_http2(opts : Opts) : Opts do
+  fn with_http2(opts : Opts needs c) : (Opts needs c) do
     match opts do
-    Opts(port, mc, it, mw, bw, sh, ServerTransport(t, _, rp)) ->
-      Opts(port, mc, it, mw, bw, sh, ServerTransport(t, true, rp))
+    Opts(port, mc, it, mw, bw, sh, ServerTransport(t, _, rp, h3)) ->
+      Opts(port, mc, it, mw, bw, sh, ServerTransport(t, true, rp, h3))
+    end
+  end
+
+  doc """
+  Also serve HTTP/3, over UDP on the same port number. Use it with `with_tls`:
+  the server does not start without a certificate. Add `with_http2` too, for
+  browsers and networks that can't use UDP. Handlers and middleware are
+  unchanged.
+
+  A browser's first request uses HTTP/1.1 or HTTP/2. The answer carries an
+  `Alt-Svc` header, and the browser then moves to HTTP/3 by itself. WebSockets
+  (channels, islands) stay on HTTP/1.1.
+
+  Three things have to be true, or browsers stay on HTTP/2:
+
+  - The firewall lets UDP through on the port, not only TCP.
+  - Browsers reach the server on the port in `opts`. If something maps another
+    port to it, set the `alt-svc` response header yourself.
+  - No proxy or CDN in front of the server ends the TLS connection.
+
+  An app that calls this needs OpenSSL 3.5 or later, both where it is compiled
+  and where it runs, and a compiled build (`forge build`).
+
+  ## Examples
+
+      Bastion.default_opts(443)
+      |> Bastion.with_tls(cert, key)
+      |> Bastion.with_http2()
+      |> Bastion.with_http3()
+  """
+  fn with_http3(opts : Opts needs c) : (Opts needs (c, IO.NetListen)) do
+    match opts do
+    Opts(port, mc, it, mw, bw, sh, ServerTransport(t, h2, rp, _)) ->
+      Opts(port, mc, it, mw, bw, sh, ServerTransport(t, h2, rp, Some(fn server -> HttpServer.http3(server))))
     end
   end
 
@@ -189,31 +230,38 @@ mod Bastion do
       |> Bastion.with_tls(cert, key)
       |> Bastion.with_https_redirect(80)
   """
-  fn with_https_redirect(opts : Opts, http_port : Int) : Opts do
+  fn with_https_redirect(opts : Opts needs c, http_port : Int) : (Opts needs c) do
     match opts do
-    Opts(port, mc, it, mw, bw, sh, ServerTransport(t, h2, _)) ->
-      Opts(port, mc, it, mw, bw, sh, ServerTransport(t, h2, Some(http_port)))
+    Opts(port, mc, it, mw, bw, sh, ServerTransport(t, h2, _, h3)) ->
+      Opts(port, mc, it, mw, bw, sh, ServerTransport(t, h2, Some(http_port), h3))
     end
   end
 
   doc "The certificate and key files set with `with_tls`, or None for plain HTTP."
-  fn opts_tls(opts : Opts) : Option((String, String)) do
+  fn opts_tls(opts : Opts needs c) : Option((String, String)) do
     match opts do
-    Opts(_, _, _, _, _, _, ServerTransport(t, _, _)) -> t
+    Opts(_, _, _, _, _, _, ServerTransport(t, _, _, _)) -> t
     end
   end
 
   doc "Whether the port also speaks HTTP/2 (`with_http2`)."
-  fn opts_http2(opts : Opts) : Bool do
+  fn opts_http2(opts : Opts needs c) : Bool do
     match opts do
-    Opts(_, _, _, _, _, _, ServerTransport(_, h2, _)) -> h2
+    Opts(_, _, _, _, _, _, ServerTransport(_, h2, _, _)) -> h2
+    end
+  end
+
+  doc "Whether the port also speaks HTTP/3 (`with_http3`)."
+  fn opts_http3(opts : Opts needs c) : Bool do
+    match opts do
+    Opts(_, _, _, _, _, _, ServerTransport(_, _, _, h3)) -> Option.is_some(h3)
     end
   end
 
   doc "The plain-HTTP port that redirects to HTTPS (`with_https_redirect`), if any."
-  fn opts_https_redirect(opts : Opts) : Option(Int) do
+  fn opts_https_redirect(opts : Opts needs c) : Option(Int) do
     match opts do
-    Opts(_, _, _, _, _, _, ServerTransport(_, _, rp)) -> rp
+    Opts(_, _, _, _, _, _, ServerTransport(_, _, rp, _)) -> rp
     end
   end
 

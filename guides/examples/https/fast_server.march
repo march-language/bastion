@@ -1,0 +1,11 @@
+mod FastServer do
+  needs IO.Console, IO.FileRead, IO.FileWrite, IO.NetListen, IO.Process
+
+  fn start(handler, cert : String, key : String) do
+    let opts = Bastion.default_opts(443)
+      |> Bastion.with_tls(cert, key)
+      |> Bastion.with_http2()
+      |> Bastion.with_http3()
+    BastionServer.start_plug(handler, opts)
+  end
+end
