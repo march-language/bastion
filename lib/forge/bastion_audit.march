@@ -87,13 +87,15 @@ mod Forge.BastionAudit do
         LC_ALL=C awk -v app="$2" -v watched="$3" "$4" "$work/facts"
       else
         echo failed
-        tail -n 40 "$work/errors"
+        # Most of the output is warnings.
+        grep -A 1 -E ':[0-9]+: (parse )?error' "$work/errors" | head -n 40 | grep . || tail -n 20 "$work/errors"
       fi
     """
     let out = Forge.DevClient.shell(script, [proj.root, proj.name, String.join(Forge.AuditRules.watched(), " "), follow])
     let rows = List.map(String.split(String.trim(out), "\n"), fn l -> String.split(l, "\t"))
     match rows do
-    Cons(["failed"], _) -> Err("The code doesn't compile, so it can't be audited:\n" ++ String.trim(out))
+    Cons(["failed"], _) ->
+      Err("The code doesn't compile, so it can't be audited:\n" ++ String.trim(String.replace(out, "failed\n", "")))
     Cons(["no main"], _) -> Err("This project has no main function, so there is no app to audit.")
     Cons([""], _) -> Err("`forge facts` gave no answer.")
     _ ->

@@ -38,6 +38,14 @@ if [ "$code" != 1 ] || ! grep -q '"rule":"no-csrf","severity":"error","place":"l
   tail -n 40 "$work/audit.log" "$work/audit" >&2
   exit 1
 fi
+sed 's/^  pfn health(/  pfn broken() : Int do nosuch() end\n\n&/' "$work/ci_app.march" > lib/ci_app.march
+code=0
+forge bastion.audit --code-only > "$work/audit" 2> "$work/audit.log" || code=$?
+if [ "$code" != 2 ] || ! grep -A 5 "it can't be audited" "$work/audit.log" | grep -q nosuch; then
+  echo "the audit didn't say why it can't check a broken app (exit $code)" >&2
+  tail -n 40 "$work/audit.log" "$work/audit" >&2
+  exit 1
+fi
 cp "$work/ci_app.march" lib/ci_app.march
 echo "The audit passes a new app and fails one without CSRF protection"
 
