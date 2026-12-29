@@ -114,7 +114,7 @@ mod Forge.AuditRules do
       pages_with(html, fn p -> has_open_form(p), "form-without-token", "error",
         "A form sends a POST without a _csrf_token field. Add CSRF.tag(conn) to it."),
       pages_with(html, fn p -> !has(p, "content-security-policy"), "page-without-csp", "warning",
-        "There is no Content-Security-Policy header, which limits what an injected script can do. SecurityHeaders.csp_base sets one that also blocks inline scripts and styles."),
+        "There is no Content-Security-Policy header, which limits what an injected script can do. BastionCSP.protect sets one that also blocks inline scripts and styles."),
       pages_with(html, fn p -> !nosniff(p), "page-without-nosniff", "warning",
         "There is no X-Content-Type-Options: nosniff header, so a browser may guess a file's type. SecurityHeaders.defaults sets it."),
       pages_with(html, fn p -> !limits_framing(p), "page-can-be-framed", "warning",
@@ -212,6 +212,24 @@ mod Forge.AuditRules do
       Some({ rule: "weak-cookie", severity: "warning", place: path,
         message: "The cookie " ++ first_part(value, "=") ++ " is set without " ++ String.join(missing, " or ") ++ ". Without HttpOnly a script can read it. Without SameSite some browsers send it with other sites' requests." })
     end
+  end
+
+  -- ── The queries ───────────────────────────────────────────────────────────
+
+  doc "Findings for repeated queries, given as path and SQL. Pages that repeat the same one share a finding."
+  fn check_queries(repeated : List((String, String))) : List(Finding) do
+    let statements = List.fold_left(repeated, [], fn (kept, r) ->
+      let (_, sql) = r
+      if List.member(kept, sql) do kept else List.append(kept, [sql]) end)
+    List.map(statements, fn sql -> {
+      rule: "repeated-query", severity: "warning", place: short_list(paths_with(repeated, sql)),
+      message: "One request ran this query 5 or more times. Load all the rows it needs with one query, using WHERE id IN (...) or Preload. The query: " ++ sql })
+  end
+
+  pfn paths_with(repeated : List((String, String)), sql : String) : List(String) do
+    List.fold_left(repeated, [], fn (kept, r) ->
+      let (path, s) = r
+      if s == sql && !List.member(kept, path) do List.append(kept, [path]) else kept end)
   end
 
   -- ── The report ────────────────────────────────────────────────────────────

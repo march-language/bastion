@@ -71,6 +71,7 @@ pfn main_source(pascal) do
   ++ "  import IslandAssets\n"
   ++ "  import Static\n"
   ++ "  import SecurityHeaders\n"
+  ++ "  import BastionCSP\n"
   ++ "  import Bastion.Session\n"
   ++ "  import CSRF\n"
   ++ "  import PageController\n"
@@ -109,7 +110,9 @@ pfn main_source(pascal) do
   ++ "    let secret        = Config.secret_key_base()\n"
   ++ "\n"
   ++ "    let handler = fn conn -> do\n"
-  ++ "      let c = island_ws(SecurityHeaders.defaults(conn))\n"
+  ++ "      let c = SecurityHeaders.defaults(conn)\n"
+  ++ "      -- The Content-Security-Policy: which scripts, styles and files a page may use.\n"
+  ++ "      let c = island_ws(BastionCSP.protect(c))\n"
   ++ "      match HttpServer.halted(c) do\n"
   ++ "      true -> c\n"
   ++ "      false -> do\n"
@@ -424,6 +427,8 @@ pfn application_source(pascal) do
   ++ "    }\n"
   ++ "    let pool = Pool.start(pool_cfg)\n"
   ++ "    Vault.set(" ++ pascal ++ ".Repo.pool_table(), \"db\", pool)\n"
+  ++ "    -- Lets a coding agent see query plans under `forge bastion.server`.\n"
+  ++ "    Bastion.DevQueries.explain_with(fn work -> Pool.with_conn(pool, work))\n"
   ++ "    Bastion.Logger.info(\"" ++ pascal ++ " started\", [])\n"
   ++ "    pool\n"
   ++ "  end\n"
@@ -639,7 +644,7 @@ pfn agents_md(name, pascal) do
   "with each restart. `app.port` is the port, once the app is up. No file means no server.\n" ++
   "- `.march/dev/server.log`: compiler errors and the app's output. The last lines are the newest.\n\n" ++
   "`.mcp.json` starts `forge bastion.mcp`, which gives an agent the same as tools: `status`, `logs`, " ++
-  "`routes`, `request` and `audit`. Prefer them if you have them.\n\n" ++
+  "`routes`, `request`, `queries`, `explain` and `audit`. Prefer them if you have them.\n\n" ++
   "After an edit, wait until `build` has gone up and `state` is no longer `compiling`. If it is `failed`, the reason is in the log.\n\n" ++
   "## Where things are\n\n" ++
   "- `lib/" ++ name ++ ".march`: the routes (`build_router`), and the steps each request goes through (`main`)\n" ++
@@ -662,7 +667,9 @@ pfn agents_md(name, pascal) do
   "- Pass user input to SQL as parameters (`$1`), never with `++`.\n" ++
   "- `SecurityHeaders.defaults` makes browsers refuse images, scripts and fonts from other sites " ++
   "unless those sites allow it. Serve them from `priv/static/`.\n" ++
-  "- Keep `SecurityHeaders.defaults`, `Session.load` and `CSRF.protect` in `main`. Don't remove them to make a request work.\n"
+  "- `BastionCSP.protect` makes browsers refuse inline `<script>` and `<style>` tags, `style=\"...\"` and `onclick=\"...\"`. " ++
+  "Put the code in a file in `priv/static/`. If a tag must be inline, give it `nonce=\"$" ++ "{BastionCSP.nonce(conn)}\"`.\n" ++
+  "- Keep `SecurityHeaders.defaults`, `BastionCSP.protect`, `Session.load` and `CSRF.protect` in `main`. Don't remove them to make a request work.\n"
 end
 
 -- ── Scaffold ─────────────────────────────────────────────────────────────────

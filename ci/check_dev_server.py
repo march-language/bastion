@@ -31,9 +31,9 @@ def get(path):
         return None
 
 
-def dev_routes(headers, host="127.0.0.1"):
-    """The status and body of /_bastion/dev/routes."""
-    req = urllib.request.Request(f"http://{host}:{PORT}/_bastion/dev/routes", headers=headers)
+def dev_get(headers, host="127.0.0.1", what="routes"):
+    """The status and body of /_bastion/dev/<what>."""
+    req = urllib.request.Request(f"http://{host}:{PORT}/_bastion/dev/{what}", headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=5) as r:
             return r.status, r.read().decode()
@@ -96,19 +96,25 @@ app = pathlib.Path(work.name, "dev_app")
 log_path = pathlib.Path(work.name, "server.log")
 subprocess.run(["sh", "ci/setup_new_app.sh", work.name, "dev_app"], check=True,
                stdout=subprocess.DEVNULL)
-# A form behind CSRF.protect, for the agent to send.
+# A form behind CSRF.protect, for the agent to send, and a page with the events of
+# repeated queries. There is no database here.
 main = app / "lib/dev_app.march"
 text = main.read_text()
 for old, new in {
     '    |> Router.get("/health", fn conn -> health(conn))\n':
         '    |> Router.get("/ci-form", fn conn -> ci_form(conn))\n'
         '    |> Router.post("/ci-form", fn conn -> ci_save(conn))\n'
-        '    |> Router.get("/ci-bad", fn conn -> ci_bad(conn))\n',
+        '    |> Router.get("/ci-bad", fn conn -> ci_bad(conn))\n'
+        '    |> Router.get("/ci-db", fn conn -> ci_db(conn, 6))\n',
     "  pfn health(conn : Conn) : Conn do\n":
         "  pfn ci_form(conn : Conn) : Conn do\n    HttpServer.html(conn, 200, CSRF.tag_string(conn))\n  end\n\n"
         '  pfn ci_save(conn : Conn) : Conn do\n    HttpServer.text(conn, 201, "saved " ++ HttpServer.req_body(conn))\n  end\n\n'
         '  pfn ci_bad(conn : Conn) : Conn do\n    HttpServer.put_resp_header(conn, "set-cookie", "ci=secret; Path=/")\n'
-        '    |> HttpServer.html(200, "<form method=post></form>")\n  end\n\n',
+        '    |> HttpServer.html(200, "<form method=post></form>")\n  end\n\n'
+        "  pfn ci_db(conn : Conn, n : Int) : Conn do\n    if n == 0 do HttpServer.text(conn, 200, \"ok\")\n    else\n"
+        "      Depot.Telemetry.emit(QueryEvent({ sql: \"SELECT * FROM t WHERE id = \" ++ int_to_string(n) ++ \" AND a = 'hidden'\",\n"
+        "        params: [], duration_ms: 1, row_count: 1, ok: true, error: None }))\n"
+        "      ci_db(conn, n - 1)\n    end\n  end\n\n",
 }.items():
     assert text.count(old) == 1, old
     text = text.replace(old, new + old)
@@ -153,7 +159,7 @@ try:
 
     check("only this user can read the token", stat.S_IMODE((dev / "server.json").stat().st_mode) == 0o600)
     auth = {"Authorization": "Bearer " + first["token"]}
-    code, body = dev_routes(auth)
+    code, body = dev_get(auth)
     check("the app lists its routes for the token", code == 200 and
           {"method": "GET", "path": "/about"} in json.loads(body)["routes"], body)
     lan = lan_address()
@@ -163,14 +169,15 @@ try:
     if lan and not lan.startswith("127."):
         refused["another address"] = (auth, lan)
     for who, (headers, host) in refused.items():
-        check(f"the app's own 404 for {who}", dev_routes(headers, host)[0] == 404)
+        check(f"the app's own 404 for {who}", dev_get(headers, host)[0] == 404
+              and dev_get(headers, host, "queries/0")[0] == 404)
 
     mcp = Mcp(app)
     hello = mcp.ask("initialize", protocolVersion="2025-11-25", capabilities={},
                     clientInfo={"name": "ci", "version": "1"})
     check("MCP: starts", hello["serverInfo"]["name"] == "bastion", hello)
     names = [t["name"] for t in mcp.ask("tools/list")["tools"]]
-    check("MCP: lists its tools", names == ["status", "logs", "routes", "request", "audit"], names)
+    check("MCP: lists its tools", names == ["status", "logs", "routes", "request", "queries", "explain", "audit"], names)
     text = mcp.tool("status")
     check("MCP: status", "state: running" in text and URL in text and "made from the files on disk" in text, text)
     text = mcp.tool("routes")
@@ -191,13 +198,24 @@ try:
     check("MCP: a GET has no body", "only for a POST" in text, text)
     text = mcp.tool("request", path="//example.com/")
     check("MCP: request stays on this server", "one slash" in text, text)
+    check("MCP: no queries yet", "has made no database queries" in mcp.tool("queries"))
+    text = mcp.tool("request", path="/ci-db")
+    group = re.search(r"6x, 6 ms, 6 rows, id (\d+) \[repeated\]: SELECT \* FROM t WHERE id = \? AND a = \?", text)
+    check("MCP: request shows its queries", "GET /ci-db: 6 queries, 6 of " in text and group
+          and "hidden" not in text, text)
+    text = mcp.tool("queries", problems=True)
+    check("MCP: queries", text.startswith("GET /ci-db: 6 queries") and "hidden" not in text, text)
+    text = mcp.tool("queries", path="/about")
+    check("MCP: queries for one path", text.startswith("No request matches."), text)
+    text = mcp.tool("explain", id=int(group[1]))
+    check("MCP: explain says what is missing", "Bastion.DevQueries.explain_with" in text, text)
     text = mcp.tool("logs", contains="GET /about", lines=1)
     check("MCP: logs", text.startswith("[INFO] GET /about"), text)
-    # /ci-bad has two problems of its own. A new app has no Content-Security-Policy.
+    # /ci-bad has two problems of its own, and /ci-db one. A new app has none.
     text = mcp.tool("audit")
     check("MCP: audit", re.findall(r"^\w+: (.+)$", text, re.M) == [
-        "form-without-token (/ci-bad)", "page-without-csp (/, /about, /ci-form, /ci-bad)", "weak-cookie (/ci-bad)"]
-          and "Checked the code and 5 pages." in text and "secret" not in text, text)
+        "form-without-token (/ci-bad)", "weak-cookie (/ci-bad)", "repeated-query (/ci-db)"]
+          and "Checked the code and 6 pages." in text and "secret" not in text, text)
     everything = "".join(mcp.tool(t) for t in ("status", "logs", "routes"))
     check("MCP: never shows the token", first["token"] not in everything)
 

@@ -94,31 +94,28 @@ mod Forge.DevClient do
 
   doc "The method and path of each route of the running app, or None if it can't be asked."
   fn running_routes(proj) : Option(List((String, String))) do
-    match dev_state(proj) do
-    None -> None
-    Some(state) ->
-      match app_url(state) do
-      None      -> None
-      Some(url) -> ask_routes(state, url)
+    match ask(proj, "routes") do
+    Ok(body) ->
+      match Json.get(body, "routes") do
+      Some(Json.Array(found)) ->
+        Some(List.map(found, fn r -> (text_field(r, ["method"]), text_field(r, ["path"]))))
+      _ -> None
       end
+    Err(_) -> None
     end
   end
 
-  pfn ask_routes(state : JsonValue, url : String) : Option(List((String, String))) do
-    let auth = "Bearer " ++ text_field(state, ["token"])
-    match fetch(Http.Get, url ++ "/_bastion/dev/routes", [("authorization", auth)], "") do
-    Ok(resp) when Http.response_status_code(resp) == 200 ->
-      match Json.parse(Http.response_body(resp)) do
-      Ok(body) ->
-        match Json.get(body, "routes") do
-        Some(Json.Array(found)) ->
-          Some(List.map(found, fn r -> (text_field(r, ["method"]), text_field(r, ["path"]))))
-        _ -> None
-        end
-      Err(_) -> None
-      end
-    _ -> None
+  doc "Ask the running app's private endpoint, `/_bastion/dev/` and `path`."
+  fn ask(proj, path : String) : Result(JsonValue, String) do
+    let? url = running_url(proj)
+    let token = match dev_state(proj) do
+      Some(state) -> text_field(state, ["token"])
+      None        -> ""
     end
+    let? resp = fetch(Http.Get, url ++ "/_bastion/dev/" ++ path, [("authorization", "Bearer " ++ token)], "")
+    let missing = "The app has no such dev endpoint. It may use an older version of Bastion."
+    if Http.response_status_code(resp) != 200 do Err(missing)
+    else Result.map_err(Json.parse(Http.response_body(resp)), fn _ -> missing) end
   end
 
 end

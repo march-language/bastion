@@ -19,6 +19,7 @@ mod Hello do
   import IslandAssets
   import Static
   import SecurityHeaders
+  import BastionCSP
   import Bastion.Session
   import CSRF
   import PageController
@@ -58,7 +59,9 @@ mod Hello do
     let secret        = Config.secret_key_base()
 
     let handler = fn conn -> do
-      let c = island_ws(SecurityHeaders.defaults(conn))
+      let c = SecurityHeaders.defaults(conn)
+      -- The Content-Security-Policy: which scripts, styles and files a page may use.
+      let c = island_ws(BastionCSP.protect(c))
       match HttpServer.halted(c) do
       true -> c
       false -> do

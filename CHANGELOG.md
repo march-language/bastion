@@ -4,17 +4,27 @@ All notable changes to Bastion are listed here, newest first.
 
 ## Unreleased
 
+- **New apps send a Content-Security-Policy.** Their `main` calls
+  `BastionCSP.protect`, so a browser refuses inline scripts and styles without the
+  response's nonce, and scripts, styles and fonts from other sites. Existing apps
+  don't change. To add it, see `guides/request-lifecycle.md`.
+- Fixed: under a Content-Security-Policy, Bastion's error pages lost their style
+  and islands lost their scoped CSS.
 - **A coding agent can see your running app.** `forge bastion.mcp` is an MCP
-  server with five tools: `status` (including compile errors), `logs`, `routes`,
-  `audit` and `request`, which can also send forms and log in. New apps have a
+  server with seven tools: `status` (including compile errors), `logs`, `routes`,
+  `queries`, `explain`, `audit` and `request`, which can also send forms and log in. New apps have a
   `.mcp.json` that starts it. In an existing app, copy the file from
   `guides/coding-agents.md`; your code doesn't change.
+- **It also shows the database queries of each request,** and marks repeated, slow
+  and failed ones. Reads need Depot 0.10.0; with an older version only inserts,
+  updates and deletes show. For query plans in an existing app, call
+  `Bastion.DevQueries.explain_with` where the pool starts.
 - **`forge bastion.audit` looks for common mistakes:** no CSRF protection, no
   security headers, logins without a rate limit, weak cookies, forms without a
-  token, pages that fail or are too heavy. It exits with 1 on an error, so CI can
+  token, repeated database queries, pages that fail or are too heavy. It exits with 1 on an error, so CI can
   run it. See `guides/audit.md`.
 - `forge bastion.server` gives the app a random token, and the app answers
-  `/_bastion/dev/routes` for a local caller that has it. An app started any other
+  `/_bastion/dev/*` for a local caller that has it. An app started any other
   way, such as a release, has no such endpoint.
 - **New apps are safer by default.** Their `main` now runs
   `SecurityHeaders.defaults`, `Session.load`, `CSRF.ensure_token` and
