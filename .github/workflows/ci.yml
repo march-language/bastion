@@ -46,6 +46,8 @@ jobs:
       # (test/test_http2.sh).
       # #1641/#1644 make HTTP/2 requests cheaper; #1645 stops concurrent
       # Actor.calls slowing each other down.
+      # #1723 adds HttpServer.http3 and #1737 its Alt-Svc header, which
+      # Bastion.with_http3 uses (the http3 job below).
       - name: Read the March pin
         id: pin
         run: |
@@ -199,3 +201,70 @@ jobs:
           npm ci
           npx playwright install --with-deps chromium webkit
           MARCH_WASM_CLANG=/usr/bin/clang npm run test:bastion
+
+  # Bastion.with_http3 and the image `forge bastion.release --dockerfile` makes.
+  # On ubuntu-26.04 for its OpenSSL 3.5; the runners of the test job have 3.0.
+  http3:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      H3_REQUIRE: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the March pin
+        id: pin
+        run: |
+          pin=$(tr -d '[:space:]' < .march-version)
+          case "$pin" in
+            v[0-9]*|nightly-*) ref="$pin" ;;
+            *-*) ref="${pin##*-}" ;;
+            *) ref="$pin" ;;
+          esac
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      # setup-march caches its build under "Linux", whatever the version. The
+      # test job's build needs Ubuntu 24.04's LLVM and does not start here, so
+      # this job asks for the commit by a compiler version of its own.
+      - name: Set up March
+        uses: march-language/setup-march@main
+        with:
+          march-version: ${{ steps.pin.outputs.ref }}
+          ocaml-compiler: 5.3.x
+
+      - name: Register the toolchain for the .march-version pin
+        run: |
+          mkdir -p "$HOME/.march/versions"
+          ln -sfn "$HOME/.local/march" "$HOME/.march/versions/$(cat .march-version)"
+
+      - name: Install z3 4.16.0
+        run: |
+          curl -fsSL -o /tmp/z3.zip \
+            https://github.com/Z3Prover/z3/releases/download/z3-4.16.0/z3-4.16.0-x64-glibc-2.39.zip
+          unzip -q /tmp/z3.zip -d /tmp/z3
+          Z3=$(find /tmp/z3 -type f -path '*/bin/z3' | head -1)
+          "$Z3" --version
+          echo "MARCH_Z3=$Z3" >> "$GITHUB_ENV"
+
+      - name: Install OpenSSL's headers, aioquic and Chromium
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libssl-dev pkg-config
+          pkg-config --modversion openssl
+          python3 -m venv "$RUNNER_TEMP/aioquic"
+          "$RUNNER_TEMP/aioquic/bin/pip" install -q aioquic==1.10.0
+          echo "H3_PYTHON=$RUNNER_TEMP/aioquic/bin/python" >> "$GITHUB_ENV"
+          # The Playwright version in e2e/ does not know Ubuntu 26.04; its Chromium for 24.04 runs there.
+          echo "PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64" >> "$GITHUB_ENV"
+          export PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64
+          npm --prefix e2e ci
+          (cd e2e && npx playwright install --with-deps chromium)
+
+      - name: Resolve dependencies
+        run: forge deps
+
+      - name: HTTP/3 test
+        run: NODE_PATH="$PWD/e2e/node_modules" bash test/test_http3.sh
+
+      - name: The release image serves HTTP/3
+        run: sh ci/check_release_image.sh

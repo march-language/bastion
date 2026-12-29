@@ -4,6 +4,18 @@ All notable changes to Bastion are listed here, newest first.
 
 ## Unreleased
 
+- **HTTP/3.** `Bastion.with_http3(opts)` serves it over UDP on the same port,
+  beside HTTP/2 and HTTP/1.1. It needs `with_tls`. Browsers move to it by
+  themselves, and WebSockets keep working. Only an app that calls it needs
+  OpenSSL 3.5. See `guides/https.md`.
+- **The generated Dockerfile uses Ubuntu 26.04,** which has OpenSSL 3.5; it was
+  24.04. Its health check also works when the app serves HTTPS. An image you
+  already have doesn't change until you run `forge bastion.release --dockerfile` again.
+- Build against March main `154b0346`. Compiled apps no longer leak the input of
+  each compressed response.
+- `Opts` can now hold a function that listens on the network. If you wrote a
+  public function that takes the result of `with_http3`, its parameter is
+  `opts : Opts needs c`. Code that doesn't use HTTP/3 needs no change.
 - **New apps send a Content-Security-Policy.** Their `main` calls
   `BastionCSP.protect`, so a browser refuses inline scripts and styles without the
   response's nonce, and scripts, styles and fonts from other sites. Existing apps

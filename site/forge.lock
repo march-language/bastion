@@ -8,7 +8,7 @@ version = 2
 value = "sha256:372a57b529f7a9a1b4579bbb70ab39004b9cb2e02efa7a8470a73d1ad62b894e"
 
 [toolchain]
-version = "main-91843623"
+version = "main-154b0346"
 
 [[package]]
 name   = "sigil"

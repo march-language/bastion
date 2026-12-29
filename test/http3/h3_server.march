@@ -1,0 +1,144 @@
+-- Fixture for test/test_http3.sh: a Bastion server with TLS, HTTP/2 and HTTP/3
+-- (Bastion.with_http3) and the middleware a real app has: security headers, a
+-- Content-Security-Policy, static files, sessions, CSRF protection,
+-- compression, a rate limit and a channel socket. test/http3/client.py sends
+-- the same requests over each HTTP version and compares the answers.
+--
+--   GET  /meta       -> "<version> <scheme> <client address>"
+--   GET  /limited    -> 200 three times a minute per client address, then 429
+--   GET  /form       -> the CSRF token of the session
+--   POST /form       -> "saved <name>", and the session remembers the name
+--   GET  /me         -> the name in the session
+--   GET  /page       -> opens a WebSocket on /chan and sets the title
+--
+-- Env: PORT, HTTP_PORT, CERT and KEY (PEM file paths; without CERT the server
+-- must refuse to start), STATIC (a directory).
+mod H3Server do
+  needs IO.Console
+  needs IO.NetListen
+  needs IO.WebSocket
+  needs IO.Mut
+  needs IO.Clock
+  needs IO.Process
+  needs IO.Random
+  needs IO.Spawn
+  needs IO.FileRead
+  needs IO.FileWrite
+
+  import Router
+  import RateLimit
+  import CSRF
+  import SecurityHeaders
+
+  pfn join(cc, _topic, _params) do
+    Ok(cc)
+  end
+
+  pfn handle_in(cc, _event, _payload) do
+    cc
+  end
+
+  pfn meta(conn) do
+    HttpServer.text(conn, 200,
+      HttpServer.http_version(conn) ++ " " ++ HttpServer.scheme(conn) ++ " " ++ HttpServer.peer_addr(conn))
+  end
+
+  pfn user(conn) do
+    let id = Option.unwrap_or(Request.path_param(conn, "id"), "none")
+    let q = Option.unwrap_or(Request.get_query_param(conn, "q"), "none")
+    HttpServer.text(conn, 200, id ++ "/" ++ q)
+  end
+
+  pfn form_name(params : List((String, String))) : String do
+    match params do
+    Nil -> "nobody"
+    Cons((k, v), rest) -> if k == "name" do v else form_name(rest) end
+    end
+  end
+
+  pfn save(conn) do
+    let name = form_name(Request.body_params(conn))
+    HttpServer.text(Bastion.Session.put(conn, "name", name), 200, "saved " ++ name)
+  end
+
+  pfn me(conn) do
+    HttpServer.text(conn, 200, Option.unwrap_or(Bastion.Session.get(conn, "name"), "nobody"))
+  end
+
+  -- A page that says in its title whether its WebSocket opened. Its script is
+  -- inline, so it needs the policy's nonce.
+  pfn page(conn) do
+    HttpServer.html(conn, 200,
+      "<!doctype html><title>waiting</title><script nonce=\"" ++ Option.unwrap_or(BastionCSP.get_nonce(conn), "") ++ "\">" ++
+      "const ws = new WebSocket('wss://' + location.host + '/chan');" ++
+      "ws.onopen = () => { document.title = 'open'; };" ++
+      "ws.onerror = () => { document.title = 'failed'; };</script>")
+  end
+
+  pfn build_router(limits) do
+    Router.new()
+    |> Router.get("/meta", meta)
+    |> Router.get("/users/:id", user)
+    |> Router.get("/form", fn conn -> HttpServer.text(conn, 200, CSRF.token(conn)))
+    |> Router.post("/form", save)
+    |> Router.get("/me", me)
+    |> Router.get("/page", page)
+    |> Router.get("/old", fn conn -> HttpServer.redirect(conn, "/me"))
+    |> Router.get("/text", fn conn -> HttpServer.text(conn, 200, String.repeat("the same line again\n", 5000)))
+    |> Router.get("/big", fn conn ->
+      HttpServer.send_resp(HttpServer.put_resp_header(conn, "content-type", "image/png"), 200, String.repeat("0123456789abcdef", 262144)))
+    |> Router.post("/echo", fn conn -> HttpServer.send_resp(conn, 200, HttpServer.req_body(conn)))
+    |> Router.get("/boom", fn conn -> if HttpServer.path(conn) == "/boom" do panic("h3 fixture") else conn end)
+    |> Router.get("/limited", fn conn -> do
+      let c = RateLimit.limit(conn, limits, RateLimit.ip_key, 3, 60)
+      if HttpServer.halted(c) do c else HttpServer.text(c, 200, "allowed") end
+    end)
+  end
+
+  pfn env_str(name : String) : String do
+    match Process.env(name) do
+    Ok(Some(s)) -> String.trim(s)
+    _ -> panic("h3_server: set " ++ name)
+    end
+  end
+
+  pfn env_int(name : String) : Int do
+    Option.unwrap_or(string_to_int(env_str(name)), 0)
+  end
+
+  fn main() do
+    let secret = String.repeat("0123456789abcdef", 4)
+    let limits : Vault(List(Int)) = Authority.must(Vault.new("h3_limits"))
+    let routes = Bastion.ChannelServer.new_routes()
+                 |> Bastion.ChannelServer.add_route("room:", join, handle_in)
+    let chan = Bastion.ChannelServer.plug_at("/chan", routes)
+    let static_files = Static.serve(env_str("STATIC"))
+    let handler = Bastion.Compression.wrap(Router.to_plug(build_router(limits)))
+    let pipeline = fn conn -> do
+      let c = chan(BastionCSP.protect(SecurityHeaders.defaults(conn)))
+      let c = if HttpServer.halted(c) do c else static_files(c) end
+      if HttpServer.halted(c) do c
+      else
+        let c = CSRF.protect(CSRF.ensure_token(Bastion.Session.load(c, secret)))
+        if HttpServer.halted(c) do c else handler(c) end
+      end
+    end
+    -- with_http3 comes first: every other setting has to keep it.
+    let opts = Bastion.default_opts(1)
+               |> Bastion.with_http3()
+               |> Bastion.with_port(env_int("PORT"))
+               |> Bastion.with_max_connections(500)
+               |> Bastion.with_idle_timeout(30)
+               |> Bastion.with_max_ws_connections(100)
+               |> Bastion.with_max_broadcast_workers(2)
+               |> Bastion.with_pubsub_shards(1)
+               |> Bastion.with_http2()
+               |> Bastion.with_https_redirect(env_int("HTTP_PORT"))
+    let opts = match Process.env("CERT") do
+      Ok(Some(cert)) -> Bastion.with_tls(opts, cert, env_str("KEY"))
+      _ -> opts
+    end
+    println(if Bastion.opts_http3(opts) do "http3 on" else "http3 off" end)
+    BastionServer.start_plug(pipeline, opts)
+  end
+end

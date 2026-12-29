@@ -1,0 +1,12 @@
+mod SecureServer do
+  needs IO.Console, IO.FileRead, IO.FileWrite, IO.NetListen, IO.Process
+
+  fn start(handler) do
+    let opts = Bastion.default_opts(443)
+      |> Bastion.with_tls("/etc/letsencrypt/live/example.com/fullchain.pem",
+                          "/etc/letsencrypt/live/example.com/privkey.pem")
+      |> Bastion.with_http2()
+      |> Bastion.with_https_redirect(80)
+    BastionServer.start_plug(handler, opts)
+  end
+end

@@ -11,7 +11,7 @@ Bastion is at version 0.10. This page is a short version of the [feature list](h
 
 | Area | What you get |
 |---|---|
-| Requests | Routing with nested routers, middleware pipelines, controllers, error pages, brotli and gzip compression, HTTPS and HTTP/2 |
+| Requests | Routing with nested routers, middleware pipelines, controllers, error pages, brotli and gzip compression, HTTPS, HTTP/2 and HTTP/3 |
 | HTML | `~H` templates that escape text, component files with named slots, forms, flash messages |
 | Input | Validation with `Gate`, file uploads, idempotency keys |
 | Security | Signed cookie sessions, CSRF protection, content security policy, CORS, rate limits, password hashing, login middleware |
