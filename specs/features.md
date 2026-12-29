@@ -136,7 +136,7 @@ See [pwa.md](pwa.md). Not yet checked on real phones.
 
 | Feature | Files | Notes |
 |---------|-------|-------|
-| App scaffolding | `forge/new.march`, `scaffold.march`, `project.march` | `forge bastion.new <app>` → `Scaffold.scaffold` generates a full project with security headers, a signed session, CSRF protection, an `AGENTS.md` and a `.mcp.json`; `project.march` parses `forge.toml` (internal helpers) |
+| App scaffolding | `forge/new.march`, `scaffold.march`, `project.march` | `forge bastion.new <app>` → `Scaffold.scaffold` generates a full project with security headers, a Content-Security-Policy, a signed session, CSRF protection, an `AGENTS.md` and a `.mcp.json`; `project.march` parses `forge.toml` (internal helpers) |
 | Dev server | `forge/server.march` | `forge bastion.server` — file-watch + auto-restart dev server; keeps `.march/dev/server.json` (build state, app port) and `server.log` (see [dev-mcp.md](dev-mcp.md)) |
 | Dev MCP server | `forge/mcp.march`, `mcp_protocol.march`, `dev_log.march`, `cookie_jar.march`, `runtime/dev_endpoint.march` | `forge bastion.mcp` — stdio MCP server with `status`, `logs`, `routes`, `request` and `audit`; reads `.march/dev` and the app's token-protected `/_bastion/dev/routes`; redacts what looks secret. `ci/check_dev_server.py` drives it against a real app. See [the guide](../guides/coding-agents.md) |
 | App audit | `forge/bastion_audit.march`, `audit_rules.march` | `forge bastion.audit` — rules over `forge facts` (CSRF, security headers, rate limits, open topics and CORS), and over a `GET` of each page while the dev server runs. Exits 1 on an error. See [the guide](../guides/audit.md) |

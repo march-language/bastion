@@ -17,7 +17,7 @@
 -- Default policy (strict):
 --   default-src 'self'
 --   script-src  'self' 'nonce-NONCE'
---   style-src   'self' 'nonce-NONCE'
+--   style-src   'self' 'nonce-NONCE' and the style of ErrorView's pages
 --   img-src     'self' data: https:
 --   font-src    'self'
 --   connect-src 'self' wss:
@@ -37,7 +37,7 @@ mod BastionCSP do
 pfn default_directives(nonce_val) do
   Cons(("default-src", "'self'"),
   Cons(("script-src", "'self' 'nonce-" ++ nonce_val ++ "' 'wasm-unsafe-eval'"),
-  Cons(("style-src", "'self' 'nonce-" ++ nonce_val ++ "'"),
+  Cons(("style-src", "'self' 'nonce-" ++ nonce_val ++ "' " ++ ErrorView.style_source()),
   Cons(("img-src", "'self' data: https:"),
   Cons(("font-src", "'self'"),
   Cons(("connect-src", "'self' wss:"),

@@ -71,6 +71,7 @@ pfn main_source(pascal) do
   ++ "  import IslandAssets\n"
   ++ "  import Static\n"
   ++ "  import SecurityHeaders\n"
+  ++ "  import BastionCSP\n"
   ++ "  import Bastion.Session\n"
   ++ "  import CSRF\n"
   ++ "  import PageController\n"
@@ -109,7 +110,9 @@ pfn main_source(pascal) do
   ++ "    let secret        = Config.secret_key_base()\n"
   ++ "\n"
   ++ "    let handler = fn conn -> do\n"
-  ++ "      let c = island_ws(SecurityHeaders.defaults(conn))\n"
+  ++ "      let c = SecurityHeaders.defaults(conn)\n"
+  ++ "      -- The Content-Security-Policy: which scripts, styles and files a page may use.\n"
+  ++ "      let c = island_ws(BastionCSP.protect(c))\n"
   ++ "      match HttpServer.halted(c) do\n"
   ++ "      true -> c\n"
   ++ "      false -> do\n"
@@ -662,7 +665,9 @@ pfn agents_md(name, pascal) do
   "- Pass user input to SQL as parameters (`$1`), never with `++`.\n" ++
   "- `SecurityHeaders.defaults` makes browsers refuse images, scripts and fonts from other sites " ++
   "unless those sites allow it. Serve them from `priv/static/`.\n" ++
-  "- Keep `SecurityHeaders.defaults`, `Session.load` and `CSRF.protect` in `main`. Don't remove them to make a request work.\n"
+  "- `BastionCSP.protect` makes browsers refuse inline `<script>` and `<style>` tags, `style=\"...\"` and `onclick=\"...\"`. " ++
+  "Put the code in a file in `priv/static/`. If a tag must be inline, give it `nonce=\"$" ++ "{BastionCSP.nonce(conn)}\"`.\n" ++
+  "- Keep `SecurityHeaders.defaults`, `BastionCSP.protect`, `Session.load` and `CSRF.protect` in `main`. Don't remove them to make a request work.\n"
 end
 
 -- ── Scaffold ─────────────────────────────────────────────────────────────────

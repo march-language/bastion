@@ -4,6 +4,12 @@ All notable changes to Bastion are listed here, newest first.
 
 ## Unreleased
 
+- **New apps send a Content-Security-Policy.** Their `main` calls
+  `BastionCSP.protect`, so a browser refuses inline scripts and styles without the
+  response's nonce, and scripts, styles and fonts from other sites. Existing apps
+  don't change. To add it, see `guides/request-lifecycle.md`.
+- Fixed: under a Content-Security-Policy, Bastion's error pages lost their style
+  and islands lost their scoped CSS.
 - **A coding agent can see your running app.** `forge bastion.mcp` is an MCP
   server with five tools: `status` (including compile errors), `logs`, `routes`,
   `audit` and `request`, which can also send forms and log in. New apps have a

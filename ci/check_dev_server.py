@@ -193,10 +193,10 @@ try:
     check("MCP: request stays on this server", "one slash" in text, text)
     text = mcp.tool("logs", contains="GET /about", lines=1)
     check("MCP: logs", text.startswith("[INFO] GET /about"), text)
-    # /ci-bad has two problems of its own. A new app has no Content-Security-Policy.
+    # /ci-bad has two problems of its own. A new app has none.
     text = mcp.tool("audit")
     check("MCP: audit", re.findall(r"^\w+: (.+)$", text, re.M) == [
-        "form-without-token (/ci-bad)", "page-without-csp (/, /about, /ci-form, /ci-bad)", "weak-cookie (/ci-bad)"]
+        "form-without-token (/ci-bad)", "weak-cookie (/ci-bad)"]
           and "Checked the code and 5 pages." in text and "secret" not in text, text)
     everything = "".join(mcp.tool(t) for t in ("status", "logs", "routes"))
     check("MCP: never shows the token", first["token"] not in everything)

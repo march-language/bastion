@@ -205,9 +205,7 @@ These need the app running. The audit sends one `GET` to each route without a pa
 It never sends a `POST`, because that could change data. A page over 50 KB gets a second `GET`
 that accepts gzip and brotli.
 
-A new app gets one warning, `page-without-csp`: `SecurityHeaders.defaults` sets no
-Content-Security-Policy. `SecurityHeaders.csp_base` does, but it blocks inline scripts and styles, so
-turning it on in new apps is a decision of its own.
+A new app has no findings.
 
 Not built: a check for the same SQL running many times in one request (phase 4), and one for a missing ETag.
 A page with a form token is different for each visitor, so an ETag there saves nothing.
@@ -324,6 +322,6 @@ A guide. An app turns it on with a `.mcp.json`:
    compiler's server gains a way for packages to add tools.
 2. How does the sidecar reach an app that serves TLS in dev? It would have to trust a self-signed
    certificate, or the app would need a plain listener on loopback.
-3. Should new apps send a Content-Security-Policy? `forge bastion.audit` warns that they don't.
 
-Decided: `forge bastion.new` writes `.mcp.json`, and `request` can send a `POST`.
+Decided: `forge bastion.new` writes `.mcp.json`, `request` can send a `POST`, and new
+apps send a Content-Security-Policy with `BastionCSP.protect`.

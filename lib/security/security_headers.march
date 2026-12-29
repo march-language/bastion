@@ -84,7 +84,7 @@ mod SecurityHeaders do
   Policy:
     default-src 'self'
     script-src  'self' 'wasm-unsafe-eval' (required for WASM islands)
-    style-src   'self'
+    style-src   'self' and the style of ErrorView's pages
     img-src     'self' data: https:
     font-src    'self'
     connect-src 'self' (add wss://your-host for channels)
@@ -93,8 +93,8 @@ mod SecurityHeaders do
     base-uri    'self'
     form-action 'self'
 
-  For production, add nonce-based script injection once CSP nonce support
-  lands in the ~H compiler (tracked in specs/csp.md).
+  It blocks every inline script and style. BastionCSP.protect allows the ones
+  that carry its nonce, and new apps use that.
 
       conn |> SecurityHeaders.csp_base()
   """
@@ -102,7 +102,7 @@ mod SecurityHeaders do
     let policy =
       "default-src 'self'; " ++
       "script-src 'self' 'wasm-unsafe-eval'; " ++
-      "style-src 'self'; " ++
+      "style-src 'self' " ++ ErrorView.style_source() ++ "; " ++
       "img-src 'self' data: https:; " ++
       "font-src 'self'; " ++
       "connect-src 'self'; " ++
@@ -124,7 +124,7 @@ mod SecurityHeaders do
     let policy =
       "default-src 'self'; " ++
       "script-src 'self' 'wasm-unsafe-eval'; " ++
-      "style-src 'self'; " ++
+      "style-src 'self' " ++ ErrorView.style_source() ++ "; " ++
       "img-src 'self' data: https:; " ++
       "font-src 'self'; " ++
       "connect-src 'self' wss://" ++ host ++ "; " ++

@@ -114,7 +114,7 @@ mod Forge.AuditRules do
       pages_with(html, fn p -> has_open_form(p), "form-without-token", "error",
         "A form sends a POST without a _csrf_token field. Add CSRF.tag(conn) to it."),
       pages_with(html, fn p -> !has(p, "content-security-policy"), "page-without-csp", "warning",
-        "There is no Content-Security-Policy header, which limits what an injected script can do. SecurityHeaders.csp_base sets one that also blocks inline scripts and styles."),
+        "There is no Content-Security-Policy header, which limits what an injected script can do. BastionCSP.protect sets one that also blocks inline scripts and styles."),
       pages_with(html, fn p -> !nosniff(p), "page-without-nosniff", "warning",
         "There is no X-Content-Type-Options: nosniff header, so a browser may guess a file's type. SecurityHeaders.defaults sets it."),
       pages_with(html, fn p -> !limits_framing(p), "page-can-be-framed", "warning",

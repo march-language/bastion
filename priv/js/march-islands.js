@@ -52,6 +52,15 @@
 
   // ── Island Instance ─────────────────────────────────────────────
 
+  // A Content-Security-Policy without 'unsafe-inline' blocks a <style> tag, which
+  // then has no sheet. It doesn't block sheets that a script builds.
+  function adoptIfBlocked(style, css) {
+    if (style.sheet || !document.adoptedStyleSheets) return;
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(css);
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+  }
+
   class IslandInstance {
     /**
      * @param {HTMLElement} el - The DOM element with data-march-island
@@ -533,6 +542,7 @@
       style.setAttribute('data-bastion-island', instance.moduleName);
       style.textContent = css;
       document.head.appendChild(style);
+      adoptIfBlocked(style, css);
     }
 
     /**
