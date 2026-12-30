@@ -47,7 +47,8 @@ jobs:
       # #1641/#1644 make HTTP/2 requests cheaper; #1645 stops concurrent
       # Actor.calls slowing each other down.
       # #1723 adds HttpServer.http3 and #1737 its Alt-Svc header, which
-      # Bastion.with_http3 uses (the http3 job below).
+      # Bastion.with_http3 uses (the http3 job below). #1746 runs HTTP/3 on
+      # several threads, and lets an app with http3 compile on macOS.
       - name: Read the March pin
         id: pin
         run: |

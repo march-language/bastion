@@ -30,7 +30,7 @@ These need a compiled app: `forge build` or `forge bastion.release`. The develop
 
 ## Add HTTP/3
 
-HTTP/3 runs over UDP instead of TCP. On a network that loses packets, such as a phone on the move, one lost packet no longer holds up every other request on the connection.
+HTTP/3 runs over UDP instead of TCP. On a network that loses packets, such as a phone on the move, one lost packet no longer holds up every other request on the connection. A phone that goes from Wi-Fi to cellular also keeps its connection.
 
 ```march
 mod FastServer do
