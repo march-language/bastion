@@ -11,8 +11,12 @@ All notable changes to Bastion are listed here, newest first.
 - **The generated Dockerfile uses Ubuntu 26.04,** which has OpenSSL 3.5; it was
   24.04. Its health check also works when the app serves HTTPS. An image you
   already have doesn't change until you run `forge bastion.release --dockerfile` again.
-- Build against March main `154b0346`. Compiled apps no longer leak the input of
-  each compressed response.
+- Build against March main `94d2f4e6`. Compiled apps no longer leak the input of
+  each compressed response. On Linux, HTTP/3 uses up to 8 threads instead of one.
+  A client that changed its address twice in quick succession no longer loses its
+  connection.
+- Fixed by the same March version: compiled code that called an app's own
+  `compare`, `eq`, `show` or `hash` in another module could run the wrong function.
 - `Opts` can now hold a function that listens on the network. If you wrote a
   public function that takes the result of `with_http3`, its parameter is
   `opts : Opts needs c`. Code that doesn't use HTTP/3 needs no change.
