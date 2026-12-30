@@ -28,9 +28,8 @@ mod Flash do
 
   alias Bastion.Session as Session
 
-  -- Separator between key and value within one flash entry.
-  -- \x01 (SOH) is safe — never appears in user-supplied flash messages
-  -- because we HTML-escape all values before storing them.
+  -- Separator between key and value within one flash entry.  Both separators
+  -- are control characters, and put/3 removes them from what it stores.
   let entry_sep = "\x01"
 
   -- Separator between flash entries in the session value.
@@ -53,7 +52,7 @@ mod Flash do
   fn put(conn : Conn needs c, key : String, message : String) : (Conn needs c) needs c do
     let current = load_raw(conn)
     let entries = parse_entries(current)
-    let updated = upsert_entry(entries, key, message)
+    let updated = upsert_entry(entries, strip_separators(key), strip_separators(message))
     let raw     = serialize_entries(updated)
     Session.put(conn, session_key, raw)
   end
@@ -148,6 +147,11 @@ mod Flash do
     Some(v) -> v
     None    -> ""
     end
+  end
+
+  -- Without this, a message holding a separator would be read as two messages.
+  pfn strip_separators(s : String) : String do
+    String.replace_all(String.replace_all(s, record_sep, ""), entry_sep, "")
   end
 
   pfn parse_entries(raw : String) : List((String, String)) do

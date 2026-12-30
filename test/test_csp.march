@@ -1,0 +1,38 @@
+-- The Content-Security-Policy and the error pages it must let through.
+mod TestCsp do
+
+  import BastionCSP
+  import ErrorView
+  import HttpServer
+  import SecurityHeaders
+  import Bastion.Test.Conn
+
+  pfn policy(conn) : String do
+    Option.unwrap_or(HttpServer.get_resp_header(conn, "content-security-policy"), "")
+  end
+
+  describe "Content-Security-Policy" do
+    test "style_source is the hash of the style that the error page has" do
+      let hash = match Bytes.from_hex(Crypto.sha256(ErrorView.style())) do
+        Ok(bytes) -> Base64.encode(bytes)
+        Err(e)    -> e
+      end
+      assert ErrorView.style_source() == "'sha256-" ++ hash ++ "'"
+      assert String.contains(ErrorView.render(404, "x"), "<style>" ++ ErrorView.style() ++ "</style>")
+    end
+
+    test "every policy lets the error page's style through" do
+      let conn = Bastion.Test.Conn.build_conn("GET", "/")
+      assert String.contains(policy(BastionCSP.protect(conn)), ErrorView.style_source())
+      assert String.contains(policy(SecurityHeaders.csp_base(conn)), ErrorView.style_source())
+      assert String.contains(policy(SecurityHeaders.csp_with_ws(conn, "a.example")), ErrorView.style_source())
+    end
+
+    test "each response has its own nonce" do
+      let conn = Bastion.Test.Conn.build_conn("GET", "/")
+      let one = BastionCSP.protect(conn)
+      assert String.contains(policy(one), "script-src 'self' 'nonce-" ++ BastionCSP.nonce(one) ++ "'")
+      assert BastionCSP.nonce(one) != BastionCSP.nonce(BastionCSP.protect(conn))
+    end
+  end
+end

@@ -1,0 +1,206 @@
+-- Response compression: what is compressed, with which coding, and what the
+-- headers say about it. Bodies are decoded again, so a response that only
+-- claims a coding fails.
+mod TestCompression do
+
+  needs IO.NetListen, IO.Clock, IO.Mut, IO.Console, IO.FileRead, IO.FileWrite, IO.Process
+
+  import HttpServer
+  import Bastion.Compression
+  import Bastion.Test.Conn
+
+  -- Varied on purpose: March 0.10.0's Compress.Brotli.decode fails on data
+  -- that shrank more than 8x, which repeated text does. (The compressed bytes
+  -- are right; the decoder's buffer does not grow.)
+  pfn long_text() : String do
+    String.join(List.map(List.range(0, 200), fn i -> "row " ++ int_to_string(i * i * 7919 + 31)), "\n")
+  end
+
+  pfn request(accept : String) do
+    let conn = Bastion.Test.Conn.build_conn("GET", "/page")
+    if accept == "" do conn
+    else Bastion.Test.Conn.put_req_header(conn, "accept-encoding", accept) end
+  end
+
+  pfn run(accept : String, handler) do
+    let plug = Bastion.Compression.wrap(handler)
+    plug(request(accept))
+  end
+
+  pfn json_page(conn) do HttpServer.json(conn, 200, long_text()) end
+
+  pfn header(conn, name : String) : String do
+    Option.unwrap_or(HttpServer.get_resp_header(conn, name), "")
+  end
+
+  pfn count_header(conn, name : String) : Int do
+    List.length(List.filter(HttpServer.resp_headers(conn), fn h ->
+      match h do Header(n, _) -> String.to_lowercase(n) == name end))
+  end
+
+  pfn decoded(conn) : String do
+    let body = Bytes.from_string(HttpServer.resp_body(conn))
+    let result = match header(conn, "content-encoding") do
+      "br" -> Compress.Brotli.decode(body)
+      "gzip" -> Compress.Gzip.decode(body)
+      _ -> Ok(body)
+    end
+    match result do
+    Ok(b) -> Bytes.to_string(b)
+    Err(_) -> "undecodable"
+    end
+  end
+
+  pfn untouched(conn) : Bool do
+    header(conn, "content-encoding") == "" && HttpServer.resp_body(conn) == long_text()
+  end
+
+  describe "choosing a coding" do
+    test "brotli is preferred over gzip" do
+      let conn = run("gzip, deflate, br", json_page)
+      assert header(conn, "content-encoding") == "br"
+      assert decoded(conn) == long_text()
+      assert String.byte_size(HttpServer.resp_body(conn)) < String.byte_size(long_text())
+    end
+    test "gzip when brotli is not offered" do
+      let conn = run("gzip", json_page)
+      assert header(conn, "content-encoding") == "gzip"
+      assert decoded(conn) == long_text()
+    end
+    test "a coding refused with q=0 is not used" do
+      assert header(run("br;q=0, gzip", json_page), "content-encoding") == "gzip"
+    end
+    test "coding names ignore case" do
+      assert header(run("GZIP", json_page), "content-encoding") == "gzip"
+    end
+    test "zstd alone is not answered, and does not hide gzip" do
+      assert untouched(run("zstd", json_page))
+      assert header(run("zstd, gzip", json_page), "content-encoding") == "gzip"
+    end
+    test "no Accept-Encoding, or only codings we lack, leaves the body alone" do
+      assert untouched(run("", json_page))
+      assert untouched(run("identity", json_page))
+    end
+  end
+
+  describe "headers" do
+    test "Vary names Accept-Encoding whether or not the body was compressed" do
+      assert header(run("br", json_page), "vary") == "Accept-Encoding"
+      assert header(run("", json_page), "vary") == "Accept-Encoding"
+    end
+    test "a Vary that already covers Accept-Encoding is not repeated" do
+      let same = run("br", fn conn -> json_page(HttpServer.put_resp_header(conn, "Vary", "Origin, accept-encoding")))
+      assert count_header(same, "vary") == 1
+      let star = run("br", fn conn -> json_page(HttpServer.put_resp_header(conn, "Vary", "*")))
+      assert count_header(star, "vary") == 1
+    end
+    test "another Vary is kept" do
+      let conn = run("br", fn conn -> json_page(HttpServer.put_resp_header(conn, "Vary", "Origin")))
+      assert count_header(conn, "vary") == 2
+    end
+    test "status and other headers survive" do
+      let conn = run("br", fn conn ->
+        HttpServer.json(HttpServer.put_resp_header(conn, "x-page", "7"), 404, long_text()))
+      assert HttpServer.status(conn) == 404
+      assert header(conn, "x-page") == "7"
+      assert header(conn, "content-type") == "application/json"
+      assert HttpServer.halted(conn)
+    end
+    test "a Content-Length for the original body is dropped" do
+      let conn = run("br", fn conn ->
+        json_page(HttpServer.put_resp_header(conn, "Content-Length", "4200")))
+      assert count_header(conn, "content-length") == 0
+    end
+    test "a strong ETag becomes weak; a weak one is kept" do
+      let strong = run("br", fn conn -> json_page(HttpServer.put_resp_header(conn, "ETag", "\"v1\"")))
+      assert header(strong, "etag") == "W/\"v1\""
+      let weak = run("br", fn conn -> json_page(HttpServer.put_resp_header(conn, "ETag", "W/\"v1\"")))
+      assert header(weak, "etag") == "W/\"v1\""
+      let plain = run("", fn conn -> json_page(HttpServer.put_resp_header(conn, "ETag", "\"v1\"")))
+      assert header(plain, "etag") == "\"v1\""
+    end
+  end
+
+  describe "responses left alone" do
+    test "a short body" do
+      let conn = run("br", fn conn -> HttpServer.json(conn, 200, "{}"))
+      assert header(conn, "content-encoding") == ""
+      assert HttpServer.resp_body(conn) == "{}"
+    end
+    test "a type that is already compressed" do
+      assert untouched(run("br", fn conn ->
+        HttpServer.send_resp(HttpServer.put_resp_header(conn, "content-type", "image/png"), 200, long_text())))
+    end
+    test "no Content-Type" do
+      assert untouched(run("br", fn conn -> HttpServer.send_resp(conn, 200, long_text())))
+    end
+    test "a body that already has a Content-Encoding" do
+      let conn = run("br", fn conn -> json_page(HttpServer.put_resp_header(conn, "Content-Encoding", "zstd")))
+      assert header(conn, "content-encoding") == "zstd"
+      assert HttpServer.resp_body(conn) == long_text()
+    end
+    test "Cache-Control: no-transform" do
+      assert untouched(run("br", fn conn ->
+        json_page(HttpServer.put_resp_header(conn, "Cache-Control", "public, No-Transform"))))
+    end
+    test "a partial response" do
+      assert untouched(run("br", fn conn -> HttpServer.json(conn, 206, long_text())))
+    end
+    test "a conn the plug did not answer" do
+      let conn = run("br", fn conn -> conn)
+      assert !HttpServer.halted(conn)
+      assert List.length(HttpServer.resp_headers(conn)) == 0
+    end
+    test "a WebSocket upgrade" do
+      let conn = run("br", fn conn -> WebSocket.upgrade(conn, fn _ -> ()))
+      assert HttpServer.status(conn) == 101
+      assert List.length(HttpServer.resp_headers(conn)) == 0
+    end
+  end
+
+  describe "compressible types" do
+    test "text, JSON, JavaScript, XML, SVG and wasm" do
+      let types = ["text/html; charset=utf-8", "TEXT/CSS", "application/json",
+        "application/problem+json", "application/javascript", "application/xml",
+        "application/atom+xml", "image/svg+xml", "application/wasm"]
+      assert List.all(types, fn t -> Bastion.Compression.compressible(t))
+    end
+    test "not images, archives, fonts or arbitrary bytes" do
+      let types = ["image/png", "font/woff2", "application/zip", "application/octet-stream", ""]
+      assert !List.any(types, fn t -> Bastion.Compression.compressible(t))
+    end
+  end
+
+  describe "configuration" do
+    test "min_bytes is the smallest body compressed" do
+      let body = String.repeat("a", 100)
+      let at = fn n ->
+        let config = Bastion.Compression.with_min_bytes(Bastion.Compression.default_config(), n)
+        let plug = Bastion.Compression.wrap_with(config, fn conn -> HttpServer.text(conn, 200, body))
+        header(plug(request("br")), "content-encoding")
+      assert at(100) == "br"
+      assert at(101) == ""
+    end
+    test "levels reach the codecs" do
+      let sized = fn (config, accept) ->
+        let plug = Bastion.Compression.wrap_with(config, json_page)
+        decoded(plug(request(accept)))
+      let config = Bastion.Compression.default_config()
+        |> Bastion.Compression.with_brotli_level(11)
+        |> Bastion.Compression.with_gzip_level(1)
+      assert sized(config, "br") == long_text()
+      assert sized(config, "gzip") == long_text()
+    end
+    test "levels out of range are clamped" do
+      let config = Bastion.Compression.default_config()
+        |> Bastion.Compression.with_brotli_level(99)
+        |> Bastion.Compression.with_gzip_level(0)
+      let br = Bastion.Compression.wrap_with(config, json_page)
+      let gz = Bastion.Compression.wrap_with(config, json_page)
+      assert decoded(br(request("br"))) == long_text()
+      assert header(br(request("br")), "content-encoding") == "br"
+      assert decoded(gz(request("gzip"))) == long_text()
+      assert header(gz(request("gzip")), "content-encoding") == "gzip"
+    end
+  end
+end

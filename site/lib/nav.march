@@ -1,0 +1,68 @@
+-- The documentation's sections, in reading order. A page must be listed here to
+-- appear in the sidebar, the previous and next links, and search.
+mod SiteNav do
+
+  -- source is the file to edit, from the top of the repository.
+  type Entry = { slug : String, label : String, source : String }
+
+  fn sections() : List((String, List(Entry))) do
+    [
+      ("Start here", [
+        entry("index", "Overview", "site/pages/docs/index.md"),
+        entry("getting-started", "Getting started", "guides/getting-started.md"),
+        entry("march-for-web-developers", "March for web developers", "guides/march-for-web-developers.md"),
+        entry("project-structure", "Project structure", "guides/project-structure.md"),
+        entry("coming-from-phoenix", "Coming from Phoenix", "site/pages/docs/coming-from-phoenix.md")
+      ]),
+      ("Guides", [
+        entry("request-lifecycle", "Request lifecycle", "guides/request-lifecycle.md"),
+        entry("routing", "Routing", "guides/routing.md"),
+        entry("controllers", "Controllers", "guides/controllers.md"),
+        entry("templates", "Templates", "guides/templates.md"),
+        entry("forms", "Forms", "guides/forms.md"),
+        entry("islands", "Islands", "guides/islands.md"),
+        entry("https", "HTTPS and HTTP/3", "guides/https.md"),
+        entry("audit", "Audit your app", "guides/audit.md"),
+        entry("coding-agents", "Coding agents", "guides/coding-agents.md")
+      ]),
+      ("Reference", [
+        entry("commands", "Commands", "forge.toml"),
+        entry("status", "What works today", "site/pages/docs/status.md"),
+        entry("performance", "Performance", "site/pages/docs/performance.md")
+      ])
+    ]
+  end
+
+  pfn entry(slug : String, label : String, source : String) : Entry do
+    { slug: slug, label: label, source: source }
+  end
+
+  fn entries() : List(Entry) do
+    List.flat_map(sections(), fn section ->
+      match section do
+      (_, items) -> items
+      end)
+  end
+
+  fn listed(slug : String) : Bool do
+    List.any(entries(), fn e -> e.slug == slug)
+  end
+
+  fn find(slug : String) : Option(Entry) do
+    List.head_opt(List.filter(entries(), fn e -> e.slug == slug))
+  end
+
+  doc "The pages before and after this one."
+  fn neighbours(slug : String) : (Option(Entry), Option(Entry)) do
+    walk(entries(), None, slug)
+  end
+
+  pfn walk(items : List(Entry), before : Option(Entry), slug : String) : (Option(Entry), Option(Entry)) do
+    match items do
+    Nil -> (None, None)
+    Cons(item, rest) ->
+      if item.slug == slug do (before, List.head_opt(rest))
+      else walk(rest, Some(item), slug) end
+    end
+  end
+end

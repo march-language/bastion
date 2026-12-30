@@ -1,0 +1,48 @@
+mod NoteControllerTest do
+  needs IO.NetListen
+  needs IO.Clock
+
+  import Bastion.Test.Conn
+  import NoteController
+
+  pfn post(body : String) : Conn do
+    NoteController.create_api(build_conn_with_body("POST", "/notes", body))
+  end
+
+  describe "note controller" do
+    test "sends HTML" do
+      let conn = NoteController.page(build_conn("GET", "/notes"))
+      let _ = assert_status(conn, 200)
+      let _ = assert_html_contains(conn, "Notes")
+      ()
+    end
+
+    test "sends JSON" do
+      let conn = NoteController.status(build_conn("GET", "/status"))
+      let _ = assert_json(conn, "{\"status\":\"ok\"}")
+      ()
+    end
+
+    test "redirects" do
+      let conn = NoteController.old_page(build_conn("GET", "/old"))
+      let _ = assert_redirected_to(conn, "/notes")
+      ()
+    end
+
+    test "reads a JSON body" do
+      let conn = post("{\"title\":\"Milk\"}")
+      let _ = assert_status(conn, 201)
+      assert (resp_body(conn) == "Saved Milk")
+    end
+
+    test "malformed JSON is a 400" do
+      let _ = assert_status(post("{nope"), 400)
+      ()
+    end
+
+    test "a missing title is a 422" do
+      let _ = assert_status(post("{}"), 422)
+      ()
+    end
+  end
+end

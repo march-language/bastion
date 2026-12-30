@@ -1,0 +1,48 @@
+mod MessageRoutes do
+  needs IO.NetListen
+
+  import FallbackController
+  import Request
+  import Response
+  import Router
+
+  fn index(conn : Conn) : Conn do
+    match Request.get_query_param(conn, "q") do
+    Some(term) -> Response.text(conn, 200, "Searching for " ++ term)
+    None       -> Response.text(conn, 200, "All messages")
+    end
+  end
+
+  fn create(conn : Conn) : Conn do
+    Response.text(conn, 201, "Created")
+  end
+
+  fn show(conn : Conn) : Controller.ActionResult do
+    match Request.path_param(conn, "id") do
+    None      -> Controller.ActionError(404, "No such message")
+    Some(raw) ->
+      match string_to_int(raw) do
+      Some(id) -> Controller.ActionOk(Response.text(conn, 200, "Message " ++ int_to_string(id)))
+      None     -> Controller.ActionError(404, "No such message")
+      end
+    end
+  end
+
+  pfn messages() : Router do
+    Router.new()
+    |> Router.get("/", fn conn -> index(conn))
+    |> Router.post("/", fn conn -> create(conn))
+    |> Router.action(:get, "/:id", fn conn -> show(conn))
+  end
+
+  fn router() : Router do
+    Router.new()
+    |> Router.scope("/messages", messages())
+  end
+
+  fn api_router() : Router do
+    Router.new()
+    |> Router.fallback(fn conn -> fn result -> FallbackController.call_json(conn, result))
+    |> Router.action(:get, "/api/messages/:id", fn conn -> show(conn))
+  end
+end

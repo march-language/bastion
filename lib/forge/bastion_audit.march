@@ -1,0 +1,204 @@
+-- Forge.BastionAudit — forge bastion.audit
+--
+-- Looks for common security and speed problems in a Bastion app:
+--   1. in the code, from what `forge facts` says main can reach
+--   2. in the pages, if `forge bastion.server` runs, by a GET to each route
+--      without a parameter. It never sends anything else.
+-- The rules are in Forge.AuditRules. See guides/audit.md.
+--
+-- It exits with 1 if it finds an error, and with 2 if it could not look.
+
+mod Forge.BastionAudit do
+
+  needs IO.Clock
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.NetConnect
+  needs IO.Process
+
+  import Forge.AuditRules
+  import Forge.DevClient
+  import Forge.Project
+  import Forge.QueryReport
+  import Forge.Routes
+
+  let max_pages = 50
+
+  doc "Audit a project. `with_pages` is false to look at the code only."
+  fn audit(proj, with_pages : Bool) : Result(Report, String) do
+    let? facts = code_facts(proj)
+    let findings = Forge.AuditRules.check_code(facts)
+    if !with_pages do Ok({ findings: findings, pages: 0, skipped: "" })
+    else
+      match Forge.DevClient.running_url(proj) do
+      Err(why) -> Ok({ findings: findings, pages: 0, skipped: "The pages were not checked. " ++ why })
+      Ok(url) ->
+        let paths = page_paths(Option.unwrap_or(Forge.DevClient.running_routes(proj), facts.routes))
+        let left_out = List.length(paths) - max_pages
+        let before = last_request(proj)
+        let tried = List.map(List.take(paths, max_pages), fn p -> load(url, p))
+        let pages = List.filter_map(tried, fn t -> Result.to_option(t))
+        let failures = List.filter_map(tried, fn t ->
+          match t do
+          Err(why) -> Some(why)
+          Ok(_)    -> None
+          end)
+        let notes = if left_out > 0 do List.append(failures, ["Only the first " ++ int_to_string(max_pages) ++ " pages were checked."]) else failures end
+        let repeated = match Forge.DevClient.ask(proj, "queries/" ++ int_to_string(before)) do
+          Ok(found) -> Forge.QueryReport.repeated(found)
+          Err(_)    -> []
+        end
+        Ok({ findings: List.concat([findings, Forge.AuditRules.check_pages(pages), Forge.AuditRules.check_queries(repeated)]),
+             pages: List.length(pages), skipped: String.join(notes, "\n") })
+      end
+    end
+  end
+
+  -- ── The code ──────────────────────────────────────────────────────────────
+
+  -- `forge facts` prints thousands of lines, such as "refs<TAB>App.main<TAB>Router.new".
+  -- Following them in March takes seconds, because tasks are interpreted, so awk
+  -- does it. It prints "reached<TAB>G" for each watched function that main reaches,
+  -- and "use<TAB>G<TAB>F<TAB>file<TAB>line" where the app's own F names G.
+  -- `forge facts --rules` could do this too, but it needs a program that not every
+  -- March install has.
+  let follow = """
+    BEGIN { FS = "\t"; n = split(watched, names, " "); for (i = 1; i <= n; i++) watch[names[i]] = 1 }
+    $1 == "fn" { module[$2] = $4 }
+    $1 == "module_pkg" { pkg[$2] = $3 }
+    $1 == "at" { at[$2] = $3 "\t" $4 }
+    $1 == "refs" { refs[$2] = refs[$2] "\t" $3 }
+    END {
+      for (f in module) if (f ~ /[.]main$/ && pkg[module[f]] == app) { seen[f] = 1; queue[++last] = f }
+      if (!last) { print "no main"; exit }
+      for (first = 1; first <= last; first++) {
+        f = queue[first]
+        if (f in watch) print "reached\t" f
+        n = split(refs[f], to, "\t")
+        for (i = 2; i <= n; i++) {
+          if ((to[i] in watch) && pkg[module[f]] == app) print "use\t" to[i] "\t" f "\t" at[f]
+          if (!(to[i] in seen)) { seen[to[i]] = 1; queue[++last] = to[i] }
+        }
+      }
+    }
+  """
+
+  pfn code_facts(proj) : Result(CodeFacts, String) do
+    let script = """
+      cd "$1" || exit 1
+      work=$(mktemp -d) || exit 1
+      trap 'rm -rf "$work"' EXIT
+      if forge facts > "$work/facts" 2> "$work/errors"; then
+        LC_ALL=C awk -v app="$2" -v watched="$3" "$4" "$work/facts"
+      else
+        echo failed
+        # Most of the output is warnings.
+        grep -A 1 -E ':[0-9]+: (parse )?error' "$work/errors" | head -n 40 | grep . || tail -n 20 "$work/errors"
+      fi
+    """
+    let out = Forge.DevClient.shell(script, [proj.root, proj.name, String.join(Forge.AuditRules.watched(), " "), follow])
+    let rows = List.map(String.split(String.trim(out), "\n"), fn l -> String.split(l, "\t"))
+    match rows do
+    Cons(["failed"], _) ->
+      Err("The code doesn't compile, so it can't be audited:\n" ++ String.trim(String.replace(out, "failed\n", "")))
+    Cons(["no main"], _) -> Err("This project has no main function, so there is no app to audit.")
+    Cons([""], _) -> Err("`forge facts` gave no answer.")
+    _ ->
+      Ok({ uses: List.filter_map(rows, fn r -> use_of(proj.root ++ "/", r)),
+           reached: List.filter_map(rows, fn r ->
+             match r do
+             ["reached", f] -> Some(f)
+             _              -> None
+             end),
+           routes: List.map(Forge.Routes.source_routes(proj), fn r -> (String.to_uppercase(r.method_str), r.path)) })
+    end
+  end
+
+  pfn use_of(root : String, row : List(String)) : Option(Use) do
+    match row do
+    ["use", target, f, file, line] ->
+      Some({ target: target, place: String.replace(file, root, "") ++ ":" ++ line ++ ", " ++ f })
+    _ -> None
+    end
+  end
+
+  -- ── The pages ─────────────────────────────────────────────────────────────
+
+  -- The routes that a GET can reach without knowing a value for a parameter.
+  pfn page_paths(routes : List((String, String))) : List(String) do
+    List.fold_left(routes, [], fn (kept, r) ->
+      match r do
+      (method, path) ->
+        let fixed = String.starts_with(path, "/") && !String.contains(path, ":") && !String.contains(path, "*")
+        if method == "GET" && fixed && !List.member(kept, path) do List.append(kept, [path]) else kept end
+      end)
+  end
+
+  -- The number of the newest request, so that the audit looks only at its own.
+  pfn last_request(proj) : Int do
+    match Forge.DevClient.ask(proj, "queries/1000000000") do
+    Ok(found) -> Forge.DevClient.int_field(found, ["last"])
+    Err(_)    -> 0
+    end
+  end
+
+  pfn load(url : String, path : String) : Result(Page, String) do
+    match Forge.DevClient.fetch(Http.Get, url ++ path, [], "") do
+    Err(why) -> Err("GET " ++ path ++ " was not checked: " ++ why)
+    Ok(resp) ->
+      let body = Http.response_body(resp)
+      let headers = List.map(Http.response_headers(resp), fn h ->
+        match h do
+        Header(name, value) -> (String.to_lowercase(name), value)
+        end)
+      let compressed = if Forge.AuditRules.worth_compressing(String.byte_size(body)) do Some(is_compressed(url ++ path)) else None end
+      Ok({ path: path, status: Http.response_status_code(resp), headers: headers, body: body, compressed: compressed })
+    end
+  end
+
+  pfn is_compressed(url : String) : Bool do
+    match Forge.DevClient.fetch(Http.Get, url, [("accept-encoding", "gzip, br")], "") do
+    Ok(resp) -> Option.is_some(Http.get_header(resp, "content-encoding"))
+    Err(_)   -> false
+    end
+  end
+
+  -- ── The command ───────────────────────────────────────────────────────────
+
+  let usage = "Usage: forge bastion.audit [--json] [--code-only] [--ignore RULE,RULE]"
+
+  type Options = { json : Bool, code_only : Bool, ignored : List(String) }
+
+  pfn options(args : List(String), found : Options) : Result(Options, String) do
+    match args do
+    Nil                                -> Ok(found)
+    Cons("--json", rest)               -> options(rest, { found with json: true })
+    Cons("--code-only", rest)          -> options(rest, { found with code_only: true })
+    Cons("--ignore", Cons(rules, rest)) ->
+      options(rest, { found with ignored: List.append(found.ignored, String.split(rules, ",")) })
+    Cons(_, _)                         -> Err(usage)
+    end
+  end
+
+  pfn run(args : List(String)) : Result(Bool, String) do
+    let? opts = options(args, { json: false, code_only: false, ignored: [] })
+    let? proj = Forge.Project.load()
+    let? full = audit(proj, !opts.code_only)
+    let report = Forge.AuditRules.without(full, opts.ignored)
+    Authority.must(println(if opts.json do Forge.AuditRules.to_json(report) else Forge.AuditRules.to_text(report) end))
+    Ok(Forge.AuditRules.failed(report))
+  end
+
+  fn main() needs IO.Clock, IO.Console, IO.FileRead, IO.FileWrite, IO.NetConnect, IO.Process do
+    let raw = Authority.must(Env.get("FORGE_TASK_ARGS", ""))
+    match run(if String.is_empty(raw) do [] else String.split(raw, "\n") end) do
+    Ok(false) -> ()
+    Ok(true)  -> Authority.must(Process.exit(1))
+    Err(why)  ->
+      Authority.must(IO.warn(why))
+      Authority.must(Process.exit(2))
+    end
+  end
+
+end

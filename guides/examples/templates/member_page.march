@@ -1,0 +1,12 @@
+mod MemberPage do
+  needs IO.NetListen
+
+  import HttpServer
+  import Response
+  import Ui.MemberCard
+
+  fn index(conn : Conn) : Conn do
+    let card = Ui.MemberCard.render(["Ada", "Grace"])
+    Response.html(conn, 200, IOList.to_string(card))
+  end
+end

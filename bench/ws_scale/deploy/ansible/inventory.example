@@ -9,7 +9,7 @@ ws-scale-client-2 ansible_host=192.0.2.12 private_ip=10.110.0.4
 
 [all:vars]
 ansible_user=root
-tf_march_ref=3131fdfd4a561d5c49fbd9ccb49bada073083e9a
+tf_march_ref=v0.10.0
 tf_bench_port_first=9000
 tf_bench_port_count=16
 tf_server_size=m-4vcpu-32gb

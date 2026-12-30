@@ -1,0 +1,271 @@
+-- e2e/fixtures/pwa_fixture.march — routes for the browser tests of Bastion.Pwa.
+--
+-- server/bastion.sh copies this file into the generated app and wraps the
+-- app's handler with PwaFixture.wrap.  /pwa/state changes how the server
+-- answers while a test runs, so the switches and counters live in a Vault
+-- shared by every request.
+
+mod PwaFixture do
+  needs IO.FileRead
+  needs IO.Mut
+  needs IO.NetListen
+  needs IO.Process
+  needs IO.Random
+
+  import HttpServer
+  import Request
+  import Bastion.Html
+  import Bastion.Crypto
+  import Bastion.Etag
+  import Bastion.Pwa
+  import Bastion.Session
+
+  let table_name = "pwa_fixture"
+  let session_secret = "pwa-fixture-secret-key-base-for-browser-tests"
+  let visitor_name = "Ada"
+
+  -- ── Shared state ──────────────────────────────────────────────────
+
+  pfn table() : Vault(Int) do
+    Authority.must(Vault.open(table_name))
+  end
+
+  pfn is_on(switch : String) : Bool do
+    Vault.get_or(table(), switch, 0) == 1
+  end
+
+  pfn turn_on(switch : String) : Unit do
+    Vault.set(table(), switch, 1)
+  end
+
+  -- The render count keeps rising, so no two pages in a run share a count.
+  pfn reset() : Unit do
+    let t = table()
+    Vault.set(t, "gone", 0)
+    Vault.set(t, "login_wall", 0)
+    Vault.set(t, "version_2", 0)
+    Vault.set(t, "disable", 0)
+    Vault.set(t, "freeze", 0)
+    Vault.set(t, "own_offline", 0)
+    Vault.set(t, "submits", 0)
+  end
+
+  pfn apply_switch(param : (String, String)) : Unit do
+    match param do
+    ("reset", "1")      -> reset()
+    ("gone", "1")       -> turn_on("gone")
+    ("login_wall", "1") -> turn_on("login_wall")
+    ("version", "2")    -> turn_on("version_2")
+    ("disable", "1")    -> turn_on("disable")
+    ("freeze", "1")     -> turn_on("freeze")
+    ("own_offline", "1") -> turn_on("own_offline")
+    _                   -> ()
+    end
+  end
+
+  -- ── Plug ──────────────────────────────────────────────────────────
+
+  -- /pwa/missing.css is a 404 and /pwa/unmarked is HTML: neither may be saved.
+  pfn config() : PwaConfig do
+    Bastion.Pwa.config("PWA Fixture", "Fixture")
+    |> Bastion.Pwa.with_precache(["/pwa/style-aaaaaaaa.css", "/pwa/missing.css", "/pwa/unmarked"])
+  end
+
+  doc "Serve the fixture and PWA routes; pass every other request to `handler`."
+  fn wrap(handler : (Conn needs c) -> (Conn needs c) needs c2) : ((Conn needs c) -> (Conn needs c) needs (c, c2, IO.FileRead, IO.Mut, IO.Process, IO.Random)) do
+    let cfg       = config()
+    let normal    = Bastion.Pwa.plug(cfg)
+    let version_2 = Bastion.Pwa.plug(Bastion.Pwa.with_precache(cfg, ["/css/app.css"]))
+    let own_offline = Bastion.Pwa.plug(Bastion.Pwa.with_offline_path(cfg, "/pwa/offline"))
+    let disabled  = Bastion.Pwa.plug(Bastion.Pwa.with_enabled(cfg, false))
+    let head      = Bastion.Pwa.head_tags(cfg)
+    fn conn -> do
+      let c = match do
+        HttpServer.path(conn) != "/sw.js" -> normal(conn)
+        is_on("disable") -> disabled(conn)
+        is_on("version_2") -> version_2(conn)
+        is_on("own_offline") -> own_offline(conn)
+        _ -> normal(conn)
+      end
+      if HttpServer.halted(c) do c
+      else
+        let c = route(c, head)
+        if HttpServer.halted(c) do c else handler(c) end
+      end
+    end
+  end
+
+  pfn route(conn : Conn, head : String) : Conn do
+    match HttpServer.path(conn) do
+    "/pwa/public"             -> public_page(conn, head)
+    "/pwa/style-aaaaaaaa.css" ->
+      css(conn, "public, max-age=31536000, immutable", "body { color: rgb(1, 2, 3); }")
+    "/pwa/short.css"          ->
+      css(conn, "public, max-age=1", "body { background-color: rgb(4, 5, 6); }")
+    "/pwa/visitor"            -> visitor_page(conn, head)
+    -- As an app route that forgets Cache-Control, and one that sends Vary.
+    "/pwa/visitor.css"        ->
+      conn
+      |> HttpServer.put_resp_header("content-type", "text/css; charset=utf-8")
+      |> HttpServer.send_resp(200, "h1 { color: rgb(7, 8, 9); }")
+    "/pwa/avatar.svg"         ->
+      conn
+      |> HttpServer.put_resp_header("content-type", "image/svg+xml")
+      |> HttpServer.put_resp_header("cache-control", "public, max-age=60")
+      |> HttpServer.put_resp_header("vary", "Cookie")
+      |> HttpServer.send_resp(200, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" height=\"9\"/>")
+    "/pwa/signed-in"          -> signed_in_page(conn, head)
+    "/pwa/sign-out"           ->
+      conn
+      |> Bastion.Session.load(session_secret)
+      |> Bastion.Session.clear()
+      |> html(200, page(head, "<h1>Signed out</h1>"))
+    "/pwa/clear-saved"        ->
+      conn
+      |> Bastion.Pwa.clear_saved()
+      |> html(200, page(head, "<h1>Cleared</h1>"))
+    "/pwa/offline"            -> own_offline_page(conn, head)
+    "/pwa/unmarked"           -> html(conn, 200, page(head, "<h1>Unmarked</h1>"))
+    "/pwa/state"              ->
+      let _ = List.map(Request.query_params(conn), fn param -> apply_switch(param))
+      text(conn, "ok")
+    "/pwa/form"               -> html(conn, 200, page(form_head(head), post_form()))
+    "/pwa/get-form"           -> html(conn, 200, page(form_head(head), get_form()))
+    "/pwa/submit"             -> submit(conn)
+    "/pwa/submits"            -> text(conn, int_to_string(Vault.get_or(table(), "submits", 0)))
+    "/pwa/echo"               ->
+      html(conn, 200, "<p id=\"echo\">" ++ Bastion.Html.escape(HttpServer.query_string(conn)) ++ "</p>")
+    _                         -> conn
+    end
+  end
+
+  -- ── Pages ─────────────────────────────────────────────────────────
+
+  -- Must not load a session: this is the page that may be saved.
+  -- The count is in the body, so every request gets a new ETag and a 200.
+  -- "freeze" holds the count, so that a conditional request gets a 304.
+  pfn public_page(conn : Conn, head : String) : Conn do
+    match do
+      is_on("gone") -> html(conn, 404, page(head, "<h1>Gone</h1>"))
+      is_on("login_wall") ->
+        conn
+        |> HttpServer.put_resp_header("location", "/pwa/unmarked")
+        |> HttpServer.send_resp(302, "")
+      _ ->
+        let count = if is_on("freeze") do Vault.get_or(table(), "renders", 0)
+          else Vault.incr(table(), "renders", 1) end
+        let styles = "\n<link rel=\"stylesheet\" href=\"/pwa/style-aaaaaaaa.css\">"
+          ++ "\n<link rel=\"stylesheet\" href=\"/pwa/short.css\">"
+        let body = page(head ++ styles,
+          "<h1>Public</h1>\n<p id=\"count\">" ++ int_to_string(count) ++ "</p>")
+        let tag = "\"" ++ String.slice_bytes(Bastion.Crypto.sha256(body), 0, 16) ++ "\""
+        let marked = conn
+          |> Bastion.Pwa.cacheable()
+          |> HttpServer.put_resp_header("etag", tag)
+        let known = match HttpServer.get_req_header(conn, "if-none-match") do
+          Some(value) -> Bastion.Etag.matches(value, tag)
+          None        -> false
+          end
+        if known do HttpServer.send_resp(marked, 304, "")
+        else html(marked, 200, body) end
+    end
+  end
+
+  -- A page that may be saved, with files that may not, and short.css, which may.
+  pfn visitor_page(conn : Conn, head : String) : Conn do
+    let styles = "\n<link rel=\"stylesheet\" href=\"/pwa/visitor.css\">"
+      ++ "\n<link rel=\"stylesheet\" href=\"/pwa/short.css\">"
+    conn
+    |> Bastion.Pwa.cacheable()
+    |> html(200, page(head ++ styles, "<h1>Visitor</h1>\n<img src=\"/pwa/avatar.svg\" alt=\"\">"))
+  end
+
+  -- bastion.sh runs the app as production, so the session cookie is Secure.
+  -- WebKit drops it over plain HTTP, even on localhost, and shows "nobody".
+  pfn signed_in_page(conn : Conn, head : String) : Conn do
+    let loaded = Bastion.Session.load(conn, session_secret)
+    let c = match Request.get_query_param(conn, "login") do
+      Some("1") -> Bastion.Session.put(loaded, "name", visitor_name)
+      _         -> loaded
+      end
+    c
+    |> Bastion.Pwa.cacheable()
+    |> html(200, page(head, "<h1>Signed in</h1>\n" ++ name_line(c)))
+  end
+
+  -- An app's own offline page, in a layout that shows who is signed in.
+  pfn own_offline_page(conn : Conn, head : String) : Conn do
+    let c = Bastion.Session.load(conn, session_secret)
+    html(c, 200, page(head, "<h1>Own offline page</h1>\n" ++ name_line(c)))
+  end
+
+  pfn name_line(conn : Conn) : String do
+    let name = match Bastion.Session.get(conn, "name") do
+      Some(n) -> n
+      None    -> "nobody"
+      end
+    "<p id=\"name\">" ++ Bastion.Html.escape(name) ++ "</p>"
+  end
+
+  pfn form_head(head : String) : String do
+    head ++ "\n<script src=\"/_bastion/form-enhance.js\" defer></script>"
+  end
+
+  pfn post_form() : String do
+    "<form method=\"post\" action=\"/pwa/submit\" data-enhance>\n"
+      ++ "<input name=\"note\" aria-label=\"Note\">\n"
+      ++ "<button type=\"submit\">Save</button>\n</form>"
+  end
+
+  pfn get_form() : String do
+    "<form method=\"get\" action=\"/pwa/echo\" data-enhance>\n"
+      ++ "<input name=\"q\" aria-label=\"Query\">\n"
+      ++ "<button type=\"submit\">Search</button>\n</form>"
+  end
+
+  pfn submit(conn : Conn) : Conn do
+    if HttpServer.method(conn) != :post do
+      html(conn, 405, "<p>POST only</p>")
+    else
+      let _ = Vault.incr(table(), "submits", 1)
+      match Request.get_query_param(conn, "fail") do
+      Some("1") -> html(conn, 502, "<p>Bad gateway</p>")
+      _         ->
+        match Request.get_query_param(conn, "redirect") do
+        Some("1") ->
+          conn
+          |> HttpServer.put_resp_header("location", "/pwa/unmarked")
+          |> HttpServer.send_resp(303, "")
+        _ -> html(conn, 200, "<p id=\"submitted\">Submitted</p>")
+        end
+      end
+    end
+  end
+
+  pfn page(head : String, body : String) : String do
+    "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>PWA fixture</title>\n"
+      ++ head ++ "\n</head>\n<body>\n" ++ body ++ "\n</body>\n</html>\n"
+  end
+
+  -- ── Responses ─────────────────────────────────────────────────────
+
+  pfn html(conn : Conn, status : Int, body : String) : Conn do
+    conn
+    |> HttpServer.put_resp_header("content-type", "text/html; charset=utf-8")
+    |> HttpServer.send_resp(status, body)
+  end
+
+  pfn css(conn : Conn, cache_control : String, body : String) : Conn do
+    conn
+    |> HttpServer.put_resp_header("content-type", "text/css; charset=utf-8")
+    |> HttpServer.put_resp_header("cache-control", cache_control)
+    |> HttpServer.send_resp(200, body)
+  end
+
+  pfn text(conn : Conn, body : String) : Conn do
+    conn
+    |> HttpServer.put_resp_header("content-type", "text/plain; charset=utf-8")
+    |> HttpServer.put_resp_header("cache-control", "no-store")
+    |> HttpServer.send_resp(200, body)
+  end
+end

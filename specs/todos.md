@@ -92,6 +92,10 @@ Specced and queued. Roughly priority order within each group.
 - [ ] **Crash REPL** — on panic store crash context (conn, params, assigns, error) in Vault with 1hr TTL; `/_bastion/debug/:session_id` WebSocket serves a `March.Repl` session with crash bindings injected (dev only). Blocked on `March.Repl`; `debug_socket/2` answers 404
 - [x] Hot deploy / connection draining — `lib/health.march`: `Bastion.Health.plug` serves `GET /health`; `start_drain()`/`draining?()` Vault-backed drain flag; `plug_with_checks/2` runs custom probes; 503 on drain
 - [x] `forge dev` dashboard — `lib/metrics.march` (`Bastion.Metrics`): `instrument/1` timing wrapper + `record/1` plug, `summary()`, Vault ring buffer; `lib/dev.march` extended with `dashboard` plug serving `/_bastion` HTML page with request stats and recent request log
+- [x] **Dev MCP server** — `forge bastion.mcp` ([dev-mcp.md](dev-mcp.md), phases 0 to 2)
+- [x] **`forge bastion.audit` and the `audit` tool** ([dev-mcp.md](dev-mcp.md), phase 3)
+- [x] Query recording, and the `queries` and `explain` tools ([dev-mcp.md](dev-mcp.md), phase 4)
+- [ ] Move to Depot 0.10.0, so that the query tools see reads. The scaffold's `Pid(PoolState)` must change with it
 - [ ] Embedded asset size limits — determine threshold for `--embed-assets` ([open-questions.md](open-questions.md) §8)
 
 ### Generators

@@ -1,0 +1,37 @@
+mod QuantityTest do
+  needs IO.NetListen
+  needs IO.Clock
+
+  import Bastion.Test.Conn
+  import Quantity
+  import TicketPage
+
+  pfn press(state : String, tag : String) : String do
+    Quantity.update(state, "{\"tag\":\"" ++ tag ++ "\"}")
+  end
+
+  describe "the quantity island" do
+    test "More adds one" do
+      assert (press("1", "More") == "2")
+    end
+
+    test "Less stops at one" do
+      assert (press("2", "Less") == "1")
+      assert (press("1", "Less") == "1")
+    end
+
+    test "an unknown message changes nothing" do
+      assert (press("4", "Explode") == "4")
+    end
+
+    test "state that isn't a number is never put in the page" do
+      assert (!String.contains(Quantity.render_html("<script>"), "script"))
+    end
+
+    test "the page arrives with the island already drawn" do
+      let body = resp_body(TicketPage.show(build_conn("GET", "/tickets")))
+      assert (String.contains(body, "data-march-island=\"Quantity\""))
+      assert (String.contains(body, "<output>1</output>"))
+    end
+  end
+end

@@ -1,0 +1,58 @@
+mod PageController do
+
+  needs IO.NetListen
+
+  import HttpServer
+  import Controller
+  import Response
+  import Counter
+
+  fn home(conn : Conn) : Controller.ActionResult do
+    let counter = Counter.render(Counter.create({ initial: 0 }))
+    let html = layout("Home", ~H"""
+      <h1>Welcome to Hello!</h1>
+      <p>Edit <code>lib/page_controller.march</code> to get started.</p>
+      <p><a href="/about">About</a></p>
+      <h2>Interactive Counter (Island)</h2>
+      <div data-march-island="Counter" data-march-dataflow="server" data-march-state='{"count":0}'>${counter}</div>
+    """)
+    Controller.ActionOk(Response.html(conn, 200, html))
+  end
+
+  fn about(conn : Conn) : Controller.ActionResult do
+    let html = layout("About", ~H"""
+      <h1>About</h1>
+      <p>Built with <a href="https://github.com/march-lang/bastion">Bastion</a>.</p>
+    """)
+    Controller.ActionOk(Response.html(conn, 200, html))
+  end
+
+  fn greet(conn : Conn) : Controller.ActionResult do
+    let html = layout("Greeting", ~H"""
+      <h1>Hello from March</h1>
+    """)
+    Controller.ActionOk(Response.html(conn, 200, html))
+  end
+
+  -- `body` is a `~H` fragment (an IOList), which splices into the page as HTML.
+  -- A String would be escaped.
+  pfn layout(title : String, body : IOList) : String do
+    IOList.to_string(~H"""
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <title>${title} · Hello</title>
+      <link rel="stylesheet" href="/css/app.css">
+    </head>
+    <body>
+      <nav><a href="/">Home</a> <a href="/about">About</a></nav>
+      <main>${body}</main>
+      <script src="/_bastion/islands.js"></script>
+    </body>
+    </html>
+    """)
+  end
+
+end

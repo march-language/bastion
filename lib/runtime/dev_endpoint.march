@@ -1,0 +1,112 @@
+-- Bastion.DevEndpoint — what a running app tells `forge bastion.mcp`.
+--
+-- BastionServer.start_plug answers these, but only for a caller that holds the token `forge bastion.server`
+-- made for this run. Everyone else gets what the app says for that path,
+-- normally a 404. See specs/dev-mcp.md.
+--
+--   GET /_bastion/dev/routes       the app's routes
+--   GET /_bastion/dev/queries/12   the queries of each request after number 12
+--   GET /_bastion/dev/explain/34   the plan of query number 34
+--
+-- An app started any other way has no BASTION_DEV_TOKEN, so it has no endpoint.
+
+mod Bastion.DevEndpoint do
+
+  needs IO.Mut
+  needs IO.NetConnect
+  needs IO.NetListen
+  needs IO.Process
+  needs IO.Random
+
+  import HttpServer
+  import Router
+
+  -- The dev server makes 64 hex digits. Something this short was typed by hand.
+  let min_token_bytes = 32
+
+  doc """
+  The token callers must send, or None when this app must not have an endpoint:
+  `BASTION_DEV_TOKEN` is unset or shorter than 32 characters, or `MARCH_ENV`
+  names an environment other than dev.
+  """
+  fn token() : Option(String) do
+    if !Bastion.Dev.dev_env() do None
+    else
+      match Process.env("BASTION_DEV_TOKEN") do
+      Ok(Some(t)) -> if String.byte_size(t) >= min_token_bytes do Some(t) else None end
+      _           -> None
+      end
+    end
+  end
+
+  doc """
+  Answer the dev paths before `plug`. `plug` must be the finished handler, after-send
+  hooks included, because its response to a dev request is thrown away.
+  """
+  fn wrap(plug, token : String) do
+    Bastion.DevQueries.start()
+    let tracked = Bastion.DevQueries.track(plug)
+    fn conn ->
+      if dev_path(conn) && allowed(conn, token, HttpServer.peer_addr(conn)) do
+        answer(plug, conn)
+      else tracked(conn) end
+  end
+
+  pfn dev_path(conn : Conn) : Bool do
+    match HttpServer.path_info(conn) do
+    Cons("_bastion", Cons("dev", _)) -> true
+    _                                -> false
+    end
+  end
+
+  doc """
+  True when `conn` may use the dev endpoint: it came from this machine (`peer` is
+  its address), it holds the token, and it isn't from a web page, since browsers
+  add an `Origin` header to requests one site makes to another.
+  """
+  fn allowed(conn : Conn needs c, token : String, peer : String) : Bool do
+    let from_page = Option.is_some(HttpServer.get_req_header(conn, "origin"))
+    let auth = Option.unwrap_or(HttpServer.get_req_header(conn, "authorization"), "")
+    loopback(peer) && !from_page && Bastion.Crypto.secure_compare(auth, "Bearer " ++ token)
+  end
+
+  pfn loopback(peer : String) : Bool do
+    String.starts_with(peer, "127.") || peer == "::1" || String.starts_with(peer, "::ffff:127.")
+  end
+
+  -- The endpoint can't see inside the app's plug, so it sends the request through
+  -- with an assign that makes the first router it reaches list its routes.
+  pfn answer(plug, conn : Conn) : Conn do
+    match (HttpServer.method(conn), HttpServer.path_info(conn)) do
+    (:get, Cons(_, Cons(_, Cons("queries", Cons(since, Nil))))) ->
+      reply(conn, 200, Bastion.DevQueries.report(Result.unwrap_or(String.to_int(since), 0)))
+    (:get, Cons(_, Cons(_, Cons("explain", Cons(id, Nil))))) ->
+      match Bastion.DevQueries.explain(Result.unwrap_or(String.to_int(id), 0)) do
+      Ok(plan) -> reply(conn, 200, Json.Object([("plan", Json.Str(plan))]))
+      Err(why) -> reply(conn, 200, Json.Object([("error", Json.Str(why))]))
+      end
+    (:get, Cons(_, Cons(_, Cons("routes", Nil)))) ->
+      let asked = plug(HttpServer.assign(conn, Router.routes_assign(), Router.routes_wanted()))
+      match HttpServer.get_assign(asked, Router.routes_assign()) do
+      Some(found) when found != Router.routes_wanted() ->
+        let lines = List.filter(String.split(found, "\n"), fn l -> !String.is_empty(l))
+        reply(conn, 200, Json.Object([("routes", Json.Array(List.map(lines, fn l -> route(l))))]))
+      _ -> reply(conn, 404, Json.Object([("error", Json.Str("the request did not reach a router with routes"))]))
+      end
+    _ -> reply(conn, 404, Json.Object([("error", Json.Str("no such dev path"))]))
+    end
+  end
+
+  pfn route(line : String) : JsonValue do
+    match String.split_first(line, " ") do
+    Some((method, path)) -> Json.Object([("method", Json.Str(method)), ("path", Json.Str(path))])
+    None                 -> Json.Object([("method", Json.Str("")), ("path", Json.Str(line))])
+    end
+  end
+
+  pfn reply(conn : Conn, status : Int, body : JsonValue) : Conn do
+    HttpServer.put_resp_header(conn, "cache-control", "no-store")
+    |> HttpServer.json(status, Json.to_string(body))
+  end
+
+end

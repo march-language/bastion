@@ -50,6 +50,8 @@ forge lint --strict  # run the linter
 forge test           # run all tests
 forge bastion.new             # scaffold a new Bastion app
 forge bastion.server          # start the dev server with live reload
+forge bastion.mcp             # MCP server: lets a coding agent see the dev server
+forge bastion.audit           # look for common security and speed problems
 forge bastion.console         # REPL with the app loaded (--server also starts HTTP)
 forge bastion.routes          # print routes (--gen writes typed path helpers)
 forge bastion.assets          # esbuild bundling: build | deploy | watch
@@ -74,7 +76,16 @@ forge bastion.depot.reset       # roll back all migrations, re-apply (dev only)
 > The `bastion.*` tasks are the commands registered in `forge.toml` (see
 > `[archive.task.*]`). There is no bare `forge dev` / `forge gen.*`.
 
+**When you change a public API, update the guide that covers it in `guides/` and its
+example, then run `sh ci/check_guides.sh`.** The website in `site/` publishes the guides
+and quotes `guides/examples/invoices/invoices.march`; a new guide also needs a line in
+`site/lib/nav.march`.
+
 **After editing any `.march` file, run `forge check` to typecheck the whole project quickly before proceeding.**
+
+After editing `priv/march/`, `lib/pwa/pwa_rules.march` or `lib/view/form_rules.march`, run
+`python3 scripts/build_march_js.py`, then `python3 scripts/gen_island_runtime.py` (run the
+latter after any `priv/js` edit). The built files are committed; see `specs/pwa.md`.
 
 ---
 
@@ -91,21 +102,26 @@ bastion/
 │   │   ├── conn.march · conn_states.march · request.march · response.march
 │   │   ├── router.march · bastion_server.march
 │   │   └── controller.march · fallback_controller.march
-│   ├── middleware/            # middleware.march, typed_middleware.march, depot_middleware.march
+│   ├── middleware/            # middleware, typed_middleware, depot_middleware, compression
 │   ├── security/             # auth, gate, session, csrf, cors, crypto, hkdf,
 │   │                          #   security_headers, bastion_csp, rate_limit,
 │   │                          #   ws_limit(+_model)
 │   ├── islands/              # islands, island_view/_assets/_css/_server/_socket,
 │   │                          #   island_runtime_js, json_escape
 │   ├── channels/             # channel, channel_server, pubsub, pubsub_model, topic_subs
-│   ├── view/                 # html, css, js, form, flash, error_view, error_overlay
+│   ├── view/                 # html, css, js, form, flash, error_view, error_overlay, form_rules
+│   ├── pwa/                  # pwa (manifest, worker routes, seal), pwa_rules
 │   ├── assets/               # static.march, upload.march
 │   ├── cache/                # cache, etag, idempotency
 │   ├── observability/        # logger, metrics, otel, telemetry(+_aggregator), health
-│   ├── runtime/              # registry, cmd, fs, dev
+│   ├── runtime/              # registry, cmd, fs, dev, dev_endpoint
 │   ├── testing/              # test, test_conn/_auth/_channel/_depot/_island
 │   └── forge/                # forge CLI tasks, one file per `bastion.*` command
+├── guides/                    # user guides; every sample compiles (guides/examples/)
+├── site/                      # website: landing page + docs, built with Sigil (site/README.md)
 ├── priv/
+│   ├── march/                 # March sources of the service worker, page and form scripts
+│   ├── js/                    # browser scripts; bastion-sw, bastion-pwa, form-enhance are generated
 │   └── static/                # static assets (JS runtime, WASM bundles)
 ├── specs/                     # design specs (source of truth for unimplemented features)
 │   ├── README.md              # spec index
@@ -123,6 +139,7 @@ bastion/
 │   ├── csp.md
 │   ├── vault.md
 │   ├── caching.md
+│   ├── pwa.md
 │   ├── depot-integration.md
 │   ├── static-files.md · uploads.md
 │   ├── css-styling.md
@@ -191,10 +208,9 @@ Rule of thumb: if two browser tabs must always agree, use **Server**. If the
 state belongs to this one view, use **Client**. Add a channel to a Client
 island only when the state should survive reloads or sync across sessions.
 
-> Client-mode logic is meant to run as WASM in the browser, and the
-> `wasm32-unknown-unknown` target doesn't exist yet. The JS runtime, SSR and
-> the server↔island WebSocket loop all work, so the full Server-mode path
-> works today.
+> Client-mode logic runs as WASM in the browser. Build it with
+> `forge bastion.build.islands`; `guides/islands.md` lists what an island
+> can't use (files, sockets, actors, `Vault`).
 
 ### 2. Hydration strategy: when does the island wake up?
 
@@ -242,15 +258,14 @@ implemented in `lib/`. `~H` templates work both in plain `.march` files
 (lowered by `forge bastion.lower`), including the component system
 (`<.Component>`, named slots). The remaining
 gaps are mostly operational hardening (real OTLP export, config/TLS, the
-crash REPL) and the WASM browser target.
+crash REPL).
 
 The biggest blockers:
-1. WASM browser target (`wasm32-unknown-unknown`) — Tier 4 in the March compiler roadmap
-2. The error-overlay crash REPL (`/_bastion/debug/:id` answers 404) needs
+1. The error-overlay crash REPL (`/_bastion/debug/:id` answers 404) needs
    `March.Repl`. Panic recovery itself works: `ErrorOverlay.call_rescued`
    catches with `__try_call_val`, and `BastionServer` runs every request
    through it
-3. Wiring an outbound HTTP client — March's stdlib now has `HttpClient`
+2. Wiring an outbound HTTP client — March's stdlib now has `HttpClient`
    (`stdlib/http_client.march`), but `otel.march` still discards OTLP payloads
    and outbound webhooks aren't built on it yet
 

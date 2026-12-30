@@ -1,0 +1,28 @@
+mod RequestStepsTest do
+  needs IO.NetListen
+  needs IO.Clock
+
+  import Bastion.Test.Conn
+  import RequestSteps
+
+  describe "request pipeline" do
+    test "a plug adds a header" do
+      let conn = RequestSteps.call(build_conn("GET", "/"))
+      let _ = assert_status(conn, 200)
+      let _ = assert_header(conn, "x-powered-by", "bastion")
+      assert (resp_body(conn) == "Hello")
+    end
+
+    test "a plug that responds stops the later ones" do
+      let conn = RequestSteps.call(build_conn("GET", "/admin"))
+      let _ = assert_status(conn, 503)
+      assert (resp_body(conn) == "Back soon")
+    end
+
+    test "compose joins two plugs" do
+      let conn = RequestSteps.call_composed(build_conn("GET", "/"))
+      let _ = assert_header(conn, "x-powered-by", "bastion")
+      assert (resp_body(conn) == "Hello")
+    end
+  end
+end

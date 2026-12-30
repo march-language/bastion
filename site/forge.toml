@@ -1,0 +1,8 @@
+[package]
+name = "bastion_site"
+version = "0.1.0"
+type = "app"
+description = "The Bastion website: landing page and documentation, built with Sigil"
+
+[deps]
+sigil = { git = "https://github.com/march-language/sigil.git", rev = "224f61bbe014cca37111171b5a2785d8ae39902e" }

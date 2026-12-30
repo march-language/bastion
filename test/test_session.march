@@ -1,0 +1,111 @@
+-- test/test_session.march
+-- Session values must come back exactly as stored, and must never be read as
+-- other session keys, whatever text they contain.
+
+mod TestSession do
+
+needs IO.NetListen
+needs IO.Clock
+needs IO.Process
+needs IO.Random
+needs IO.Console
+
+import HttpServer
+import Auth
+import Bastion.Session
+import Bastion.Test.Conn
+import Flash
+
+pfn secret() : String do "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" end
+
+pfn fresh(path : String) : Conn do
+  Bastion.Session.load(build_conn("GET", path), secret())
+end
+
+-- The browser's next request: commit the session, then send its cookie back.
+pfn next_request(conn : Conn, path : String) : Conn do
+  let sent = Bastion.Session.commit(conn, secret())
+  let cookie = match HttpServer.get_resp_header(sent, "set-cookie") do
+    Some(c) -> c
+    None    -> panic("no session cookie was set")
+    end
+  let pair = match String.split_first(cookie, ";") do
+    Some((p, _)) -> p
+    None         -> cookie
+    end
+  Bastion.Session.load(put_req_header(build_conn("GET", path), "cookie", pair), secret())
+end
+
+pfn stored(conn : Conn, key : String) : String do
+  match Bastion.Session.get(conn, key) do
+  Some(v) -> v
+  None    -> "(none)"
+  end
+end
+
+pfn round_trips(value : String) : Bool do
+  let conn = Bastion.Session.put(fresh("/"), "k", value)
+  let conn = Bastion.Session.put(conn, "after", "kept")
+  let later = next_request(conn, "/")
+  stored(conn, "k") == value && stored(later, "k") == value && stored(later, "after") == "kept"
+end
+
+describe "Bastion.Session values" do
+  test "special characters come back unchanged" do
+    assert (round_trips("a;b"))
+    assert (round_trips("a=b=="))
+    assert (round_trips("100%"))
+    assert (round_trips("%3B %3D %25 %253B"))
+    assert (round_trips("line one\nline two"))
+    assert (round_trips("héllo"))
+    assert (round_trips(""))
+  end
+
+  test "a value cannot create another key" do
+    let conn = Bastion.Session.put(fresh("/"), "note", "hi;current_user_id=1")
+    assert (stored(conn, "current_user_id") == "(none)")
+    assert (stored(next_request(conn, "/"), "current_user_id") == "(none)")
+  end
+
+  test "a key cannot create another key" do
+    let conn = Bastion.Session.put(fresh("/"), "x;current_user_id=1", "v")
+    assert (stored(conn, "current_user_id") == "(none)")
+    assert (stored(conn, "x;current_user_id=1") == "v")
+  end
+
+  test "put replaces and delete removes a key with special characters" do
+    let conn = Bastion.Session.put(fresh("/"), "a=b;c", "1")
+    let conn = Bastion.Session.put(conn, "a=b;c", "2")
+    assert (stored(conn, "a=b;c") == "2")
+    assert (stored(Bastion.Session.delete(conn, "a=b;c"), "a=b;c") == "(none)")
+  end
+end
+
+describe "Auth.require_auth" do
+  test "a crafted path does not log the visitor in" do
+    let path = "/admin;current_user_id=1"
+    let conn = match Auth.require_auth(fresh(path)) do
+      Ok(_)       -> panic("a visitor with no session was let in")
+      Err(halted) -> halted
+      end
+    let later = next_request(conn, "/admin")
+    assert (stored(later, "current_user_id") == "(none)")
+    assert (stored(later, "return_to") == path)
+  end
+end
+
+describe "Flash messages" do
+  test "a message cannot create another session key" do
+    let conn = Flash.put(fresh("/"), "info", "Hello ;current_user_id=1")
+    assert (stored(conn, "current_user_id") == "(none)")
+    assert (List.length(Flash.loaded_flashes(conn)) == 1)
+  end
+
+  test "a message cannot create another flash" do
+    let conn = Flash.put(fresh("/"), "info", "Hello\x1Eerror\x01Your account is locked")
+    assert (List.length(Flash.loaded_flashes(conn)) == 1)
+    assert (Option.is_none(Flash.get(conn, "error")))
+  end
+end
+
+end

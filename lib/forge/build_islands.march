@@ -16,7 +16,7 @@
 --   {
 --     "Counter":   { "file": "counter-a1b2c3d4.wasm",   "hash": "a1b2c3d4",
 --                    "source": "lib/islands/counter.march" },
---     "SearchBar": { "file": "search_bar-e5f6g7h8.wasm", "hash": "e5f6g7h8",
+--     "SearchBar": { "file": "search_bar-e5f6a7b8.wasm", "hash": "e5f6a7b8",
 --                    "source": "lib/islands/search_bar.march" }
 --   }
 
@@ -102,16 +102,15 @@ pfn scan_lines(lines, path, next_is_island, acc) do
   Nil -> List.reverse(acc)
   Cons(line, rest) -> do
     let trimmed = String.trim(line)
-    if trimmed == "@island" || trimmed == "-- @island" do
-      scan_lines(rest, path, true, acc)
-    else if next_is_island do
-      match extract_mod_name(trimmed) do
-      Some(name) -> scan_lines(rest, path, false, Cons((name, path), acc))
-      None       -> scan_lines(rest, path, true,  acc)  -- skip blank/comment lines
-      end
-    else
-      scan_lines(rest, path, false, acc)
-    end end
+    match do
+      trimmed == "@island" || trimmed == "-- @island" -> scan_lines(rest, path, true, acc)
+      next_is_island ->
+        match extract_mod_name(trimmed) do
+        Some(name) -> scan_lines(rest, path, false, Cons((name, path), acc))
+        None       -> scan_lines(rest, path, true,  acc)  -- skip blank/comment lines
+        end
+      _ -> scan_lines(rest, path, false, acc)
+    end
   end
   end
 end
@@ -129,7 +128,7 @@ end
 pfn compile_to_wasm(source_path, out_path) do
   -- Forge adds the native archive to MARCH_LIB_PATH for task execution.
   -- Loading those modules into a browser island pulls in native-only symbols.
-  let args = ["-u", "MARCH_LIB_PATH", "march", "--compile", "--target", "wasm32-unknown-unknown", source_path, "-o", out_path]
+  let args = ["-u", "MARCH_LIB_PATH", "march", "--compile", "--opt", "2", "--target", "wasm32-unknown-unknown", source_path, "-o", out_path]
   match Authority.must(Process.run("env", args)) do
   Ok(result) ->
     if Process.ok(result) do Ok(out_path)

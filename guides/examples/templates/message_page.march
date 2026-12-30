@@ -1,0 +1,48 @@
+mod MessagePage do
+  needs IO.NetListen
+
+  import HttpServer
+  import Response
+
+  type Message = { author : String, body : String }
+
+  fn greeting(name : String) : IOList do
+    ~H"<h1>Hello, ${name}</h1>"
+  end
+
+  fn row(message : Message) : IOList do
+    ~H"""
+    <li><strong>${message.author}</strong> ${message.body}</li>
+    """
+  end
+
+  fn message_list(messages : List(Message)) : IOList do
+    let rows = IOList.from_list(List.map(messages, fn m -> row(m)))
+    ~H"""
+    <ul>${rows}</ul>
+    """
+  end
+
+  fn body(messages : List(Message)) : IOList do
+    if List.is_empty(messages) do
+      ~H"<p>No messages yet.</p>"
+    else
+      message_list(messages)
+    end
+  end
+
+  fn layout(title : String, content : IOList) : IOList do
+    ~H"""
+    <!DOCTYPE html>
+    <html lang="en">
+      <head><title>${title}</title></head>
+      <body><main>${content}</main></body>
+    </html>
+    """
+  end
+
+  fn index(conn : Conn, messages : List(Message)) : Conn do
+    let page = layout("Messages", body(messages))
+    Response.html(conn, 200, IOList.to_string(page))
+  end
+end

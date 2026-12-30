@@ -1,0 +1,344 @@
+-- Forge.RouteSource — find the routes in March source that builds a Router.
+--
+-- `forge bastion.routes` runs without compiling the app, so it reads calls such
+-- as `Router.get("/path", handler)` out of the text. A route is found when its
+-- path is a string literal. `Router.scope("/admin", Admin.router())` is
+-- followed into the function it names, in any of the given files.
+--
+-- `Router.routes(router)` gives the exact list, but only inside a running app.
+
+mod Forge.RouteSource do
+
+  type FoundRoute = { method_str: String, path: String, handler: String }
+
+  -- A piece of source that may build a router: a function body, or a
+  -- `let api = Router...` inside one. `name` is what a scope would call it.
+  ptype Block = { mod_name: String, name: String, body: String }
+
+  doc """
+  The routes built by the module(s) in `roots`, in source order. `others` are the
+  sources that a `Router.scope` may refer to.
+
+      Forge.RouteSource.routes([main_src], [admin_src])
+  """
+  fn routes(roots : List(String), others : List(String)) : List(FoundRoute) do
+    let root_blocks = List.flat_map(roots, fn src -> blocks(src))
+    let all = List.append(root_blocks, List.flat_map(others, fn src -> blocks(src)))
+    let scoped = List.flat_map(root_blocks, fn b ->
+      List.filter_map(scope_targets(b.body), fn t -> target_name(resolve(all, b.mod_name, t))))
+    -- A router that another one mounts is listed under its prefix only.
+    let tops = List.filter(root_blocks, fn b -> !List.member(scoped, block_id(b)))
+    List.flat_map(tops, fn b -> expand(all, b.mod_name, b.body, "", 0))
+  end
+
+  -- ── Blocks ────────────────────────────────────────────────────────────────
+
+  pfn blocks(src : String) : List(Block) do
+    let lines = List.map(String.split(drop_triple_quoted(src), "\n"), fn l -> strip_comment(l))
+    let m = module_of(lines)
+    blocks_loop(lines, m, { mod_name: m, name: "", body: "" }, None, [])
+  end
+
+  -- `func` is the function being read and `bound` the `let` inside it, if any.
+  -- A new `Router.new()` line ends the let: it is the function's own router.
+  pfn blocks_loop(lines : List(String), m : String, func : Block, bound : Option(Block), acc : List(Block)) : List(Block) do
+    match lines do
+    Nil -> List.reverse(Cons(func, keep(bound, acc)))
+    Cons(raw, rest) ->
+      let line = String.trim(raw)
+      match (function_name(line), let_name(line), bound) do
+      (Some(f), _, _) ->
+        blocks_loop(rest, m, { mod_name: m, name: f, body: raw }, None, Cons(func, keep(bound, acc)))
+      (_, Some(l), _) ->
+        blocks_loop(rest, m, func, Some({ mod_name: m, name: l, body: raw }), keep(bound, acc))
+      (_, _, Some(b)) ->
+        if String.starts_with(line, "Router.") do
+          blocks_loop(rest, m, add_line(func, raw), None, Cons(b, acc))
+        else
+          blocks_loop(rest, m, func, Some(add_line(b, raw)), acc)
+        end
+      _ -> blocks_loop(rest, m, add_line(func, raw), None, acc)
+      end
+    end
+  end
+
+  pfn keep(bound : Option(Block), acc : List(Block)) : List(Block) do
+    match bound do
+    Some(b) -> Cons(b, acc)
+    None    -> acc
+    end
+  end
+
+  pfn add_line(b : Block, line : String) : Block do
+    { mod_name: b.mod_name, name: b.name, body: b.body ++ "\n" ++ line }
+  end
+
+  pfn block_id(b : Block) : String do b.mod_name ++ "." ++ b.name end
+
+  -- `fn conn -> f(conn)` on a line of its own is a lambda, not a definition.
+  pfn function_name(line : String) : Option(String) do
+    let from = match do
+      String.starts_with(line, "pfn ") -> 4
+      String.starts_with(line, "fn ")  -> 3
+      _ -> 0
+    end
+    match String.split_first(rest_from(line, from), "(") do
+    Some((n, _)) ->
+      let name = String.trim(n)
+      if from == 0 || name == "" || String.contains(name, " ") do None else Some(name) end
+    None -> None
+    end
+  end
+
+  -- The name in `let api = Router...`
+  pfn let_name(line : String) : Option(String) do
+    match String.split_first(line, "=") do
+    Some((left, value)) ->
+      if String.starts_with(left, "let ") && String.starts_with(String.trim(value), "Router.") do
+        match String.split_first(rest_from(left, 4), ":") do
+        Some((n, _)) -> Some(String.trim(n))
+        None         -> Some(String.trim(rest_from(left, 4)))
+        end
+      else None end
+    None -> None
+    end
+  end
+
+  pfn module_of(lines : List(String)) : String do
+    match lines do
+    Nil -> ""
+    Cons(line, rest) ->
+      let t = String.trim(line)
+      if String.starts_with(t, "mod ") do
+        match String.split_first(rest_from(t, 4), " ") do
+        Some((name, _)) -> name
+        None            -> ""
+        end
+      else module_of(rest) end
+    end
+  end
+
+  -- ── Calls ─────────────────────────────────────────────────────────────────
+
+  -- `depth` stops routers that scope each other.
+  pfn expand(all : List(Block), m : String, text : String, prefix : String, depth : Int) : List(FoundRoute) do
+    if depth > 8 do []
+    else
+      match next_call(text, 0) do
+      None -> []
+      Some((name, args, after)) ->
+        let here = match name do
+          "scope"  -> scope_routes(all, m, args, prefix, depth)
+          "action" -> action_route(args, prefix)
+          _        -> plain_route(String.to_uppercase(name), args, prefix)
+        end
+        let before = expand(all, m, router_arg(args), prefix, depth)
+        List.append(before, List.append(here, expand(all, m, after, prefix, depth)))
+      end
+    end
+  end
+
+  -- The first argument, when it is the router itself: Router.get(r, "/", f).
+  pfn router_arg(args : List(String)) : String do
+    match args do
+    Cons(a, _) ->
+      if String.starts_with(a, "\"") || String.starts_with(a, ":") do "" else a end
+    Nil -> ""
+    end
+  end
+
+  pfn plain_route(meth : String, args : List(String), prefix : String) : List(FoundRoute) do
+    match args do
+    Cons(path, Cons(handler, _)) ->
+      match literal(path) do
+      Some(p) -> [{ method_str: meth, path: join_path(prefix, p), handler: handler_name(handler) }]
+      -- Written without a pipe: the router comes first.
+      None    -> if List.length(args) == 3 do plain_route(meth, List.drop(args, 1), prefix) else [] end
+      end
+    _ -> []
+    end
+  end
+
+  pfn action_route(args : List(String), prefix : String) : List(FoundRoute) do
+    match args do
+    Cons(meth, rest) ->
+      if String.starts_with(meth, ":") do
+        plain_route(String.to_uppercase(rest_from(meth, 1)), rest, prefix)
+      else
+        if List.length(args) == 4 do action_route(rest, prefix) else [] end
+      end
+    Nil -> []
+    end
+  end
+
+  pfn scope_routes(all : List(Block), m : String, args : List(String), prefix : String, depth : Int) : List(FoundRoute) do
+    match args do
+    Cons(path, Cons(target, _)) ->
+      match literal(path) do
+      None -> if List.length(args) == 3 do scope_routes(all, m, List.drop(args, 1), prefix, depth) else [] end
+      Some(p) ->
+        let inner = join_path(prefix, p)
+        match resolve(all, m, target) do
+        Some(b) -> expand(all, b.mod_name, b.body, inner, depth + 1)
+        None    -> expand(all, m, target, inner, depth + 1)
+        end
+      end
+    _ -> []
+    end
+  end
+
+  pfn scope_targets(text : String) : List(String) do
+    match next_call(text, 0) do
+    None -> []
+    Some((name, args, after)) ->
+      let rest = List.append(scope_targets(router_arg(args)), scope_targets(after))
+      if name == "scope" do
+        match List.reverse(args) do
+        Cons(target, _) -> Cons(target, List.append(scope_targets(target), rest))
+        Nil             -> rest
+        end
+      else rest end
+    end
+  end
+
+  pfn target_name(found : Option(Block)) : Option(String) do
+    Option.map(found, fn b -> block_id(b))
+  end
+
+  -- The block that `Admin.router()`, `router()` or `api` refers to. An alias
+  -- keeps the last part of the module's name, so that part is enough.
+  pfn resolve(all : List(Block), m : String, target : String) : Option(Block) do
+    let name = match String.split_first(target, "(") do
+      Some((before, _)) -> String.trim(before)
+      None              -> String.trim(target)
+    end
+    match String.last_index_of(name, ".") do
+    None -> List.find(all, fn b -> b.mod_name == m && b.name == name && name != "")
+    Some(dot) ->
+      let owner = String.slice_bytes(name, 0, dot)
+      let f = rest_from(name, dot + 1)
+      List.find(all, fn b -> b.name == f && (b.mod_name == owner || last_part(b.mod_name) == last_part(owner)))
+    end
+  end
+
+  pfn last_part(name : String) : String do
+    match String.last_index_of(name, ".") do
+    Some(dot) -> rest_from(name, dot + 1)
+    None      -> name
+    end
+  end
+
+  -- The next `Router.<name>(args)` call at or after `from`: its name, its
+  -- arguments and the text after it.
+  pfn next_call(text : String, from : Int) : Option((String, List(String), String)) do
+    match String.index_of_from(text, "Router.", from) do
+    None -> None
+    Some(at) ->
+      let start = at + 7
+      match String.index_of_from(text, "(", start) do
+      None -> None
+      Some(paren) ->
+        let name = String.slice_bytes(text, start, paren - start)
+        if is_route_call(name) && !continues_name(text, at) do
+          let (args, stop) = split_args(text, paren + 1, paren + 1, 0, false, [])
+          Some((name, args, rest_from(text, stop)))
+        else next_call(text, start) end
+      end
+    end
+  end
+
+  pfn is_route_call(name : String) : Bool do
+    List.member(["get", "post", "put", "patch", "delete", "action", "scope"], name)
+  end
+
+  -- True for the `Router.` inside `AdminRouter.` or `Admin.Router.`
+  pfn continues_name(text : String, at : Int) : Bool do
+    if at == 0 do false
+    else
+      let c = String.slice_bytes(text, at - 1, 1)
+      !List.member([" ", "\n", "\t", "(", ",", ">", "="], c)
+    end
+  end
+
+  -- Split at the commas outside brackets and strings, up to the closing ")".
+  pfn split_args(text : String, start : Int, pos : Int, depth : Int, quoted : Bool, acc : List(String)) : (List(String), Int) do
+    if pos >= String.byte_size(text) do (List.reverse(acc), pos)
+    else
+      let c = String.slice_bytes(text, pos, 1)
+      match do
+        quoted && c == "\\" -> split_args(text, start, pos + 2, depth, true, acc)
+        c == "\"" -> split_args(text, start, pos + 1, depth, !quoted, acc)
+        quoted -> split_args(text, start, pos + 1, depth, true, acc)
+        c == "(" || c == "[" || c == "{" -> split_args(text, start, pos + 1, depth + 1, false, acc)
+        c == ")" && depth == 0 ->
+          (List.reverse(Cons(String.trim(String.slice_bytes(text, start, pos - start)), acc)), pos + 1)
+        c == ")" || c == "]" || c == "}" -> split_args(text, start, pos + 1, depth - 1, false, acc)
+        c == "," && depth == 0 ->
+          split_args(text, pos + 1, pos + 1, 0, false,
+            Cons(String.trim(String.slice_bytes(text, start, pos - start)), acc))
+        _ -> split_args(text, start, pos + 1, depth, false, acc)
+      end
+    end
+  end
+
+  -- ── Text ──────────────────────────────────────────────────────────────────
+
+  pfn rest_from(s : String, from : Int) : String do
+    if from >= String.byte_size(s) do ""
+    else String.slice_bytes(s, from, String.byte_size(s) - from) end
+  end
+
+  pfn literal(arg : String) : Option(String) do
+    let n = String.byte_size(arg)
+    if n >= 2 && String.starts_with(arg, "\"") && String.ends_with(arg, "\"") do
+      let inner = String.slice_bytes(arg, 1, n - 2)
+      if String.contains(inner, "\"") do None else Some(inner) end
+    else None end
+  end
+
+  -- Router ignores empty segments, so "/messages" and "/" make "/messages".
+  pfn join_path(prefix : String, path : String) : String do
+    let segs = List.filter(String.split(prefix ++ "/" ++ path, "/"), fn s -> s != "")
+    "/" ++ String.join(segs, "/")
+  end
+
+  -- `fn conn -> Page.home(conn)` is shown as `Page.home`.
+  pfn handler_name(handler : String) : String do
+    let body = match String.split_first(handler, "->") do
+      Some((_, b)) -> String.trim(b)
+      None         -> handler
+    end
+    let name = match String.split_first(body, "(") do
+      Some((n, _)) -> String.trim(n)
+      None         -> body
+    end
+    if name == "" || String.contains(name, " ") || String.contains(name, "\n") do "(inline)" else name end
+  end
+
+  -- Docstrings and templates can hold example code.
+  pfn drop_triple_quoted(src : String) : String do
+    String.join(every_other(String.split(src, "\"\"\"")), "\"\"")
+  end
+
+  pfn every_other(parts : List(String)) : List(String) do
+    match parts do
+    Cons(a, Cons(_, rest)) -> Cons(a, every_other(rest))
+    _                      -> parts
+    end
+  end
+
+  -- Cut a `--` comment, but not a "--" inside a string.
+  pfn strip_comment(line : String) : String do
+    strip_comment_from(line, 0)
+  end
+
+  pfn strip_comment_from(line : String, from : Int) : String do
+    match String.index_of_from(line, "--", from) do
+    None -> line
+    Some(at) ->
+      let before = String.slice_bytes(line, 0, at)
+      let quotes = List.length(String.split(String.replace_all(before, "\\\"", ""), "\"")) - 1
+      if quotes % 2 == 0 do before else strip_comment_from(line, at + 2) end
+    end
+  end
+end

@@ -1,33 +1,68 @@
-name: Docs
+name: Website
 
+# Publishes site/ to GitHub Pages, with the API docs from march_doc under api/.
+# A pull request builds both but publishes nothing.
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: website-${{ github.event_name == 'pull_request' && github.ref || 'publish' }}
+  cancel-in-progress: true
+
 jobs:
-  deploy:
+  website:
     runs-on: ubuntu-24.04
 
     steps:
       - uses: actions/checkout@v4
 
+      # The same toolchain as ci.yml: the commit named in .march-version.
+      - name: Read the March pin
+        id: pin
+        run: |
+          pin=$(tr -d '[:space:]' < .march-version)
+          case "$pin" in
+            v[0-9]*|nightly-*) ref="$pin" ;;
+            *-*) ref="${pin##*-}" ;;
+            *) ref="$pin" ;;
+          esac
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
       - name: Set up March
         uses: march-language/setup-march@main
+        with:
+          march-version: ${{ steps.pin.outputs.ref }}
 
-      - name: Install march_doc
-        run: forge install march_doc@https://github.com/march-language/march_doc.git
+      - name: Register the toolchain for the .march-version pin
+        run: |
+          mkdir -p "$HOME/.march/versions"
+          ln -sfn "$HOME/.local/march" "$HOME/.march/versions/$(cat .march-version)"
 
-      - name: Generate docs
-        run: forge march_doc.doc
+      - name: Build the site
+        working-directory: site
+        run: |
+          forge deps
+          forge run
+          python3 scripts/check_links.py
 
-      - name: Deploy to GitHub Pages
+      - name: Build the API docs
+        run: |
+          forge install march_doc@https://github.com/march-language/march_doc.git
+          forge march_doc.doc
+          mv docs/bastion site/out/api
+          test -s site/out/api/index.html
+
+      - name: Publish to the gh-pages branch
+        if: github.event_name != 'pull_request'
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./docs/bastion
+          publish_dir: ./site/out
           publish_branch: gh-pages
           force_orphan: true

@@ -223,17 +223,12 @@ mod RateLimit do
       else
         window_ms
       end
-    if in_this_window < window_ms do
-      idx * window_ms + in_this_window
-    else
-      if limit < 1 do
-        (idx + 2) * window_ms
-      else
-        do
-          let e = window_ms - (limit - 1) * window_ms / (if cur > 0 do cur else 1 end)
-          (idx + 1) * window_ms + (if e > 0 do e else 0 end)
-        end
-      end
+    match do
+      in_this_window < window_ms -> idx * window_ms + in_this_window
+      limit < 1 -> (idx + 2) * window_ms
+      _ ->
+        let e = window_ms - (limit - 1) * window_ms / (if cur > 0 do cur else 1 end)
+        (idx + 1) * window_ms + (if e > 0 do e else 0 end)
     end
   end
 

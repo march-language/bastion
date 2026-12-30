@@ -42,6 +42,7 @@ Bastion occupies a similar space to Phoenix in the Elixir ecosystem — opiniona
 | [wasm-islands.md](wasm-islands.md) | Island architecture, declaring islands, SSR + hydration, island-to-island and island-to-server communication, WASM compilation pipeline |
 | [channels.md](channels.md) | WebSocket channel handlers, client-side channel usage in WASM islands, channel testing |
 | [js-interop.md](js-interop.md) | FFI layer (WASM → JS), built-in Cmd abstractions, JS dependencies and bundling, JS → WASM JSON messages |
+| [pwa.md](pwa.md) | Opt-in offline support: a quick start and a checklist for a page that is not saved, which pages are saved, the service worker's rules, forms and island reconnects when the network fails, how the browser scripts are built |
 
 ### Authentication and Security
 
@@ -84,6 +85,7 @@ Bastion occupies a similar space to Phoenix in the Elixir ecosystem — opiniona
 | [configuration.md](configuration.md) | Config files, compile-time vs runtime config, forge.toml |
 | [generators.md](generators.md) | All `forge gen.*` commands for handlers, contexts, auth, channels, islands, migrations |
 | [dev-experience.md](dev-experience.md) | Live reload, dev error overlay, dev-only middleware, `forge dev` dashboard |
+| [dev-mcp.md](dev-mcp.md) | `forge bastion.mcp`: an MCP server that runs next to the dev server and gives agents build state, logs, routes and requests, and `forge bastion.audit`, which looks for security and performance problems |
 | [testing.md](testing.md) | HTTP request testing, conn builder API, middleware testing, island testing, depot sandbox testing |
 | [performance.md](performance.md) | Design decisions for performance, benchmarking targets, scalability model |
 

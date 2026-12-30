@@ -1,0 +1,70 @@
+mod SignupFormTest do
+  needs IO.NetListen
+  needs IO.Clock
+  needs IO.Process
+  needs IO.Random
+
+  import HttpServer
+  import Bastion.Session
+  import Bastion.Test.Conn
+  import CSRF
+  import Flash
+  import SignupForm
+
+  pfn secret() : String do
+    "test-secret-test-secret-test-secret-test-secret-test-secret-test"
+  end
+
+  -- A browser that has loaded the form: a session cookie holding a token.
+  pfn submit(fields : String) : Conn do
+    let first = Bastion.Session.load(build_conn("GET", "/signup"), secret())
+    let first = CSRF.ensure_token(first)
+    let token = CSRF.token(first)
+    let conn = build_conn_with_body("POST", "/signup", fields ++ "&_csrf_token=" ++ token)
+    let conn = Bastion.Session.load(conn, secret())
+    let conn = Bastion.Session.put(conn, "_csrf_token", token)
+    let conn = CSRF.protect(conn)
+    match HttpServer.halted(conn) do
+    true  -> conn
+    false -> SignupForm.create(conn)
+    end
+  end
+
+  describe "signup form" do
+    test "the page includes a CSRF field" do
+      let conn = SignupForm.call(build_conn("GET", "/signup"), secret())
+      let _ = assert_status(conn, 200)
+      let _ = assert_html_contains(conn, "name=\"_csrf_token\"")
+      ()
+    end
+
+    test "a valid post redirects with a flash" do
+      let conn = submit("name=Ada&email=ada%40example.com")
+      let _ = assert_redirected_to(conn, "/signup")
+      match Flash.get(conn, "info") do
+      Some(text) -> assert (text == "Thanks for signing up!")
+      None       -> assert false
+      end
+    end
+
+    test "an invalid post shows the error and keeps the value" do
+      let conn = submit("name=Ada&email=nope")
+      let _ = assert_status(conn, 422)
+      let _ = assert_html_contains(conn, "has invalid format")
+      let _ = assert_html_contains(conn, "value=\"nope\"")
+      ()
+    end
+
+    test "a post without a token is rejected" do
+      let conn = SignupForm.call(build_conn_with_body("POST", "/signup", "name=Ada&email=a%40b.c"), secret())
+      let _ = assert_status(conn, 403)
+      ()
+    end
+
+    test "submitted HTML is shown as text" do
+      let conn = submit("name=%3Cscript%3E&email=nope")
+      let _ = assert_html_contains(conn, "&lt;script&gt;")
+      assert (!String.contains(resp_body(conn), "<script>"))
+    end
+  end
+end

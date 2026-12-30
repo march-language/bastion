@@ -110,6 +110,13 @@ function injectIslandCss(name, element) {
   style.setAttribute('data-march-island-css', name);
   style.textContent = css;
   document.head.appendChild(style);
+  // A Content-Security-Policy without 'unsafe-inline' blocks the tag, which then
+  // has no sheet. It doesn't block sheets that a script builds.
+  if (!style.sheet && document.adoptedStyleSheets) {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(css);
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+  }
   _injectedCss.add(name);
 }
 

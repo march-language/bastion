@@ -18,6 +18,7 @@ mod BastionServer do
   import Router
   import Bastion
   alias Bastion.Session as Session
+  import Bastion.Pwa
   alias Bastion.WsLimit as WsLimit
 
   doc """
@@ -29,7 +30,7 @@ mod BastionServer do
   Example:
     BastionServer.start(router, Bastion.default_opts(4000))
   """
-  fn start(router : Router needs c, opts : Opts) : Unit needs c do
+  fn start(router : Router needs c, opts : Opts needs o) : Unit needs c, o do
     start_plug(Router.to_plug(router), opts)
   end
 
@@ -58,7 +59,7 @@ mod BastionServer do
   default, so default Opts never overwrite a value the app set directly
   (`WsLimit.set_default_max`, `PubSub.set_max_workers`, `PubSub.set_shards`).
   """
-  fn apply_opts(opts : Opts) : Unit do
+  fn apply_opts(opts : Opts needs o) : Unit do
     let ws_max = opts_max_ws_connections(opts)
     if ws_max != WsLimit.builtin_default_max() do WsLimit.set_default_max(ws_max) else () end
     let workers = opts_max_broadcast_workers(opts)
@@ -66,6 +67,30 @@ mod BastionServer do
       Bastion.PubSub.set_max_workers(workers)
     else () end
     apply_pubsub_shards(opts)
+  end
+
+  -- `Opts` holds the call itself, not a Bool: see `ServerTransport`.
+  pfn turn_on_http3(server, opts : Opts) do
+    match opts do
+    Opts(_, _, _, _, _, _, ServerTransport(_, _, _, None)) -> server
+    Opts(_, _, _, _, _, _, ServerTransport(_, _, _, Some(turn_on))) -> turn_on(server)
+    end
+  end
+
+  -- The TLS and protocol settings from `opts` (`Bastion.with_tls`,
+  -- `with_http2`, `with_http3`, `with_https_redirect`). HTTP/2 and HTTP/3 are
+  -- always offered with HTTP/1.1, never alone: WebSocket upgrades need it.
+  pfn apply_transport(server, opts : Opts) do
+    let s1 = match Bastion.opts_tls(opts) do
+      Some((cert, key)) -> HttpServer.tls(server, HttpServer.TlsFiles(cert, key))
+      None -> server
+    end
+    let s2 = turn_on_http3(if Bastion.opts_http2(opts) do HttpServer.http2(s1) else s1 end, opts)
+    match Bastion.opts_https_redirect(opts) do
+    Some(http_port) ->
+      HttpServer.plain_listener(s2, http_port, [HttpServer.redirect_to_https(Bastion.opts_port(opts))])
+    None -> s2
+    end
   end
 
   doc """
@@ -85,15 +110,17 @@ mod BastionServer do
   by the first subscribe: a subscribe made before this call freezes it, and
   a non-default Opts count then only logs a warning.
   """
-  fn start_plug(plug : Conn -> Conn needs c, opts : Opts) : Unit needs c do
-    let wrapped = fn conn -> run_after_send(safe_call_plug(plug, conn))
+  fn start_plug(plug : Conn -> Conn needs c, opts : Opts needs o) : Unit needs c, o do
+    let wrapped = with_dev_endpoint(fn conn -> run_after_send(safe_call_plug(plug, conn)))
     match opts do
-    Opts(port, mc, it, _, _, _) -> do
+    Opts(port, mc, it, _, _, _, _) -> do
       apply_opts(opts)
+      announce(opts)
       let server = HttpServer.new(port)
         |> HttpServer.max_connections(mc)
         |> HttpServer.idle_timeout(it)
         |> HttpServer.plug(wrapped)
+        |> apply_transport(opts)
       Authority.must(HttpServer.listen(server))
     end
     end
@@ -106,7 +133,7 @@ mod BastionServer do
   Example:
     BastionServer.start_plug_at("127.0.0.1", pipeline, Bastion.default_opts(4000))
   """
-  fn start_plug_at(host : String, plug : Conn -> Conn needs c, opts : Opts) : Unit needs c do
+  fn start_plug_at(host : String, plug : Conn -> Conn needs c, opts : Opts needs o) : Unit needs c, o do
     Authority.must(HttpServer.bind_host(host))
     start_plug(plug, opts)
   end
@@ -118,9 +145,9 @@ mod BastionServer do
   PubSub shards are applied as in `start_plug`: only a non-default
   `Opts.pubsub_shards`, and only before the first subscribe freezes S.
   """
-  fn spawn_n(router : Router needs c, opts : Opts, n : Int) : Int needs c do
+  fn spawn_n(router : Router needs c, opts : Opts needs o, n : Int) : Int needs c, o do
     match opts do
-    Opts(port, mc, it, _, _, _) -> do
+    Opts(port, mc, it, _, _, _, _) -> do
       apply_opts(opts)
       let router_plug = Router.to_plug(router)
       let plug = fn conn -> run_after_send(router_plug(conn))
@@ -128,6 +155,7 @@ mod BastionServer do
         |> HttpServer.max_connections(mc)
         |> HttpServer.idle_timeout(it)
         |> HttpServer.plug(plug)
+        |> apply_transport(opts)
       Authority.must(HttpServer.spawn_n(server, n))
     end
     end
@@ -136,6 +164,57 @@ mod BastionServer do
   doc "Wait for a server subprocess returned by spawn_n to exit."
   fn wait_for(handle : Int) : Unit do
     HttpServer.wait_for(handle)
+  end
+
+  -- ── Telemetry and the dev server ──────────────────────────────────────────
+
+  doc """
+  Wrap your whole plug so that each request emits the telemetry events
+  `["bastion", "request", "start"]` and `"stop"`, the second with the status and
+  duration.  A plug that panics counts as a 500.
+
+      let handler = BastionServer.with_telemetry(handler)
+      BastionServer.start_plug(handler, Bastion.default_opts(4000))
+
+  `start_plug` doesn't do it for you because it reads the clock, and then every
+  app would have to declare `needs IO.Clock`.
+  """
+  fn with_telemetry(plug) do
+    fn conn -> do
+      Bastion.Telemetry.request_start(conn)
+      let start  = System.monotonic_time()
+      let result = safe_call_plug(plug, conn)
+      Bastion.Telemetry.request_stop(result, System.monotonic_time() - start)
+      result
+    end
+  end
+
+  -- /_bastion/dev/*, only under `forge bastion.server` (Bastion.DevEndpoint).
+  pfn with_dev_endpoint(plug) do
+    match Bastion.DevEndpoint.token() do
+    Some(token) -> Bastion.DevEndpoint.wrap(plug, token)
+    None        -> plug
+    end
+  end
+
+  -- Tell `forge bastion.server`, which sets BASTION_DEV_DIR, that the app has
+  -- compiled and which port it uses (specs/dev-mcp.md). A failure only costs
+  -- the dev server that information, so it is ignored.
+  pfn announce(opts : Opts) : Unit do
+    match Process.env("BASTION_DEV_DIR") do
+    Ok(Some(dir)) ->
+      if Bastion.Dev.dev_env() && !String.is_empty(dir) do
+        let scheme = match Bastion.opts_tls(opts) do
+          Some(_) -> "https"
+          None    -> "http"
+        end
+        let port = int_to_string(Bastion.opts_port(opts))
+        let _ = File.write(dir ++ "/app.json",
+          "{\"port\":" ++ port ++ ",\"scheme\":\"" ++ scheme ++ "\"}\n")
+        ()
+      else () end
+    _ -> ()
+    end
   end
 
   -- ── After-send hook dispatch ──────────────────────────────────────────────
@@ -149,6 +228,9 @@ mod BastionServer do
   --
   -- Built-in hook keys:
   --   "session_commit" — flushes the session cookie via Session.commit_from_conn
+  --   "pool_checkin" — returns the request's connection to the Depot pool
+  --
+  -- Bastion.Pwa.seal runs after all hooks, so it judges the finished response.
 
   -- Calls the plug, catching a panic: the request gets a 500 (the error
   -- overlay in dev), a ["bastion", "endpoint", "exception"] telemetry event
@@ -158,10 +240,15 @@ mod BastionServer do
     Bastion.ErrorOverlay.call_rescued(plug, conn)
   end
 
-  pfn run_after_send(conn : Conn) : Conn do
-    List.fold_left(Conn.after_send_hooks(conn), conn, fn (acc, hook_key) ->
+  doc """
+  Finish a response before it is written: run the conn's after-send hooks,
+  then Bastion.Pwa.seal.  The server calls this for every request.
+  """
+  fn run_after_send(conn : Conn needs c) : (Conn needs c) needs c do
+    let finished = List.fold_left(Conn.after_send_hooks(conn), conn, fn (acc, hook_key) ->
       dispatch_hook(acc, hook_key)
     )
+    Bastion.Pwa.seal(finished)
   end
 
   pfn dispatch_hook(conn : Conn, hook_key : String) : Conn do

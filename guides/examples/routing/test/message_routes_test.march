@@ -1,0 +1,55 @@
+mod MessageRoutesTest do
+  needs IO.NetListen
+  needs IO.Clock
+
+  import Bastion.Test.Conn
+  import MessageRoutes
+  import Router
+
+  pfn request(method : String, path : String) : Conn do
+    Router.dispatch(MessageRoutes.router(), build_conn(method, path))
+  end
+
+  describe "message routes" do
+    test "the scope prefix applies" do
+      assert (resp_body(request("GET", "/messages")) == "All messages")
+    end
+
+    test "the method picks the route" do
+      let _ = assert_status(request("POST", "/messages"), 201)
+      ()
+    end
+
+    test "reads a query parameter" do
+      assert (resp_body(request("GET", "/messages?q=hi")) == "Searching for hi")
+    end
+
+    test "reads a path parameter" do
+      assert (resp_body(request("GET", "/messages/42")) == "Message 42")
+    end
+
+    test "a non-numeric id is a 404" do
+      let _ = assert_status(request("GET", "/messages/abc"), 404)
+      ()
+    end
+
+    test "an unmatched path is a 404" do
+      let _ = assert_status(request("GET", "/nope"), 404)
+      ()
+    end
+
+    test "a fallback can answer in JSON" do
+      let conn = Router.dispatch(MessageRoutes.api_router(), build_conn("GET", "/nope"))
+      let _ = assert_status(conn, 404)
+      let _ = assert_header(conn, "content-type", "application/json")
+      ()
+    end
+
+    test "the fallback handles errors from later routes" do
+      let conn = Router.dispatch(MessageRoutes.api_router(), build_conn("GET", "/api/messages/abc"))
+      let _ = assert_status(conn, 404)
+      let _ = assert_header(conn, "content-type", "application/json")
+      ()
+    end
+  end
+end

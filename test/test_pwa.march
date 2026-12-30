@@ -1,0 +1,470 @@
+-- Bastion.Pwa.seal is the only sender of "Bastion-Offline: cache", the header
+-- that lets a service worker save a page for offline use.
+mod TestPwa do
+
+  needs IO.NetListen, IO.Clock, IO.Mut, IO.Console, IO.FileRead, IO.FileWrite, IO.Process, IO.Random
+
+  import HttpServer
+  import Bastion.Pwa
+  import Bastion.Session
+  import Auth
+  import Bastion.Test.Conn
+  import BastionServer
+  import IslandRuntimeJs
+
+  pfn secret() : String do
+    "test-secret-key-base-for-pwa-tests"
+  end
+
+  pfn get(path : String) : Conn do
+    Bastion.Test.Conn.build_conn("GET", path)
+  end
+
+  pfn respond(conn : Conn, status : Int) : Conn do
+    HttpServer.send_resp(conn, status, "body")
+  end
+
+  pfn offline_header(conn : Conn) : Option(String) do
+    HttpServer.get_resp_header(conn, "bastion-offline")
+  end
+
+  -- The header must be absent until seal runs.
+  pfn sealed(conn : Conn) : Option(String) do
+    assert offline_header(conn) == None
+    offline_header(Bastion.Pwa.seal(conn))
+  end
+
+  -- The "_session" cookie value a server would have set for a signed-in user.
+  pfn signed_cookie() : String do
+    let committed = get("/login")
+      |> Bastion.Session.load(secret())
+      |> Bastion.Session.put("user_id", "42")
+      |> Bastion.Session.commit(secret())
+    let set_cookie = match HttpServer.get_resp_header(committed, "set-cookie") do
+      Some(v) -> v
+      None    -> ""
+      end
+    let pair = match String.split_first(set_cookie, ";") do
+      Some((first, _)) -> first
+      None             -> set_cookie
+      end
+    match String.split_first(pair, "=") do
+    Some((_, value)) -> value
+    None             -> ""
+    end
+  end
+
+  -- A request that arrives with session data, which the handler leaves alone.
+  pfn signed_in(path : String) : Conn do
+    get(path)
+    |> Bastion.Test.Conn.put_req_cookie("_session", signed_cookie())
+    |> Bastion.Session.load(secret())
+  end
+
+  describe "Pwa.seal" do
+    test "a cacheable GET with status 200 is marked" do
+      assert sealed(get("/p") |> Bastion.Pwa.cacheable() |> respond(200)) == Some("cache")
+    end
+    test "a cacheable 304 is marked" do
+      assert sealed(get("/p") |> Bastion.Pwa.cacheable() |> respond(304)) == Some("cache")
+    end
+    test "a response that sets a cookie is not marked" do
+      let conn = get("/p")
+        |> Bastion.Pwa.cacheable()
+        |> HttpServer.put_resp_header("set-cookie", "a=1")
+        |> respond(200)
+      assert sealed(conn) == None
+    end
+    test "Cache-Control: no-store is not marked" do
+      let conn = get("/p")
+        |> Bastion.Pwa.cacheable()
+        |> HttpServer.put_resp_header("cache-control", "no-store")
+        |> respond(200)
+      assert sealed(conn) == None
+    end
+    test "an older private Cache-Control behind a newer one is not marked" do
+      let conn = get("/p")
+        |> Bastion.Pwa.cacheable()
+        |> HttpServer.put_resp_header("Cache-Control", "Private, max-age=60")
+        |> HttpServer.put_resp_header("cache-control", "max-age=60")
+        |> respond(200)
+      assert sealed(conn) == None
+    end
+    test "status 302, 404 and 500 are not marked" do
+      assert sealed(get("/p") |> Bastion.Pwa.cacheable() |> respond(302)) == None
+      assert sealed(get("/p") |> Bastion.Pwa.cacheable() |> respond(404)) == None
+      assert sealed(get("/p") |> Bastion.Pwa.cacheable() |> respond(500)) == None
+    end
+    test "a POST is not marked" do
+      let conn = Bastion.Test.Conn.build_conn("POST", "/p")
+        |> Bastion.Pwa.cacheable()
+        |> respond(200)
+      assert sealed(conn) == None
+    end
+    test "a request with a query string is not marked" do
+      assert sealed(get("/p?x=1") |> Bastion.Pwa.cacheable() |> respond(200)) == None
+    end
+    test "a request with an Authorization header is not marked, unless trusted" do
+      let request = get("/p") |> Bastion.Test.Conn.put_req_header("Authorization", "Bearer abc")
+      assert sealed(request |> Bastion.Pwa.cacheable() |> respond(200)) == None
+      assert sealed(request |> Bastion.Pwa.cacheable_trusted() |> respond(200)) == Some("cache")
+    end
+    test "a loaded session with data is not marked, though no cookie is set" do
+      let conn = signed_in("/p") |> Bastion.Pwa.cacheable() |> respond(200)
+      assert Bastion.Session.get(conn, "user_id") == Some("42")
+      assert HttpServer.get_resp_header(run_after_send(conn), "set-cookie") == None
+      assert sealed(conn) == None
+    end
+    test "a loaded but empty session is marked" do
+      let conn = get("/p")
+        |> Bastion.Session.load(secret())
+        |> Bastion.Pwa.cacheable()
+        |> respond(200)
+      assert sealed(conn) == Some("cache")
+    end
+    test "cacheable_trusted allows session data and a query string" do
+      let conn = signed_in("/p?x=1") |> Bastion.Pwa.cacheable_trusted() |> respond(200)
+      assert Bastion.Session.get(conn, "user_id") == Some("42")
+      assert sealed(conn) == Some("cache")
+    end
+    test "cacheable_trusted with a cookie being set is not marked" do
+      let conn = get("/p")
+        |> Bastion.Pwa.cacheable_trusted()
+        |> HttpServer.put_resp_header("set-cookie", "a=1")
+        |> respond(200)
+      assert sealed(conn) == None
+    end
+    test "a response that never asked is not marked" do
+      assert sealed(get("/p") |> respond(200)) == None
+    end
+  end
+
+  describe "Pwa.seal after the after-send hooks" do
+    test "the server marks a cacheable response" do
+      let conn = get("/p") |> Bastion.Pwa.cacheable() |> respond(200)
+      assert offline_header(run_after_send(conn)) == Some("cache")
+    end
+    test "a session cookie written by the commit hook blocks the mark" do
+      let conn = get("/p")
+        |> Bastion.Session.load(secret())
+        |> Bastion.Session.put("user_id", "42")
+        |> Bastion.Pwa.cacheable_trusted()
+        |> respond(200)
+      let finished = run_after_send(conn)
+      assert HttpServer.get_resp_header(finished, "set-cookie") != None
+      assert offline_header(finished) == None
+    end
+  end
+
+  pfn base_cfg() : PwaConfig do
+    Bastion.Pwa.config("My App", "App")
+  end
+
+  pfn serve(cfg : PwaConfig, method : String, path : String) : Conn do
+    let pwa = Bastion.Pwa.plug(cfg)
+    pwa(Bastion.Test.Conn.build_conn(method, path))
+  end
+
+  -- A request for the worker from a browser that has the one with this ETag.
+  pfn serve_known(cfg : PwaConfig, tag : String) : Conn do
+    let pwa = Bastion.Pwa.plug(cfg)
+    pwa(get("/sw.js") |> Bastion.Test.Conn.put_req_header("if-none-match", tag))
+  end
+
+  pfn header(conn : Conn, name : String) : Option(String) do
+    HttpServer.get_resp_header(conn, name)
+  end
+
+  -- The cookies that ask the browser to delete its saved pages.
+  pfn clear_cookies(conn : Conn) : List(String) do
+    List.filter_map(HttpServer.resp_headers(conn), fn h ->
+      match h do
+      Http.Header(name, value) ->
+        if String.to_lowercase(name) == "set-cookie" && String.starts_with(value, "bastion_pwa_clear=") do Some(value)
+        else None end
+      end)
+  end
+
+  -- A request with a signed-in session that has been through the plug.
+  pfn plugged(cfg : PwaConfig, path : String) : Conn do
+    let pwa = Bastion.Pwa.plug(cfg)
+    pwa(signed_in(path))
+  end
+
+  pfn with_env(value : String, f) do
+    let _ = Process.set_env("MARCH_ENV", value)
+    let result = f()
+    let _ = Process.set_env("MARCH_ENV", "test")
+    result
+  end
+
+  describe "Pwa clearing saved pages" do
+    test "clearing the session on a request the plug saw sends the cookie" do
+      let conn = plugged(base_cfg(), "/logout") |> Bastion.Session.clear() |> respond(302)
+      assert clear_cookies(conn) == Nil
+      assert clear_cookies(run_after_send(conn)) == ["bastion_pwa_clear=1; Path=/; Max-Age=2592000; SameSite=Lax"]
+    end
+    test "the cookie is Secure in production, as the session's is" do
+      let sent = with_env("prod", fn () ->
+        clear_cookies(Bastion.Pwa.seal(Bastion.Pwa.clear_saved(get("/logout")) |> respond(302))))
+      assert sent == ["bastion_pwa_clear=1; Path=/; Max-Age=2592000; SameSite=Lax; Secure"]
+    end
+    test "a value put in the session afterwards does not stop it" do
+      let conn = plugged(base_cfg(), "/logout")
+        |> Bastion.Session.clear()
+        |> Bastion.Session.put("flash", "Signed out")
+        |> respond(302)
+      assert List.length(clear_cookies(run_after_send(conn))) == 1
+    end
+    test "without the plug, or with a disabled one, clearing the session sends nothing" do
+      let bare = signed_in("/logout") |> Bastion.Session.clear() |> respond(302)
+      assert clear_cookies(run_after_send(bare)) == Nil
+      let off = plugged(Bastion.Pwa.with_enabled(base_cfg(), false), "/logout") |> Bastion.Session.clear() |> respond(302)
+      assert clear_cookies(run_after_send(off)) == Nil
+    end
+    test "a session rebuilt from the remember-me cookie sends nothing" do
+      let pwa = Bastion.Pwa.plug(base_cfg())
+      let arrived = pwa(get("/p") |> Bastion.Test.Conn.put_req_cookie("_remember_me", "token"))
+        |> Bastion.Session.load(secret())
+        |> Bastion.Session.put("planted", "1")
+      let conn = Auth.load_current_user_with_remember(arrived, fn (c, id) -> Ok("Ada"), fn (c, token) -> Ok(42))
+      -- The session is a new one all the same.
+      assert Bastion.Session.get(conn, "current_user_id") == Some("42")
+      assert Bastion.Session.get(conn, "planted") == None
+      assert !Bastion.Session.was_cleared(conn)
+      let finished = run_after_send(respond(conn, 200))
+      assert HttpServer.get_resp_header(finished, "set-cookie") != None
+      assert clear_cookies(finished) == Nil
+    end
+    test "Auth.log_out sends the cookie" do
+      let conn = Auth.log_out(plugged(base_cfg(), "/logout"), None)
+      assert Bastion.Session.was_cleared(conn)
+      assert List.length(clear_cookies(run_after_send(respond(conn, 302)))) == 1
+    end
+    test "clear_saved sends the cookie without the plug, and with it only once" do
+      let bare = get("/logout") |> Bastion.Pwa.clear_saved() |> respond(302)
+      assert List.length(clear_cookies(run_after_send(bare))) == 1
+      let both = plugged(base_cfg(), "/logout")
+        |> Bastion.Session.clear()
+        |> Bastion.Pwa.clear_saved()
+        |> respond(302)
+      assert List.length(clear_cookies(run_after_send(both))) == 1
+    end
+    test "a response that sends the cookie is never marked" do
+      let cleared = plugged(base_cfg(), "/p")
+        |> Bastion.Session.clear()
+        |> Bastion.Pwa.cacheable_trusted()
+        |> respond(200)
+      -- Sealed on its own, too, without the session cookie.
+      assert List.length(clear_cookies(Bastion.Pwa.seal(cleared))) == 1
+      assert sealed(cleared) == None
+      assert offline_header(run_after_send(cleared)) == None
+      assert sealed(get("/p") |> Bastion.Pwa.clear_saved() |> Bastion.Pwa.cacheable() |> respond(200)) == None
+    end
+    test "an ordinary response has no such cookie, and is marked as before" do
+      let conn = plugged(base_cfg(), "/p") |> Bastion.Pwa.cacheable_trusted() |> respond(200)
+      let finished = run_after_send(conn)
+      assert clear_cookies(finished) == Nil
+      assert offline_header(finished) == Some("cache")
+      let changed = plugged(base_cfg(), "/p") |> Bastion.Session.delete("user_id") |> respond(200)
+      assert clear_cookies(run_after_send(changed)) == Nil
+    end
+  end
+
+  pfn assert_route(path : String, content_type : String, cache_control : String) do
+    let conn = serve(base_cfg(), "GET", path)
+    assert HttpServer.halted(conn)
+    assert HttpServer.status(conn) == 200
+    assert header(conn, "content-type") == Some(content_type)
+    assert header(conn, "cache-control") == Some(cache_control)
+  end
+
+  pfn parsed(text : String) : JsonValue do
+    match Json.parse(text) do
+    Ok(json) -> json
+    Err(_) -> Null
+    end
+  end
+
+  -- The settings object on the worker's first line.
+  pfn worker_settings(cfg : PwaConfig) : JsonValue do
+    let js = Bastion.Pwa.worker_js(cfg)
+    let first = match String.split_first(js, ";\n") do
+      Some((line, _)) -> line
+      None -> ""
+      end
+    parsed(String.replace(first, "self.__BASTION_PWA = ", ""))
+  end
+
+  pfn worker_version(cfg : PwaConfig) : String do
+    match Json.get(worker_settings(cfg), "version") do
+    Some(JsonValue.Str(v)) -> v
+    _ -> ""
+    end
+  end
+
+  pfn precache(cfg : PwaConfig) : List(JsonValue) do
+    match Json.get(worker_settings(cfg), "precache") do
+    Some(JsonValue.Array(urls)) -> urls
+    _ -> Nil
+    end
+  end
+
+  pfn precaches(cfg : PwaConfig, url : String) : Bool do
+    List.any(precache(cfg), fn u -> u == JsonValue.Str(url))
+  end
+
+  describe "Pwa routes" do
+    test "the manifest" do
+      assert_route("/manifest.webmanifest", "application/manifest+json", "public, max-age=3600")
+    end
+    test "the service worker" do
+      assert_route("/sw.js", "application/javascript", "no-cache")
+      assert HttpServer.resp_body(serve(base_cfg(), "GET", "/sw.js")) == Bastion.Pwa.worker_js(base_cfg())
+    end
+    test "a browser that has the service worker gets a 304" do
+      let first = serve(base_cfg(), "GET", "/sw.js")
+      let tag = Option.unwrap_or(header(first, "etag"), "")
+      assert tag != ""
+      -- The weak form is what comes back when a proxy compressed the script.
+      let again = serve_known(base_cfg(), "W/" ++ tag)
+      assert HttpServer.halted(again)
+      assert HttpServer.status(again) == 304
+      assert HttpServer.resp_body(again) == ""
+      assert header(again, "etag") == Some(tag)
+      assert header(again, "cache-control") == Some("no-cache")
+    end
+    test "a browser with another service worker gets the new one" do
+      let tag = Option.unwrap_or(header(serve(base_cfg(), "GET", "/sw.js"), "etag"), "")
+      let changed = Bastion.Pwa.with_precache(base_cfg(), ["/x.css"])
+      let off = Bastion.Pwa.with_enabled(base_cfg(), false)
+      assert HttpServer.status(serve_known(changed, tag)) == 200
+      assert HttpServer.status(serve_known(off, tag)) == 200
+      assert HttpServer.resp_body(serve_known(off, tag)) == Bastion.Pwa.worker_js(off)
+    end
+    test "the registration script" do
+      assert_route("/_bastion/pwa.js", "application/javascript", "public, max-age=3600")
+      assert HttpServer.resp_body(serve(base_cfg(), "GET", "/_bastion/pwa.js")) == IslandRuntimeJs.bastion_pwa()
+    end
+    test "the offline page" do
+      assert_route("/_bastion/offline", "text/html; charset=utf-8", "no-cache")
+      let body = HttpServer.resp_body(serve(Bastion.Pwa.with_start_url(base_cfg(), "/home?a=1&b=\"2\""), "GET", "/_bastion/offline"))
+      assert String.contains(body, "<title>You're offline</title>")
+      assert String.contains(body, "<h1>You're offline</h1>")
+      assert String.contains(body, "This page hasn't been saved on this device. Check your connection and try again.")
+      assert String.contains(body, "href=\"/home?a=1&amp;b=&quot;2&quot;\"")
+      assert !String.contains(body, "<style")
+      assert !String.contains(body, "<script")
+    end
+    test "other methods and paths pass through" do
+      assert !HttpServer.halted(serve(base_cfg(), "POST", "/sw.js"))
+      assert !HttpServer.halted(serve(base_cfg(), "GET", "/other"))
+    end
+  end
+
+  describe "Pwa manifest" do
+    test "has the defaults" do
+      let json = parsed(Bastion.Pwa.manifest_json(base_cfg()))
+      assert Json.get(json, "name") == Some(JsonValue.Str("My App"))
+      assert Json.get(json, "short_name") == Some(JsonValue.Str("App"))
+      assert Json.get(json, "start_url") == Some(JsonValue.Str("/"))
+      assert Json.get(json, "scope") == Some(JsonValue.Str("/"))
+      assert Json.get(json, "display") == Some(JsonValue.Str("standalone"))
+      assert Json.get(json, "theme_color") == Some(JsonValue.Str("#ffffff"))
+      assert Json.get(json, "background_color") == Some(JsonValue.Str("#ffffff"))
+      assert Json.get(json, "icons") == Some(JsonValue.Array(Nil))
+    end
+    test "carries colors, start URL and icons in order" do
+      let cfg = base_cfg()
+        |> Bastion.Pwa.with_colors("#111111", "#222222")
+        |> Bastion.Pwa.with_start_url("/home")
+        |> Bastion.Pwa.with_icon("/a.png", "192x192", "image/png")
+        |> Bastion.Pwa.with_icon("/b.svg", "any", "image/svg+xml")
+      let json = parsed(Bastion.Pwa.manifest_json(cfg))
+      assert Json.get(json, "start_url") == Some(JsonValue.Str("/home"))
+      assert Json.get(json, "theme_color") == Some(JsonValue.Str("#111111"))
+      assert Json.get(json, "background_color") == Some(JsonValue.Str("#222222"))
+      let icon_a = JsonValue.Object([("src", JsonValue.Str("/a.png")), ("sizes", JsonValue.Str("192x192")), ("type", JsonValue.Str("image/png"))])
+      let icon_b = JsonValue.Object([("src", JsonValue.Str("/b.svg")), ("sizes", JsonValue.Str("any")), ("type", JsonValue.Str("image/svg+xml"))])
+      assert Json.get(json, "icons") == Some(JsonValue.Array([icon_a, icon_b]))
+    end
+    test "a name with a quote and < survives the round trip" do
+      let name = "The \"best\" <app> ever made"
+      let json = parsed(Bastion.Pwa.manifest_json(Bastion.Pwa.config(name, "a\"<")))
+      assert Json.get(json, "name") == Some(JsonValue.Str(name))
+      assert Json.get(json, "short_name") == Some(JsonValue.Str("a\"<"))
+    end
+  end
+
+  describe "Pwa worker" do
+    test "starts with its settings and ends with the bundled worker" do
+      let js = Bastion.Pwa.worker_js(base_cfg())
+      assert String.starts_with(js, "self.__BASTION_PWA = {\"version\":")
+      assert String.ends_with(js, ";\n" ++ IslandRuntimeJs.bastion_sw())
+      assert Json.get(worker_settings(base_cfg()), "offline") == Some(JsonValue.Str("/_bastion/offline"))
+    end
+    test "the version is 8 hex digits, stable, and follows the precache list and offline path" do
+      let version = worker_version(base_cfg())
+      assert String.byte_size(version) == 8
+      assert worker_version(base_cfg()) == version
+      assert worker_version(Bastion.Pwa.with_precache(base_cfg(), ["/x.css"])) != version
+      assert worker_version(Bastion.Pwa.with_offline_path(base_cfg(), "/offline")) != version
+    end
+    test "carries the maximum age of a saved page, which the version follows" do
+      assert String.contains(Bastion.Pwa.worker_js(base_cfg()), "\"maxAge\":2592000")
+      let cfg = Bastion.Pwa.with_max_age(base_cfg(), 60)
+      assert String.contains(Bastion.Pwa.worker_js(cfg), "\"maxAge\":60")
+      assert Json.get(worker_settings(cfg), "maxAge") == Some(JsonValue.Number(60.0))
+      assert worker_version(cfg) != worker_version(base_cfg())
+    end
+    test "precaches the registration script and configured URLs" do
+      assert precaches(base_cfg(), "/_bastion/pwa.js")
+      let cfg = base_cfg()
+        |> Bastion.Pwa.with_precache(["/x.css"])
+        |> Bastion.Pwa.with_precache(["/y.js"])
+      assert precaches(cfg, "/_bastion/pwa.js")
+      assert precaches(cfg, "/x.css")
+      assert precaches(cfg, "/y.js")
+    end
+    test "asset manifest values become URLs, without source maps" do
+      let text = "{\"app.js\":\"app-1a2b.js\",\"app.js.map\":\"app-1a2b.js.map\",\"app.css\":\"app-3c4d.css\"}"
+      assert Bastion.Pwa.asset_urls(text, "/static") == ["/static/app-1a2b.js", "/static/app-3c4d.css"]
+    end
+    test "unusable asset manifest text adds nothing" do
+      assert Bastion.Pwa.asset_urls("", "/assets") == Nil
+      assert Bastion.Pwa.asset_urls("not json", "/assets") == Nil
+      assert Bastion.Pwa.asset_urls("[\"a.js\"]", "/assets") == Nil
+      assert Bastion.Pwa.asset_urls("{\"a\":1}", "/assets") == Nil
+    end
+  end
+
+  describe "Pwa head tags" do
+    test "links the manifest, theme color and registration script" do
+      let tags = Bastion.Pwa.head_tags(Bastion.Pwa.with_colors(base_cfg(), "\"><x>", "#000000"))
+      assert String.contains(tags, "<link rel=\"manifest\" href=\"/manifest.webmanifest\">")
+      assert String.contains(tags, "<meta name=\"theme-color\" content=\"&quot;&gt;&lt;x&gt;\">")
+      assert String.contains(tags, "<script src=\"/_bastion/pwa.js\" defer></script>")
+    end
+  end
+
+  describe "Pwa disabled" do
+    test "/sw.js serves a worker that removes itself" do
+      let conn = serve(Bastion.Pwa.with_enabled(base_cfg(), false), "GET", "/sw.js")
+      assert HttpServer.status(conn) == 200
+      assert header(conn, "cache-control") == Some("no-cache")
+      let body = HttpServer.resp_body(conn)
+      assert String.contains(body, "skipWaiting()")
+      assert String.contains(body, "startsWith(\"bastion-\")")
+      assert String.contains(body, "self.registration.unregister()")
+      assert !String.contains(body, "fetch")
+    end
+    test "head tags are empty and the other routes pass through" do
+      let cfg = Bastion.Pwa.with_enabled(base_cfg(), false)
+      assert Bastion.Pwa.head_tags(cfg) == ""
+      assert !HttpServer.halted(serve(cfg, "GET", "/manifest.webmanifest"))
+      assert !HttpServer.halted(serve(cfg, "GET", "/_bastion/pwa.js"))
+      assert !HttpServer.halted(serve(cfg, "GET", "/_bastion/offline"))
+    end
+  end
+
+end

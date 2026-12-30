@@ -123,15 +123,16 @@ mod Bastion.ChannelServer do
         -- A missing, empty or over-256-byte Sec-WebSocket-Key: the runtime
         -- drops the upgrade without running the closure, so it must not take
         -- a slot (WsLimit.valid_ws_key).
-        if !(WsLimit.valid_ws_key(HttpServer.get_req_header(conn, "sec-websocket-key"))) do
-          HttpServer.send_resp(conn, 400, "missing or invalid Sec-WebSocket-Key")
-        else if WsLimit.acquire(limit_name, WsLimit.default_max()) do
-          WebSocket.upgrade(conn, fn ws_sock -> run_socket(ws_sock, routes, limit_name))
-        else
-          conn
-          |> HttpServer.put_resp_header("retry-after", "1")
-          |> HttpServer.send_resp(503, "too many websocket connections")
-        end end
+        match do
+          (!WsLimit.valid_ws_key(HttpServer.get_req_header(conn, "sec-websocket-key"))) ->
+            HttpServer.send_resp(conn, 400, "missing or invalid Sec-WebSocket-Key")
+          WsLimit.acquire(limit_name, WsLimit.default_max()) ->
+            WebSocket.upgrade(conn, fn ws_sock -> run_socket(ws_sock, routes, limit_name))
+          _ ->
+            conn
+            |> HttpServer.put_resp_header("retry-after", "1")
+            |> HttpServer.send_resp(503, "too many websocket connections")
+        end
       else
         conn
       end

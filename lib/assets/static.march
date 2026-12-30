@@ -5,27 +5,43 @@
 -- without hitting application code.
 --
 -- Cache behaviour:
---   - Files with an 8-character content-hash suffix (e.g. app-a1b2c3d4.css)
+--   - Files with a content-hash suffix of 8 hex digits (e.g. app-a1b2c3d4.css)
 --     are served with "public, max-age=31536000, immutable".
 --   - All other files get "public, max-age=3600".
 --   - ETag headers are computed from mtime + size (via File.stat).
 --   - Conditional GET (If-None-Match) is honoured; 304 is returned when
---     the client's ETag matches.
+--     the client's ETag matches, without reading the file.
+--
+-- Precompressed files:
+--   When app.css.br or app.css.gz sits beside app.css and the client accepts
+--   that coding, it is sent instead (brotli first), with Content-Encoding,
+--   app.css's Content-Type, an ETag of its own and "Vary: Accept-Encoding".
+--   A sibling older than the original is ignored: it was made from an
+--   earlier version.
+--
+-- Memory:
+--   Contents are kept in memory once a request has read them, up to
+--   max_cached_file per file and max_cached_total for all of them.  Every
+--   request still checks the size and mtime on disk, so a replaced file is
+--   sent from the next request on.
 --
 -- File lookup:
 --   - With MARCH_ENV=prod (or production) the plug lists the files under the
 --     root once, when it is built, and answers every other request without
 --     touching the filesystem.  Restart the server to pick up files added to
 --     the root after it started (a deploy does).
---   - In any other environment every request that could name a file reads
---     it from disk, so files added or changed while the server runs are
---     served straight away.
+--   - In any other environment every request that could name a file looks
+--     it up on disk, so files added while the server runs are served
+--     straight away.
 --   - With a URL prefix, requests outside the prefix pass through untouched.
 --
 -- Asset manifest:
---   Forge writes priv/static/manifest.json mapping logical asset names to
---   their fingerprinted URLs.  Static.path/1, Static.css_tag/1, and
---   Static.js_tag/1 consult this manifest to produce correct URLs.
+--   `forge bastion.assets deploy` writes priv/static/assets/manifest.json,
+--   mapping each bundled file to its fingerprinted name.  Static.path/1,
+--   Static.css_tag/1 and Static.js_tag/1 look names up there and give the URL
+--   Static.serve("priv/static") answers, under /assets/.  A manifest you write
+--   yourself at priv/static/manifest.json, mapping names to whole URLs, is
+--   consulted first.
 --
 -- Usage:
 --
@@ -39,6 +55,8 @@ mod Static do
   -- Reads MARCH_ENV once, when a plug is built, to decide whether to
   -- snapshot the root's file list.
   needs IO.Process
+  -- Opens the tables that hold file contents, once, when a plug is built.
+  needs IO.Mut
 
   needs IO.NetListen
   import HttpServer
@@ -67,7 +85,7 @@ mod Static do
   Example:
     HttpServer.plug(server, Static.serve("priv/static"))
   """
-  fn serve(root : String) : ((Conn needs c) -> (Conn needs c) needs (c, IO.FileRead)) do
+  fn serve(root : String) : ((Conn needs c) -> (Conn needs c) needs (c, IO.FileRead, IO.Mut)) do
     serve_with_config(StaticConfig(root, ""))
   end
 
@@ -78,7 +96,7 @@ mod Static do
     Static.serve_with_prefix("priv/static", "/static")
     -- A request for /static/app.css serves priv/static/app.css
   """
-  fn serve_with_prefix(root : String, prefix : String) : ((Conn needs c) -> (Conn needs c) needs (c, IO.FileRead)) do
+  fn serve_with_prefix(root : String, prefix : String) : ((Conn needs c) -> (Conn needs c) needs (c, IO.FileRead, IO.Mut)) do
     serve_with_config(StaticConfig(root, prefix))
   end
 
@@ -89,14 +107,15 @@ mod Static do
   requests for anything else never touch the filesystem.  Otherwise each
   request is looked up on disk, so new and changed files show up at once.
   """
-  fn serve_with_config(cfg : StaticConfig) : ((Conn needs c) -> (Conn needs c) needs (c, IO.FileRead)) do
+  fn serve_with_config(cfg : StaticConfig) : ((Conn needs c) -> (Conn needs c) needs (c, IO.FileRead, IO.Mut)) do
+    let cache = open_cache()
     match prod_env() do
     true -> do
       let index = match cfg do StaticConfig(root, _) -> build_index(root) end
-      fn conn -> handle_indexed(cfg, index, conn)
+      fn conn -> handle_indexed(cfg, cache, index, conn)
     end
     false ->
-      fn conn -> handle(cfg, conn)
+      fn conn -> handle(cfg, cache, conn)
     end
   end
 
@@ -114,8 +133,8 @@ mod Static do
     end
   end
 
-  -- Uncached: every candidate request reads the file from disk.
-  pfn handle(cfg : StaticConfig, conn : Conn) : Conn do
+  -- Every candidate request is looked up on disk.
+  pfn handle(cfg : StaticConfig, cache : Option(Cache), conn : Conn) : Conn do
     match cfg do
     StaticConfig(root, prefix) ->
       match request_rel_path(HttpServer.path(conn), prefix) do
@@ -123,14 +142,14 @@ mod Static do
       Some(rel_path) ->
         match is_unsafe_path(rel_path) do
         true  -> conn
-        false -> serve_file(conn, root ++ "/" ++ rel_path)
+        false -> serve_file(conn, cache, root ++ "/" ++ rel_path)
         end
       end
     end
   end
 
-  -- Cached (prod): only paths in the startup listing reach the filesystem.
-  pfn handle_indexed(cfg : StaticConfig, index : Set(String), conn : Conn) : Conn do
+  -- Indexed (prod): only paths in the startup listing reach the filesystem.
+  pfn handle_indexed(cfg : StaticConfig, cache : Option(Cache), index : Set(String), conn : Conn) : Conn do
     match cfg do
     StaticConfig(root, prefix) ->
       match request_rel_path(HttpServer.path(conn), prefix) do
@@ -143,7 +162,7 @@ mod Static do
           -- the traversal guard does not depend on how the index was built.
           match is_unsafe_path(rel_path) do
           true  -> conn
-          false -> serve_file(conn, root ++ "/" ++ rel_path)
+          false -> serve_file(conn, cache, root ++ "/" ++ rel_path)
           end
         end
       end
@@ -196,36 +215,225 @@ mod Static do
     end
   end
 
-  -- Read file_path and answer with it, or pass the conn on if it cannot be
-  -- read.  Rejecting unsafe paths is the caller's job.
-  pfn serve_file(conn : Conn, file_path : String) : Conn do
-    match Bastion.Fs.read(file_path) do
-    -- A directory reads as empty content.  Only an empty read pays for the
-    -- extra check, so "/css" does not answer with an empty 200.
-    Ok("") when is_dir(file_path) -> conn
-    Ok(contents) -> do
-      let mime = mime_type(file_path)
-      let etag = compute_etag(file_path, contents)
-      let cc   = cache_control_for(file_path)
-      -- Honour conditional GET: return 304 when ETag matches.
-      match HttpServer.get_req_header(conn, "if-none-match") do
-      Some(client_etag) ->
-        match Bastion.Etag.matches(client_etag, etag) do
-        true -> do
+  -- Answer with the file at file_path (or a precompressed copy of it), or
+  -- pass the conn on if there is no regular file there.  Rejecting unsafe
+  -- paths is the caller's job.
+  pfn serve_file(conn : Conn, cache : Option(Cache), file_path : String) : Conn do
+    match file_info(file_path) do
+    None -> conn
+    Some(info) -> do
+      let br = sibling(file_path, ".br", info)
+      let gz = sibling(file_path, ".gz", info)
+      let varies = Option.is_some(br) || Option.is_some(gz)
+      let sent = pick_version(conn, file_path, info, br, gz)
+      send_version(conn, cache, file_path, varies, sent)
+    end
+    end
+  end
+
+  pfn send_version(conn : Conn, cache : Option(Cache), file_path : String, varies : Bool, sent : Version) : Conn do
+    match sent do
+    Version(path, size, mtime, coding) -> do
+      let etag = "\"" ++ String.from_int(size) ++ "-" ++ String.from_int(mtime) ++ etag_suffix(coding) ++ "\""
+      match unchanged(conn, etag) do
+      true ->
+        conn
+        |> put_validators(etag, file_path, varies)
+        |> HttpServer.send_resp(304, "")
+      false ->
+        match read_cached(cache, path, size, mtime) do
+        None -> conn
+        Some(contents) ->
           conn
-          |> HttpServer.put_resp_header("etag", etag)
-          |> HttpServer.put_resp_header("cache-control", cc)
-          |> HttpServer.send_resp(304, "")
+          |> HttpServer.put_resp_header("content-type", mime_type(file_path))
+          |> put_validators(etag, file_path, varies)
+          |> put_coding(coding)
+          |> put_head_length(contents)
+          |> HttpServer.send_resp(200, contents)
         end
-        false ->
-          send_file(conn, contents, mime, etag, cc)
-        end
-      None ->
-        send_file(conn, contents, mime, etag, cc)
       end
     end
-    Err(_) ->
-      conn
+    end
+  end
+
+  -- True when the client already has this version (conditional GET).
+  pfn unchanged(conn : Conn, etag : String) : Bool do
+    match HttpServer.get_req_header(conn, "if-none-match") do
+    Some(client_etag) -> Bastion.Etag.matches(client_etag, etag)
+    None -> false
+    end
+  end
+
+  pfn put_validators(conn : Conn, etag : String, file_path : String, varies : Bool) : Conn do
+    let tagged = conn
+      |> HttpServer.put_resp_header("cache-control", cache_control_for(file_path))
+      |> HttpServer.put_resp_header("etag", etag)
+    if varies do HttpServer.put_resp_header(tagged, "vary", "Accept-Encoding") else tagged end
+  end
+
+  pfn put_coding(conn : Conn, coding : Option(String)) : Conn do
+    match coding do
+    Some(c) -> HttpServer.put_resp_header(conn, "content-encoding", c)
+    None    -> conn
+    end
+  end
+
+  -- The server omits Content-Length on HEAD unless the handler sets it. Here
+  -- the length of the matching GET is known.
+  pfn put_head_length(conn : Conn, contents : String) : Conn do
+    if HttpServer.method(conn) == :head do
+      HttpServer.put_resp_header(conn, "content-length", String.from_int(String.byte_size(contents)))
+    else conn end
+  end
+
+  pfn etag_suffix(coding : Option(String)) : String do
+    match coding do
+    Some(c) -> "-" ++ c
+    None    -> ""
+    end
+  end
+
+  -- A regular file's (size, mtime in seconds), or None for anything else.
+  pfn file_info(path : String) : Option((Int, Int)) do
+    match File.stat(path) do
+    Ok(Ok(File.FileStat(size, kind, mtime, _))) ->
+      if kind == File.RegularFile do Some((size, mtime)) else None end
+    _ -> None
+    end
+  end
+
+  -- One file to send: Version(path on disk, size, mtime, Content-Encoding).
+  type Version = Version(String, Int, Int, Option(String))
+
+  -- The precompressed copy of file_path with extension ext, unless it is
+  -- older than the file itself.
+  pfn sibling(file_path : String, ext : String, info : (Int, Int)) : Option((Int, Int)) do
+    match (file_info(file_path ++ ext), info) do
+    (Some((size, mtime)), (_, original)) ->
+      if mtime >= original do Some((size, mtime)) else None end
+    _ -> None
+    end
+  end
+
+  pfn pick_version(conn : Conn, file_path : String, info : (Int, Int), br : Option((Int, Int)), gz : Option((Int, Int))) : Version do
+    let accepted = match (br, gz) do
+      (None, None) -> Nil
+      _ -> accepted_codings(conn)
+    end
+    match pick_coding(file_path, ".br", "br", br, accepted) do
+    Some(v) -> v
+    None ->
+      match pick_coding(file_path, ".gz", "gzip", gz, accepted) do
+      Some(v) -> v
+      None ->
+        match info do
+        (size, mtime) -> Version(file_path, size, mtime, None)
+        end
+      end
+    end
+  end
+
+  pfn pick_coding(file_path : String, ext : String, coding : String, found : Option((Int, Int)), accepted : List(String)) : Option(Version) do
+    match found do
+    Some((size, mtime)) ->
+      if List.member(accepted, coding) do Some(Version(file_path ++ ext, size, mtime, Some(coding))) else None end
+    None -> None
+    end
+  end
+
+  pfn accepted_codings(conn : Conn) : List(String) do
+    match HttpServer.get_req_header(conn, "accept-encoding") do
+    Some(v) -> List.map(Compress.accept_encoding(v), String.to_lowercase)
+    None    -> Nil
+    end
+  end
+
+  -- ── Contents in memory ────────────────────────────────────────────
+
+  -- Larger files are read from disk every time.
+  let max_cached_file = 4194304
+  -- When the cached files reach this many bytes, no more are added.
+  let max_cached_total = 67108864
+
+  -- mtimes are whole seconds, so a file replaced twice in one second, by
+  -- contents of the same size, looks unchanged.  A version is therefore kept
+  -- only once it has been on disk, unchanged, for settle_secs after a
+  -- request first saw it.
+  let settle_secs = 2
+
+  -- Shared by every static plug: the keys are paths on disk.
+  --   files: path -> (size, mtime, contents)
+  --   seen:  "path@mtime" -> present once a request found that version
+  --   young: "path@mtime" -> present for settle_secs after that
+  --   used:  "bytes" -> total size of `files`
+  type Cache = Cache(Vault((Int, Int, String)), Vault(Bool), Vault(Bool), Vault(Int))
+
+  -- None when opening the tables is refused: files are then always read.
+  pfn open_cache() : Option(Cache) do
+    let files : Result(Vault((Int, Int, String)), CapError) = Vault.open("_bastion_static_files")
+    let seen  : Result(Vault(Bool), CapError) = Vault.open("_bastion_static_seen")
+    let young : Result(Vault(Bool), CapError) = Vault.open("_bastion_static_young")
+    let used  : Result(Vault(Int), CapError)  = Vault.open("_bastion_static_used")
+    match (files, seen, young, used) do
+    (Ok(f), Ok(s), Ok(y), Ok(u)) -> Some(Cache(f, s, y, u))
+    _ -> None
+    end
+  end
+
+  -- The contents of path, whose size and mtime were just read from disk.
+  pfn read_cached(cache : Option(Cache), path : String, size : Int, mtime : Int) : Option(String) do
+    match cache do
+    None -> read_file(path)
+    Some(Cache(files, seen, young, used)) -> do
+      let entry = Vault.get(files, path)
+      match entry do
+      Some((s, m, contents)) when s == size && m == mtime -> Some(contents)
+      _ -> do
+        -- `young` is set before `seen`, and read after it, so a version
+        -- found in `seen` but not in `young` has had its time.
+        let version = path ++ "@" ++ String.from_int(mtime)
+        let settled = Vault.has(seen, version) && not (Vault.has(young, version))
+        let _ = if settled do false else
+          let _ = Vault.put_new_ttl(young, version, true, settle_secs)
+          Vault.put_new(seen, version, true)
+        end
+        let contents = read_file(path)
+        match contents do
+        Some(text) when settled -> keep(files, used, path, entry, size, mtime, text)
+        _ -> ()
+        end
+        contents
+      end
+      end
+    end
+    end
+  end
+
+  pfn read_file(path : String) : Option(String) do
+    match Bastion.Fs.read(path) do
+    Ok(contents) -> Some(contents)
+    Err(_)       -> None
+    end
+  end
+
+  -- Two requests that keep the same version at once count its bytes twice;
+  -- that only makes the budget stricter.
+  pfn keep(files : Vault((Int, Int, String)), used : Vault(Int), path : String, old : Option((Int, Int, String)), size : Int, mtime : Int, contents : String) : () do
+    let freed = match old do
+      Some((s, _, _)) -> s
+      None -> 0
+    end
+    let _ = if freed > 0 do Vault.drop(files, path) else () end
+    let held = String.byte_size(contents)
+    -- A length other than the stat's: the file changed in between.
+    match do
+      held != size || held > max_cached_file ->
+        let _ = Vault.incr(used, "bytes", 0 - freed)
+        ()
+      Vault.incr(used, "bytes", held - freed) > max_cached_total ->
+        let _ = Vault.incr(used, "bytes", 0 - held)
+        ()
+      _ -> Vault.set(files, path, (size, mtime, contents))
     end
   end
 
@@ -319,23 +527,6 @@ mod Static do
     end
   end
 
-  pfn send_file(conn : Conn, contents : String, mime : String, etag : String, cc : String) : Conn do
-    -- The file bytes give us the GET representation length for HEAD.
-    let response = if HttpServer.method(conn) == :head do
-      HttpServer.put_resp_header(conn, "content-length", String.from_int(String.byte_size(contents)))
-    else conn end
-    response
-    |> HttpServer.put_resp_header("content-type", mime)
-    |> HttpServer.put_resp_header("cache-control", cc)
-    |> HttpServer.put_resp_header("etag", etag)
-    |> HttpServer.send_resp(200, contents)
-  end
-
-  -- ETag: content-length based (weak but correct for our purposes).
-  pfn compute_etag(_file_path : String, contents : String) : String do
-    "\"len-" ++ String.from_int(String.byte_size(contents)) ++ "\""
-  end
-
   -- Long-lived immutable cache for fingerprinted files; 1 hour otherwise.
   pfn cache_control_for(file_path : String) : String do
     let segments = String.split(file_path, "/")
@@ -358,12 +549,13 @@ mod Static do
   Return true if `filename` appears to carry a Forge content-hash suffix.
 
   A fingerprinted filename ends with "-XXXXXXXX.ext" where XXXXXXXX is
-  exactly 8 characters (the first 8 hex digits of the content hash).
+  exactly 8 hex digits (the start of the content hash, which `forge
+  bastion.assets deploy` adds).
 
   Example:
     Static.looks_fingerprinted("app-a1b2c3d4.css")   -- true
     Static.looks_fingerprinted("app.css")             -- false
-    Static.looks_fingerprinted("march-islands.js")    -- false  (7-char stem "islands")
+    Static.looks_fingerprinted("site-settings.css")   -- false  ("settings" is not hex)
     Static.looks_fingerprinted("c-12345678.wasm")     -- true
   """
   fn looks_fingerprinted(filename : String) : Bool do
@@ -374,10 +566,15 @@ mod Static do
       let last_part = last_segment(parts)
       match String.split_first(last_part, ".") do
       None -> false
-      Some((hash_part, _)) -> String.byte_size(hash_part) == 8
+      Some((hash_part, _)) -> String.byte_size(hash_part) == 8 && is_hex(hash_part)
       end
     end
     end
+  end
+
+  pfn is_hex(text : String) : Bool do
+    List.all(List.range(0, String.byte_size(text)), fn at ->
+      Option.is_some(Char.hex_digit_value_opt(String.slice_bytes(text, at, 1))))
   end
 
   -- ── URL path helpers ──────────────────────────────────────────────
@@ -453,33 +650,66 @@ mod Static do
   -- ── Asset tag helpers ─────────────────────────────────────────────
 
   doc """
-  Return the URL for a static asset, looking up the fingerprinted path from
-  the asset manifest at priv/static/manifest.json.  Falls back to
-  /static/{filename} when the manifest is absent or the key is not found.
+  Return the URL for a static asset under priv/static, using the first of
+  these that lists `filename`:
 
-  Manifest format (written by Forge at build time):
-    {
-      "css/app.css":  "/static/css/app-a1b2c3d4.css",
-      "bastion.js":   "/static/bastion-e5f6g7h8.js"
-    }
+  1. priv/static/manifest.json, for a manifest of your own.  Its values are
+     whole URLs, returned as they are:
+       { "css/app.css": "/static/css/app-a1b2c3d4.css" }
+  2. priv/static/assets/manifest.json, written by `forge bastion.assets
+     deploy`.  Its values are paths under priv/static/assets, so the URL is
+     /assets/{value}, which Static.serve("priv/static") serves:
+       { "app.css": "app-a1b2c3d4.css" }
+     In an app with both assets/js/app.js and assets/css/app.css, the names
+     are "js/app.js" and "css/app.css".
+
+  Otherwise the URL is /static/{filename}.
+
+  The /assets/ URLs assume the files are served without a URL prefix.  Behind
+  Static.serve_with_prefix("priv/static", "/static") they are not reachable;
+  list the prefixed URLs in a priv/static/manifest.json instead.
 
   Example:
-    Static.path("css/app.css")  -- "/static/css/app-a1b2c3d4.css" (manifest hit)
-    Static.path("favicon.ico")  -- "/static/favicon.ico"           (fallback)
+    Static.path("app.css")      -- "/assets/app-a1b2c3d4.css" (after a deploy)
+    Static.path("favicon.ico")  -- "/static/favicon.ico"      (not listed)
   """
   fn path(filename : String) : String do
-    let manifest_file = "priv/static/manifest.json"
-    match Bastion.Fs.read(manifest_file) do
+    path_in("priv/static", filename)
+  end
+
+  doc """
+  Like `path`, for a static root other than priv/static.  `root` is the
+  directory passed to Static.serve.
+
+  Example:
+    Static.path_in("public", "app.css")
+    -- looks in public/manifest.json, then public/assets/manifest.json
+  """
+  fn path_in(root : String, filename : String) : String do
+    match manifest_entry(root ++ "/manifest.json", filename) do
+    Some(url) -> url
+    None ->
+      match manifest_entry(root ++ "/assets/manifest.json", filename) do
+      Some(digested) -> "/assets/" ++ digested
+      None           -> "/static/" ++ filename
+      end
+    end
+  end
+
+  -- The string `key` maps to in the JSON manifest at `file`.  None when the
+  -- file is missing or malformed, or does not list the key.
+  pfn manifest_entry(file : String, key : String) : Option(String) do
+    match Bastion.Fs.read(file) do
     Ok(content) ->
       match Json.parse(content) do
       Ok(json) ->
-        match Json.get(json, filename) do
-        Some(JsonValue.Str(url)) -> url
-        _                        -> "/static/" ++ filename
+        match Json.get(json, key) do
+        Some(JsonValue.Str(value)) -> Some(value)
+        _                          -> None
         end
-      Err(_) -> "/static/" ++ filename
+      Err(_) -> None
       end
-    Err(_) -> "/static/" ++ filename
+    Err(_) -> None
     end
   end
 
@@ -488,8 +718,8 @@ mod Static do
   URL for the given CSS asset.
 
   Example:
-    Static.css_tag("css/app.css")
-    -- "<link rel=\"stylesheet\" href=\"/static/css/app-a1b2c3d4.css\" />"
+    Static.css_tag("app.css")
+    -- "<link rel=\"stylesheet\" href=\"/assets/app-a1b2c3d4.css\" />"
   """
   fn css_tag(filename : String) : String do
     "<link rel=\"stylesheet\" href=\"" ++ path(filename) ++ "\" />"
@@ -500,8 +730,8 @@ mod Static do
   the given JS asset.
 
   Example:
-    Static.js_tag("bastion.js")
-    -- "<script src=\"/static/bastion.js\"></script>"
+    Static.js_tag("app.js")
+    -- "<script src=\"/assets/app-e5f6a7b8.js\"></script>"
   """
   fn js_tag(filename : String) : String do
     "<script src=\"" ++ path(filename) ++ "\"></script>"

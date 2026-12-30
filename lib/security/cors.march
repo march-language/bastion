@@ -169,13 +169,13 @@ mod Cors do
 
   -- Strip a recognised scheme prefix, returning the host[:port] part.
   pfn scheme_host(origin : String) : Option(String) do
-    if String.starts_with(origin, "https://") do
-      Some(String.slice_bytes(origin, 8, String.byte_size(origin) - 8))
-    else if String.starts_with(origin, "http://") do
-      Some(String.slice_bytes(origin, 7, String.byte_size(origin) - 7))
-    else
-      None
-    end end
+    match do
+      String.starts_with(origin, "https://") ->
+        Some(String.slice_bytes(origin, 8, String.byte_size(origin) - 8))
+      String.starts_with(origin, "http://") ->
+        Some(String.slice_bytes(origin, 7, String.byte_size(origin) - 7))
+      _ -> None
+    end
   end
 
   -- host[:port] may contain only letters, digits, ".", "-", ":" (port

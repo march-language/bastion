@@ -1,0 +1,126 @@
+-- Forge.AuditRules: what `forge bastion.audit` reports.
+mod TestAuditRules do
+
+  import Forge.AuditRules
+
+  pfn rules(found : List(Finding)) : List(String) do List.map(found, fn f -> f.rule) end
+
+  pfn code(uses : List(Use), reached : List(String), routes : List((String, String))) : List(String) do
+    rules(Forge.AuditRules.check_code({ uses: uses, reached: reached, routes: routes }))
+  end
+
+  let safe = [("content-type", "text/html; charset=utf-8"), ("content-security-policy", "default-src 'self'"),
+              ("x-content-type-options", "nosniff"), ("x-frame-options", "DENY")]
+
+  pfn page(status : Int, headers : List((String, String)), body : String) : Page do
+    { path: "/p", status: status, headers: headers, body: body, compressed: None }
+  end
+
+  pfn body(text : String) : List(String) do rules(Forge.AuditRules.check_pages([page(200, safe, text)])) end
+
+  describe "check_code" do
+    test "a protected app has no findings" do
+      let reached = ["CSRF.protect", "SecurityHeaders.defaults", "Auth.log_in", "RateLimit.check"]
+      assert code([], reached, [("GET", "/"), ("POST", "/posts")]) == []
+    end
+
+    test "a route that changes data needs CSRF.protect" do
+      let headers = ["SecurityHeaders.defaults"]
+      assert code([], headers, [("GET", "/")]) == []
+      assert code([], headers, [("POST", "/a")]) == ["no-csrf"]
+      assert code([], headers, [("DELETE", "/a")]) == ["no-csrf"]
+    end
+
+    test "says where, and which route" do
+      let uses = [{ target: "Router.post", place: "lib/app.march:9, App.build_router" }]
+      let found = Forge.AuditRules.check_code({ uses: uses, reached: ["SecurityHeaders.defaults"], routes: [("POST", "/a"), ("PUT", "/b")] })
+      assert List.map(found, fn f -> f.place) == ["lib/app.march:9, App.build_router"]
+      assert List.all(found, fn f -> String.starts_with(f.message, "POST /a and 1 more can change data"))
+    end
+
+    test "headers, logins, open topics and open CORS" do
+      assert code([], [], []) == ["no-security-headers"]
+      assert code([], ["BastionCSP.protect", "Bastion.Crypto.verify_password"], []) == ["login-without-rate-limit"]
+      let uses = [{ target: "IslandSocket.allow_all_topics", place: "a" }, { target: "Cors.config_open", place: "b" }]
+      assert code(uses, ["SecurityHeaders.defaults"], []) == ["open-topics", "open-cors"]
+    end
+  end
+
+  describe "check_pages" do
+    test "a page with the headers has no findings" do
+      assert body("<h1>Hi</h1>") == []
+    end
+
+    test "each missing header" do
+      let bare = [("content-type", "text/html")]
+      assert rules(Forge.AuditRules.check_pages([page(200, bare, "")])) == ["page-without-csp", "page-without-nosniff", "page-can-be-framed"]
+      -- Only HTML needs them.
+      assert rules(Forge.AuditRules.check_pages([page(200, [("content-type", "application/json")], "{}")])) == []
+    end
+
+    test "frame-ancestors counts as a framing limit" do
+      let headers = [("content-type", "text/html"), ("x-content-type-options", "nosniff"), ("content-security-policy", "frame-ancestors 'none'")]
+      assert rules(Forge.AuditRules.check_pages([page(200, headers, "")])) == []
+    end
+
+    test "a server error" do
+      assert rules(Forge.AuditRules.check_pages([page(500, [], "")])) == ["page-fails"]
+    end
+
+    test "a POST form needs the token" do
+      assert body("<form method=\"post\" action=\"/a\"><input name=\"a\"></form>") == ["form-without-token"]
+      assert body("<FORM action='/a' METHOD='POST'></FORM>") == ["form-without-token"]
+      assert body("<form method=\"post\"><input name=\"_csrf_token\"></form>") == []
+      assert body("<form action=\"/search\"><input name=\"q\"></form>") == []
+      assert body("<form method=\"post\" action=\"https://pay.example/\"></form>") == []
+      -- The second form's token doesn't cover the first.
+      assert body("<form method=\"post\"></form><form method=\"post\">_csrf_token</form>") == ["form-without-token"]
+    end
+
+    test "a cookie needs HttpOnly and SameSite, and its value is not shown" do
+      let good = ("set-cookie", "_session=abc; Path=/; HttpOnly; SameSite=Lax")
+      assert rules(Forge.AuditRules.check_pages([page(200, Cons(good, safe), "")])) == []
+      let bad = page(200, Cons(("set-cookie", "theme=s3cret; Path=/; HttpOnly"), safe), "")
+      let found = Forge.AuditRules.check_pages([bad, bad])
+      assert rules(found) == ["weak-cookie"]
+      assert List.all(found, fn f -> String.contains(f.message, "theme is set without SameSite.") && !String.contains(f.message, "s3cret"))
+    end
+
+    test "heavy pages" do
+      let eager = "<div data-march-hydrate=\"eager\" data-march-state='{}'></div>"
+      assert body(String.repeat(eager, 5)) == []
+      assert body(String.repeat(eager, 6)) == ["many-eager-islands"]
+      assert body("<div data-march-state='" ++ String.repeat("x", 20001) ++ "'></div>") == ["large-island-state"]
+      let plain = { page(200, safe, "") with compressed: Some(false) }
+      assert rules(Forge.AuditRules.check_pages([plain])) == ["large-page"]
+    end
+
+    test "pages with the same problem share a finding" do
+      let failing = List.map(["/a", "/b", "/c", "/d", "/e", "/f"], fn p -> { page(500, [], "") with path: p })
+      assert List.map(Forge.AuditRules.check_pages(failing), fn f -> f.place) == ["/a, /b, /c, /d, /e and 1 more"]
+    end
+  end
+
+  describe "check_queries" do
+    test "pages that repeat the same query share a finding" do
+      let sql = "SELECT * FROM authors WHERE id = $1"
+      let found = Forge.AuditRules.check_queries([("/posts", sql), ("/", sql), ("/posts", sql), ("/tags", "SELECT 1")])
+      assert List.map(found, fn f -> f.rule ++ " " ++ f.place) == ["repeated-query /posts, /", "repeated-query /tags"]
+      assert List.any(found, fn f -> String.ends_with(f.message, sql))
+    end
+  end
+
+  describe "the report" do
+    test "errors come first, and ignored rules go" do
+      let f = fn (rule, severity) -> { rule: rule, severity: severity, place: "x", message: "m" }
+      let report = { findings: [f("w", "warning"), f("e", "error")], pages: 2, skipped: "" }
+      assert Forge.AuditRules.failed(report)
+      let text = Forge.AuditRules.to_text(report)
+      assert String.starts_with(text, "error: e (x)")
+      assert String.contains(text, "Checked the code and 2 pages.\n1 error, 1 warning, 0 notes.")
+      let rest = Forge.AuditRules.without(report, ["e"])
+      assert !Forge.AuditRules.failed(rest)
+      assert Forge.AuditRules.to_json(rest) == "{\"findings\":[{\"rule\":\"w\",\"severity\":\"warning\",\"place\":\"x\",\"message\":\"m\"}],\"pages_checked\":2,\"skipped\":null}"
+    end
+  end
+end

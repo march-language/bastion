@@ -4,6 +4,7 @@
   "scripts": {
     "test": "playwright test",
     "test:bastion": "playwright test --config playwright.bastion.config.ts",
+    "test:sw": "node sw-compare/compare.mjs",
     "test:headed": "playwright test --headed",
     "server": "node server/island-server.mjs"
   },

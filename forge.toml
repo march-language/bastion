@@ -1,6 +1,6 @@
 [package]
 name = "bastion"
-version = "0.9.0"
+version = "0.10.0"
 type = "lib"
 description = ""
 author = ""
@@ -13,7 +13,17 @@ doc     = "Scaffold a new Bastion application"
 [archive.task.bastion.server]
 command = "bastion.server"
 module  = "lib/forge/server.march"
-doc     = "Start the development server with live reload"
+doc     = "Start the development server; it restarts when a file changes"
+
+[archive.task.bastion.mcp]
+command = "bastion.mcp"
+module  = "lib/forge/mcp.march"
+doc     = "Let a coding agent see the running dev server (an MCP server on stdin and stdout)"
+
+[archive.task.bastion.audit]
+command = "bastion.audit"
+module  = "lib/forge/bastion_audit.march"
+doc     = "Look for common security and speed problems in the app"
 
 [archive.task.bastion.routes]
 command = "bastion.routes"
@@ -104,4 +114,4 @@ doc     = "Start an interactive console with app context"
 ".march.html" = "bastion lower"
 
 [deps]
-depot = { registry = "forge", version = "0.8.0" }
+depot = { registry = "forge", version = "0.9.1" }

@@ -1,0 +1,126 @@
+-- Builds the Bastion website into out/. Run from site/: forge run
+--
+-- Pages come from three places, gathered in build/content for Sigil to render:
+--   pages/       written for the site
+--   ../guides/   the guides, with links between them pointed at .html files
+--   ../forge.toml  the command reference
+mod BastionSite do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Spawn
+
+  import Build
+  import Page
+  import SiteDocs
+  import SiteLanding
+  import SiteNav
+  import SiteSamples
+
+  pfn repo() : String do "https://github.com/march-language/bastion/blob/main/" end
+
+  fn main() : Unit do
+    clear("build/content")
+    clear("out")
+    write("build/content/index.md", SiteSamples.read("pages/index.md"))
+    List.each(markdown("pages/docs"), fn name -> write("build/content/docs/" ++ name, SiteSamples.read("pages/docs/" ++ name)))
+    List.each(guides(), fn name -> write("build/content/docs/" ++ name, web_links(SiteSamples.read("../guides/" ++ name))))
+    write("build/content/docs/commands.md", commands(SiteSamples.read("../forge.toml")))
+    List.each(markdown("build/content/docs"), fn name -> check_listed(name))
+
+    let site = { content_dir: "build/content", output_dir: "out", static_dir: "static", title: "Bastion", base_url: "" }
+    match Build.run_pages_with_selector(site, Build.Selector(fn name -> layout(name))) do
+    Ok(_)    -> Authority.must(println("built out/index.html"))
+    Err(msg) -> panic("site: " ++ msg)
+    end
+  end
+
+  pfn layout(name : String) : Build.LayoutFn do
+    match name do
+    "landing" -> Build.LayoutFn(fn page -> fn _content ->
+      SiteLanding.page(Page.meta_title(page), Page.meta_description(page)))
+    _ -> Build.LayoutFn(fn page -> fn content ->
+      let slug = String.replace(Page.meta_slug(page), "docs/", "")
+      SiteDocs.page(slug, Page.meta_title(page), Page.meta_description(page), content))
+    end
+  end
+
+  -- guides/README.md is the index for people reading on GitHub; the site has its own.
+  pfn guides() : List(String) do
+    List.filter(markdown("../guides"), fn name -> name != "README.md")
+  end
+
+  pfn markdown(dir : String) : List(String) do
+    match Authority.must(Dir.list(dir)) do
+    Ok(names) -> List.filter(names, fn name -> String.ends_with(name, ".md"))
+    Err(e)    -> panic("site: can't list " ++ dir ++ ": " ++ to_string(e))
+    end
+  end
+
+  -- A page nobody can reach is a mistake: usually a new guide missing from the nav.
+  pfn check_listed(name : String) : Unit do
+    if SiteNav.listed(String.replace(name, ".md", "")) do ()
+    else panic("site: " ++ name ++ " isn't in lib/nav.march") end
+  end
+
+  doc "Point a guide's links at the built pages, and links to example files at GitHub."
+  fn web_links(guide : String) : String do
+    guide
+    |> String.replace_all("(README.md)", "(index.html)")
+    |> String.replace_all(".md)", ".html)")
+    |> String.replace_all(".md#", ".html#")
+    |> String.replace_all("](examples/", "](" ++ repo() ++ "guides/examples/")
+  end
+
+  doc "The command reference, from the archive tasks in Bastion's forge.toml."
+  fn commands(manifest : String) : String do
+    let rows = String.join(command_rows(String.split(manifest, "\n"), ""), "\n")
+    "---\ntitle: Commands\ndescription: Every forge bastion command and what it does.\n---\n\n"
+    ++ "# Commands\n\n"
+    ++ "Install these once with `forge install bastion@https://github.com/march-language/bastion.git`, then run them from your app's folder.\n\n"
+    ++ "## Bastion's commands\n\n| Command | What it does |\n|---|---|\n" ++ rows ++ "\n\n"
+    ++ "## Forge commands you'll use every day\n\n| Command | What it does |\n|---|---|\n"
+    ++ "| `forge deps` | Download the libraries the app uses |\n"
+    ++ "| `forge check` | Look for type errors, in a few seconds |\n"
+    ++ "| `forge test` | Run the tests in `test/` |\n"
+    ++ "| `forge build` | Compile the app, including its component files |\n"
+    ++ "| `forge run` | Build and run the app |\n"
+  end
+
+  -- Each task lists its command, then its doc line.
+  pfn command_rows(lines : List(String), command : String) : List(String) do
+    match lines do
+    Nil -> []
+    Cons(line, rest) ->
+      if String.starts_with(line, "command") do command_rows(rest, quoted(line))
+      else if String.starts_with(line, "doc") do
+        Cons("| `forge " ++ command ++ "` | " ++ quoted(line) ++ " |", command_rows(rest, ""))
+      else command_rows(rest, command) end end
+    end
+  end
+
+  pfn quoted(line : String) : String do
+    match String.split(line, "\"") do
+    Cons(_, Cons(value, _)) -> value
+    _                       -> ""
+    end
+  end
+
+  pfn clear(dir : String) : Unit do
+    match Authority.must(Dir.rm_rf(dir)) do
+    Ok(_)  -> ()
+    Err(e) -> panic("site: can't clear " ++ dir ++ ": " ++ to_string(e))
+    end
+  end
+
+  pfn write(path : String, text : String) : Unit do
+    match Authority.must(Dir.mkdir_p("build/content/docs")) do
+    Err(e) -> panic("site: can't create build/content: " ++ to_string(e))
+    Ok(_)  ->
+      match Authority.must(File.write(path, text)) do
+      Ok(_)  -> ()
+      Err(e) -> panic("site: can't write " ++ path ++ ": " ++ to_string(e))
+      end
+    end
+  end
+end

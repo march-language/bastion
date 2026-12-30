@@ -12,6 +12,7 @@
  *
  * Admin endpoints (used by Playwright tests):
  *   GET  /admin/close-ws        — force-close all active WebSocket connections
+ *   GET  /admin/close-ws-clean  — close them with a closing handshake
  *   POST /admin/push/:islandId  — push a state update to a specific island
  */
 
@@ -369,6 +370,14 @@ const server = createServer((req, res) => {
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ closed }));
+    return;
+  }
+
+  // Admin: close all WebSocket connections with a closing handshake
+  if (path === '/admin/close-ws-clean') {
+    for (const ws of activeConnections) ws.close(1000);  // wasClean=true
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ closed: activeConnections.size }));
     return;
   }
 

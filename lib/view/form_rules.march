@@ -1,0 +1,114 @@
+-- lib/view/form_rules.march — Bastion.FormRules: what the form script decides.
+--
+-- Pure functions, compiled natively for test/test_form_rules.march and to
+-- JavaScript for priv/js/form-enhance.js, whose March source is
+-- priv/march/form_enhance.march.  Run `python3 scripts/build_march_js.py` after
+-- editing this file.
+--
+-- An attribute or a header that is absent is "".
+
+mod Bastion.FormRules do
+
+  -- What to do with the server's answer.  ShowReply puts it in place of the
+  -- form, also when it is the form again with validation errors.
+  type FormReply = LeavePage | ReportProblem | ShowReply
+
+  derive Eq for FormReply
+
+  -- `reason` and `status` go to listeners of bastion:form-error.
+  type FormFailure = {
+    reason  : String,
+    status  : Int,
+    message : String
+  }
+
+  -- ── Which forms ───────────────────────────────────────────────────
+
+  doc "Whether an element with this tagName is a form.  Of those, the script sends the ones with data-enhance."
+  fn is_form(tag : String) : Bool do tag == "FORM" end
+
+  doc """
+  The method to send a form with.  Without a method attribute it is POST,
+  unlike in plain HTML, so that fields never move into the URL.
+  """
+  fn method_of(attribute : String) : String do
+    String.to_uppercase(or_else(attribute, "post"))
+  end
+
+  doc """
+  Whether the browser sends forms with this method.  A GET form is a
+  navigation: its reply is a whole page, and the address bar shows the query.
+  """
+  fn is_browser_method(method : String) : Bool do method == "GET" end
+
+  doc "The URL to send a form to, given the path of its page."
+  fn action_of(attribute : String, page_path : String) : String do
+    or_else(attribute, page_path)
+  end
+
+  doc "Whether an action is on another origin.  The browser sends those, as fetch cannot without CORS."
+  fn is_other_origin(action_origin : String, page_origin : String) : Bool do
+    action_origin != page_origin
+  end
+
+  -- ── The request ───────────────────────────────────────────────────
+
+  doc "How a form's fields are encoded, from its enctype attribute."
+  fn enctype_of(attribute : String) : String do
+    or_else(attribute, "application/x-www-form-urlencoded")
+  end
+
+  doc "Whether the fields go as multipart form data, which file uploads need.  Otherwise they are URL-encoded."
+  fn is_multipart(enctype : String) : Bool do enctype == "multipart/form-data" end
+
+  doc "The request's headers.  A multipart Content-Type is left to the browser, which adds the boundary."
+  fn request_headers(enctype : String) : List((String, String)) do
+    let accept = ("Accept", "text/html, text/fragment")
+    let rest = if is_multipart(enctype) do [accept] else [("Content-Type", enctype), accept] end
+    Cons(("X-Bastion-Enhance", "1"), rest)
+  end
+
+  -- ── The answer ────────────────────────────────────────────────────
+
+  doc """
+  What to do with the server's answer.  `kind` is the browser's Response.type: it
+  hides the status of a redirect it was told not to follow.
+  """
+  fn answer(kind : String, status : Int) : FormReply do
+    match do
+      kind == "opaqueredirect" || (status >= 300 && status < 400) -> LeavePage
+      status >= 500 -> ReportProblem
+      _ -> ShowReply
+    end
+  end
+
+  doc "The page a redirect leads to: its Location, or the action when the browser hides that."
+  fn redirect_url(location : String, action : String) : String do
+    or_else(location, action)
+  end
+
+  doc """
+  Whether the form can be used again after this answer.  Not while a redirect
+  loads, so that the form cannot be sent again before the next page is there.
+  """
+  fn enables_form(reply : FormReply) : Bool do reply != LeavePage end
+
+  -- ── Failures ──────────────────────────────────────────────────────
+
+  doc "No answer arrived.  The server may still have received the form."
+  fn network_failure() : FormFailure do
+    { reason: "network", status: 0,
+      message: "Couldn't reach the server, so this may not have been saved. Check your connection and try again." }
+  end
+
+  doc "The server answered with a status of 500 or above."
+  fn server_failure(status : Int) : FormFailure do
+    { reason: "server", status: status,
+      message: "The server had a problem, so this may not have been saved. Try again in a moment." }
+  end
+
+  pfn or_else(text : String, default : String) : String do
+    if text == "" do default else text end
+  end
+
+end

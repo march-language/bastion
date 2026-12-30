@@ -1,0 +1,374 @@
+-- Bastion.DevQueries — which database queries each request makes, under
+-- `forge bastion.server`. Bastion.DevEndpoint answers `forge bastion.mcp` and
+-- `forge bastion.audit` from it. See specs/dev-mcp.md.
+--
+-- Depot emits an event for each statement but can't say which request it is for.
+-- So this numbers the queries as they finish, and notes for each request which
+-- numbers fell between its start and its end. If another request ran meanwhile,
+-- some of those may be its queries, and the request is marked `shared`.
+--
+-- Values never leave the app: params aren't recorded, and `hide_values` takes
+-- them out of the SQL.
+
+mod Bastion.DevQueries do
+
+  needs IO.Mut
+
+  import HttpServer
+
+  -- `error` is empty if the query worked. `sql` is as it was sent.
+  type Query = { id : Int, sql : String, ms : Int, rows : Int, error : String }
+
+  -- The queries of a request are those after `first`, up to `last`. `tag` is the
+  -- x-request-id header it came with.
+  type Request = { id : Int, method : String, path : String, tag : String, ms : Int, first : Int, last : Int, shared : Bool }
+
+  let keep_queries = 2000
+  let keep_requests = 200
+
+  -- This many runs of the same SQL in one request count as repeated.
+  let repeated_at = 5
+
+  let max_sql = 1000
+
+  pfn counters() : Vault(Int) do Authority.must(Vault.open("bastion_dev_query_counters")) end
+  pfn queries() : Vault(Query) do Authority.must(Vault.open("bastion_dev_queries")) end
+  pfn requests() : Vault(Request) do Authority.must(Vault.open("bastion_dev_requests")) end
+  pfn runners() : Vault(((DbConn -> Result(ConnResult, String)) -> Result(Result(ConnResult, String), String))) do
+    Authority.must(Vault.open("bastion_dev_explain"))
+  end
+
+  -- ── Recording ─────────────────────────────────────────────────────────────
+
+  doc "Record every query from now on. The server calls this under `forge bastion.server`."
+  fn start() : Unit do
+    Depot.Telemetry.attach("bastion_dev_queries", fn event -> record(event))
+  end
+
+  pfn record(event : QueryEvent) : Unit do
+    match event do
+    QueryEvent(e) ->
+      if String.starts_with(e.sql, "EXPLAIN ") do ()
+      else
+        let id = Vault.incr(counters(), "queries", 1)
+        Vault.set(queries(), int_to_string(id),
+          { id: id, sql: e.sql, ms: e.duration_ms, rows: e.row_count, error: Option.unwrap_or(e.error, "") })
+        Vault.drop(queries(), int_to_string(id - keep_queries))
+      end
+    end
+  end
+
+  doc "Wrap the finished handler, to note which queries ran during each request."
+  fn track(plug) do
+    fn conn -> do
+      let id     = Vault.incr(counters(), "requests", 1)
+      let active = Vault.incr(counters(), "active", 1)
+      let first  = Vault.get_or(counters(), "queries", 0)
+      let start  = System.monotonic_time()
+      let result = plug(conn)
+      let last   = Vault.get_or(counters(), "queries", 0)
+      -- Another request was running when this one started, or started since.
+      let shared = active > 1 || Vault.get_or(counters(), "requests", 0) != id
+      let _ = Vault.incr(counters(), "active", -1)
+      Vault.set(requests(), int_to_string(id), {
+        id: id, method: HttpServer.method_to_string(HttpServer.method(conn)), path: HttpServer.path(conn),
+        tag: Option.unwrap_or(HttpServer.get_req_header(conn, "x-request-id"), ""),
+        ms: System.monotonic_time() - start, first: first, last: last, shared: shared })
+      Vault.drop(requests(), int_to_string(id - keep_requests))
+      result
+    end
+  end
+
+  -- ── Reports ───────────────────────────────────────────────────────────────
+
+  doc """
+  The requests after request number `since` that made queries, newest first, with
+  the queries of each grouped by their SQL without its values.
+  """
+  fn report(since : Int) : JsonValue do
+    let last = Vault.get_or(counters(), "requests", 0)
+    let from = if last - keep_requests > since do last - keep_requests else since end
+    Json.Object([
+      ("last", number(last)),
+      ("recorded", number(Vault.get_or(counters(), "queries", 0))),
+      ("requests", Json.Array(requests_after(from + 1, last, [])))])
+  end
+
+  pfn requests_after(id : Int, last : Int, acc : List(JsonValue)) : List(JsonValue) do
+    if id > last do acc
+    else
+      match Vault.get(requests(), int_to_string(id)) do
+      Some(r) when r.last > r.first -> requests_after(id + 1, last, Cons(request_json(r), acc))
+      _                             -> requests_after(id + 1, last, acc)
+      end
+    end
+  end
+
+  pfn request_json(r : Request) : JsonValue do
+    let made = queries_between(r.last, r.first, [])
+    Json.Object([
+      ("id", number(r.id)), ("method", Json.Str(r.method)), ("path", Json.Str(r.path)), ("tag", Json.Str(r.tag)),
+      ("ms", number(r.ms)), ("queries", number(r.last - r.first)),
+      ("query_ms", number(List.fold_left(made, 0, fn (n, q) -> n + q.ms))),
+      ("shared", Json.Bool(r.shared)),
+      ("statements", Json.Array(List.map(grouped(made), fn g -> group_json(g))))])
+  end
+
+  -- Those still held, in the order they ran.
+  pfn queries_between(id : Int, first : Int, acc : List(Query)) : List(Query) do
+    if id <= first do acc
+    else
+      match Vault.get(queries(), int_to_string(id)) do
+      Some(q) -> queries_between(id - 1, first, Cons(q, acc))
+      None    -> acc
+      end
+    end
+  end
+
+  -- Queries with the same SQL: `id` is the slowest one, the best to explain.
+  type Group = { sql : String, id : Int, times : Int, ms : Int, slowest : Int, rows : Int, error : String }
+
+  pfn grouped(made : List(Query)) : List(Group) do
+    let shown = List.map(made, fn q -> (hide_values(q.sql), q))
+    List.reverse(List.fold_left(shown, [], fn (groups, pair) -> add(groups, pair)))
+  end
+
+  pfn add(groups : List(Group), pair : (String, Query)) : List(Group) do
+    let (sql, q) = pair
+    if List.any(groups, fn g -> g.sql == sql) do
+      List.map(groups, fn g -> if g.sql == sql do merged(g, q) else g end)
+    else
+      Cons({ sql: sql, id: q.id, times: 1, ms: q.ms, slowest: q.ms, rows: q.rows, error: q.error }, groups)
+    end
+  end
+
+  pfn merged(g : Group, q : Query) : Group do
+    { g with
+      times: g.times + 1, ms: g.ms + q.ms, rows: g.rows + q.rows,
+      id: if q.ms > g.slowest do q.id else g.id end,
+      slowest: if q.ms > g.slowest do q.ms else g.slowest end,
+      error: if String.is_empty(g.error) do q.error else g.error end }
+  end
+
+  pfn group_json(g : Group) : JsonValue do
+    Json.Object([
+      ("id", number(g.id)), ("sql", Json.Str(cut(g.sql))), ("times", number(g.times)),
+      ("ms", number(g.ms)), ("slowest_ms", number(g.slowest)), ("rows", number(g.rows)),
+      ("repeated", Json.Bool(g.times >= repeated_at && explainable(g.sql))),
+      ("error", Json.Str(hide_in_error(g.error)))])
+  end
+
+  pfn number(n : Int) : JsonValue do Json.Number(int_to_float(n)) end
+
+  pfn cut(sql : String) : String do
+    if String.byte_size(sql) <= max_sql do sql
+    else String.slice_bytes(sql, 0, char_start(sql, max_sql)) ++ " ..." end
+  end
+
+  -- The last place at or before `i` that isn't inside a UTF-8 character.
+  pfn char_start(s : String, i : Int) : Int do
+    match Bytes.to_list(Bytes.from_string(String.slice_bytes(s, i, 1))) do
+    Cons(b, _) when b >= 128 && b < 192 && i > 0 -> char_start(s, i - 1)
+    _                                            -> i
+    end
+  end
+
+  -- ── Plans ─────────────────────────────────────────────────────────────────
+
+  doc """
+  Let `forge bastion.mcp` show the plan of a query your app has run. Give it a
+  function that borrows a connection, such as
+
+      Bastion.DevQueries.explain_with(fn work -> Pool.with_conn(pool, work))
+
+  `Depot.DbRepo.with_conn` works too. It is used only under `forge bastion.server`,
+  and only for `EXPLAIN` without `ANALYZE`, which doesn't run the query.
+  """
+  fn explain_with(with_conn : (DbConn -> Result(ConnResult, String)) -> Result(Result(ConnResult, String), String) needs c) : Unit do
+    Vault.set(runners(), "runner", with_conn)
+  end
+
+  doc "The plan for query number `id`, or why there is none."
+  fn explain(id : Int) : Result(String, String) do
+    match (Vault.get(queries(), int_to_string(id)), Vault.get(runners(), "runner")) do
+    (None, _) -> Err("There is no query " ++ int_to_string(id) ++ ". Only the newest " ++ int_to_string(keep_queries) ++ " since the last restart are kept.")
+    (_, None) -> Err("The app hasn't said how to reach its database. Where it starts its pool, add: Bastion.DevQueries.explain_with(fn work -> Pool.with_conn(pool, work))")
+    (Some(q), Some(run)) ->
+      if !explainable(hide_values(q.sql)) do
+        Err("Only a single SELECT, INSERT, UPDATE, DELETE, VALUES or WITH statement has a plan.")
+      else
+        match run(fn conn -> Db.query(conn, explain_sql(Db.dialect(conn), q.sql))) do
+        Err(why)      -> Err("No database connection: " ++ why)
+        Ok(Err(why))  -> Err("The database refused: " ++ hide_in_error(why))
+        Ok(Ok(found)) -> Ok(String.join(List.map(found.rows, fn row -> hide_strings(last_cell(row))), "\n"))
+        end
+      end
+    end
+  end
+
+  doc "Does this statement have a plan? `sql` comes from `hide_values`, so a `;` in it separates statements."
+  fn explainable(sql : String) : Bool do
+    let word = String.to_uppercase(first_word(String.trim(sql)))
+    List.member(["SELECT", "INSERT", "UPDATE", "DELETE", "VALUES", "WITH"], word) && !String.contains(sql, ";")
+  end
+
+  pfn first_word(sql : String) : String do
+    match String.split_first(sql, " ") do
+    Some((word, _)) -> word
+    None            -> sql
+    end
+  end
+
+  -- With GENERIC_PLAN (Postgres 16) the query may have $1 in it. The app never
+  -- kept the value, and the plan for one value could mislead anyway.
+  doc "What to send to see the plan of `sql`."
+  fn explain_sql(dialect : String, sql : String) : String do
+    if dialect == "sqlite" do "EXPLAIN QUERY PLAN " ++ sql
+    else if String.contains(sql, "$") do "EXPLAIN (GENERIC_PLAN) " ++ sql
+    else "EXPLAIN " ++ sql end end
+  end
+
+  -- Postgres has one column. SQLite's text is in its last one.
+  pfn last_cell(row : List(Option(String))) : String do
+    match List.reverse(row) do
+    Cons(Some(text), _) -> text
+    _                   -> ""
+    end
+  end
+
+  -- ── Hiding values ─────────────────────────────────────────────────────────
+
+  doc """
+  `sql` with `?` for each string and number written into it, and without comments
+  or extra space. Queries that differ only in their values become equal.
+
+      hide_values("SELECT * FROM t WHERE id = 7 AND name = 'Ann'")
+      -- "SELECT * FROM t WHERE id = ? AND name = ?"
+  """
+  fn hide_values(sql : String) : String do
+    String.trim(text_of(scan(bytes_of(sql), 32, [], true)))
+  end
+
+  doc "A plan's line with `?` for each string. Its numbers are estimates and stay."
+  fn hide_strings(line : String) : String do
+    text_of(scan(bytes_of(line), 32, [], false))
+  end
+
+  -- Postgres names a bad value last, as in: invalid input syntax for type integer: "abc"
+  doc "A database's error message without the value it complains about."
+  fn hide_in_error(message : String) : String do
+    let safe = match String.split_first(message, ": \"") do
+      Some((before, _)) -> before ++ ": ?"
+      None              -> message
+    end
+    hide_strings(safe)
+  end
+
+  pfn bytes_of(s : String) : List(Int) do Bytes.to_list(Bytes.from_string(s)) end
+
+  pfn text_of(reversed : List(Int)) : String do Bytes.to_string(Bytes.from_list(List.reverse(reversed))) end
+
+  -- Copies `bs` to `acc`, newest first, and puts a ? for each value. `prev` is the
+  -- byte before. `whole` also hides numbers, drops comments and joins spaces.
+  -- The numbers are ASCII codes.
+  pfn scan(bs : List(Int), prev : Int, acc : List(Int), whole : Bool) : List(Int) do
+    match bs do
+    Nil -> acc
+    -- 'text', where E'text' also has backslash escapes
+    Cons(39, rest) -> scan(after_string(rest, prev == 69 || prev == 101), 63, Cons(63, acc), whole)
+    -- "a name"
+    Cons(34, rest) ->
+      let (more, copied) = copy_name(rest, Cons(34, acc))
+      scan(more, 34, copied, whole)
+    -- $tag$text$tag$, but not $1
+    Cons(36, rest) when !in_word(prev) ->
+      match dollar_tag(rest, [36]) do
+      Some((more, tag)) -> scan(after_tag(more, tag), 63, Cons(63, acc), whole)
+      None              -> scan(rest, 36, Cons(36, acc), whole)
+      end
+    Cons(45, Cons(45, rest)) when whole -> scan(after_line(rest), prev, acc, whole)
+    Cons(47, Cons(42, rest)) when whole -> scan(after_comment(rest), prev, acc, whole)
+    Cons(b, rest) ->
+      if whole && is_digit(b) && !in_word(prev) do scan(after_number(rest), 63, Cons(63, acc), whole)
+      else if whole && is_space(b) do scan(rest, 32, if prev == 32 do acc else Cons(32, acc) end, whole)
+      else scan(rest, b, Cons(b, acc), whole) end end
+    end
+  end
+
+  pfn is_digit(b : Int) : Bool do b >= 48 && b <= 57 end
+  pfn is_space(b : Int) : Bool do b == 32 || (b >= 9 && b <= 13) end
+  pfn is_letter(b : Int) : Bool do (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b >= 128 end
+  pfn in_word(b : Int) : Bool do is_letter(b) || is_digit(b) || b == 36 end
+
+  pfn after_string(bs : List(Int), escapes : Bool) : List(Int) do
+    match bs do
+    Nil                                -> []
+    Cons(39, Cons(39, rest))           -> after_string(rest, escapes)
+    Cons(39, rest)                     -> rest
+    Cons(92, Cons(_, rest)) when escapes -> after_string(rest, escapes)
+    Cons(_, rest)                      -> after_string(rest, escapes)
+    end
+  end
+
+  pfn copy_name(bs : List(Int), acc : List(Int)) : (List(Int), List(Int)) do
+    match bs do
+    Nil            -> ([], acc)
+    Cons(34, rest) -> (rest, Cons(34, acc))
+    Cons(b, rest)  -> copy_name(rest, Cons(b, acc))
+    end
+  end
+
+  -- What follows `$tag$`, and the tag with both signs.
+  pfn dollar_tag(bs : List(Int), tag : List(Int)) : Option((List(Int), List(Int))) do
+    match bs do
+    Cons(36, rest) -> Some((rest, List.reverse(Cons(36, tag))))
+    Cons(b, rest)  ->
+      let first = List.length(tag) == 1
+      if is_letter(b) || (is_digit(b) && !first) do dollar_tag(rest, Cons(b, tag)) else None end
+    Nil -> None
+    end
+  end
+
+  pfn after_tag(bs : List(Int), tag : List(Int)) : List(Int) do
+    match bs do
+    Nil           -> []
+    Cons(_, rest) ->
+      match without_prefix(bs, tag) do
+      Some(more) -> more
+      None       -> after_tag(rest, tag)
+      end
+    end
+  end
+
+  pfn without_prefix(bs : List(Int), prefix : List(Int)) : Option(List(Int)) do
+    match (bs, prefix) do
+    (_, Nil)                     -> Some(bs)
+    (Cons(b, more), Cons(p, ps)) -> if b == p do without_prefix(more, ps) else None end
+    _                            -> None
+    end
+  end
+
+  pfn after_line(bs : List(Int)) : List(Int) do
+    match bs do
+    Nil           -> []
+    Cons(10, _)   -> bs
+    Cons(_, rest) -> after_line(rest)
+    end
+  end
+
+  pfn after_comment(bs : List(Int)) : List(Int) do
+    match bs do
+    Nil                      -> []
+    Cons(42, Cons(47, rest)) -> rest
+    Cons(_, rest)            -> after_comment(rest)
+    end
+  end
+
+  pfn after_number(bs : List(Int)) : List(Int) do
+    match bs do
+    Cons(b, rest) when is_digit(b) || is_letter(b) || b == 46 -> after_number(rest)
+    _                                                       -> bs
+    end
+  end
+
+end

@@ -1,0 +1,121 @@
+-- Forge.DevClient — how a forge task finds and asks the app that
+-- `forge bastion.server` runs. It reads .march/dev/server.json for the app's
+-- address and token. Used by `forge bastion.mcp` and `forge bastion.audit`.
+
+mod Forge.DevClient do
+
+  needs IO.Clock
+  needs IO.FileRead
+  needs IO.NetConnect
+  needs IO.Process
+
+  doc "What to tell someone who needs the app."
+  fn not_running() : String do
+    "The dev server is not running. Start it with `forge bastion.server`, in the background or in another terminal."
+  end
+
+  doc "The folder with the dev server's files."
+  fn dev_dir(proj) : String do proj.root ++ "/.march/dev" end
+
+  doc "What a shell script prints, or an empty string if it can't run. Arguments become $1, $2..."
+  fn shell(script : String, args : List(String)) : String do
+    match Authority.must(Process.run("sh", List.append(["-c", script, "bastion"], args))) do
+    Ok(r)  -> Process.stdout(r)
+    Err(_) -> ""
+    end
+  end
+
+  -- A killed dev server leaves its files behind.
+  doc "server.json, if the dev server that wrote it still runs."
+  fn dev_state(proj) : Option(JsonValue) do
+    match Authority.must(File.read(dev_dir(proj) ++ "/server.json")) do
+    Err(_) -> None
+    Ok(src) ->
+      match Json.parse(src) do
+      Err(_) -> None
+      Ok(state) ->
+        let pid = int_to_string(int_field(state, ["pid"]))
+        if shell("kill -0 \"$1\" 2>/dev/null && echo alive", [pid]) == "alive\n" do Some(state) else None end
+      end
+    end
+  end
+
+  doc "A number inside a JSON value, or 0."
+  fn int_field(v : JsonValue, path : List(String)) : Int do
+    match Json.get_in(v, path) do
+    Some(Json.Number(f)) -> float_to_int(f)
+    _                    -> 0
+    end
+  end
+
+  doc "A string inside a JSON value, or an empty one."
+  fn text_field(v : JsonValue, path : List(String)) : String do
+    match Json.get_in(v, path) do
+    Some(Json.Str(s)) -> s
+    _                 -> ""
+    end
+  end
+
+  doc "The app's address, once it has started."
+  fn app_url(state : JsonValue) : Option(String) do
+    match int_field(state, ["app", "port"]) do
+    0    -> None
+    port -> Some(text_field(state, ["app", "scheme"]) ++ "://127.0.0.1:" ++ int_to_string(port))
+    end
+  end
+
+  doc "Send one request. It follows no redirects."
+  fn fetch(method : Method, url : String, headers : List((String, String)), body : String) : Result(Response(String), String) do
+    match Http.parse_url(url) do
+    Err(_) -> Err("not a valid path")
+    Ok(plain) ->
+      let req = List.fold_left(headers, Http.set_method(Http.set_body(plain, body), method), fn (r, h) ->
+        match h do
+        (name, value) -> Http.set_header(r, name, value)
+        end)
+      match HttpTransport.request(req) do
+      Ok(resp) -> Ok(resp)
+      Err(e)   -> Err("the app didn't answer: " ++ to_string(e))
+      end
+    end
+  end
+
+  doc "The app's address, or why it has none."
+  fn running_url(proj) : Result(String, String) do
+    match dev_state(proj) do
+    None -> Err(not_running())
+    Some(state) ->
+      match app_url(state) do
+      None      -> Err("The app hasn't started: its state is " ++ text_field(state, ["state"]) ++ ". Use status to see why.")
+      Some(url) -> Ok(url)
+      end
+    end
+  end
+
+  doc "The method and path of each route of the running app, or None if it can't be asked."
+  fn running_routes(proj) : Option(List((String, String))) do
+    match ask(proj, "routes") do
+    Ok(body) ->
+      match Json.get(body, "routes") do
+      Some(Json.Array(found)) ->
+        Some(List.map(found, fn r -> (text_field(r, ["method"]), text_field(r, ["path"]))))
+      _ -> None
+      end
+    Err(_) -> None
+    end
+  end
+
+  doc "Ask the running app's private endpoint, `/_bastion/dev/` and `path`."
+  fn ask(proj, path : String) : Result(JsonValue, String) do
+    let? url = running_url(proj)
+    let token = match dev_state(proj) do
+      Some(state) -> text_field(state, ["token"])
+      None        -> ""
+    end
+    let? resp = fetch(Http.Get, url ++ "/_bastion/dev/" ++ path, [("authorization", "Bearer " ++ token)], "")
+    let missing = "The app has no such dev endpoint. It may use an older version of Bastion."
+    if Http.response_status_code(resp) != 200 do Err(missing)
+    else Result.map_err(Json.parse(Http.response_body(resp)), fn _ -> missing) end
+  end
+
+end

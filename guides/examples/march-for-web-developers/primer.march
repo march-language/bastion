@@ -1,0 +1,53 @@
+mod Primer do
+
+  type Message = { author : String, body : String }
+
+  type Status = Draft | Published | Scheduled(String)
+
+  fn greeting(name : String) : String do
+    "Hello, " ++ shout(name)
+  end
+
+  pfn shout(text : String) : String do
+    String.to_uppercase(text) ++ "!"
+  end
+
+  fn summary(message : Message) : String do
+    let length = String.byte_size(message.body)
+    let size = if length > 20 do "long" else "short" end
+    message.author ++ " wrote a ${size} message"
+  end
+
+  fn label(status : Status) : String do
+    match status do
+    Draft           -> "Not published yet"
+    Published       -> "Live"
+    Scheduled(date) -> "Goes live on " ++ date
+    end
+  end
+
+  fn find_by(messages : List(Message), author : String) : Option(Message) do
+    match List.filter(messages, fn m -> m.author == author) do
+    Nil            -> None
+    Cons(first, _) -> Some(first)
+    end
+  end
+
+  fn page_number(raw : String) : Result(Int, String) do
+    match string_to_int(raw) do
+    Some(n) -> if n > 0 do Ok(n) else Err("page must be positive") end
+    None    -> Err("page must be a number")
+    end
+  end
+
+  fn authors(messages : List(Message)) : String do
+    messages
+    |> List.map(fn m -> m.author)
+    |> String.join(", ")
+  end
+
+  fn edit(message : Message, body : String) : Message do
+    { message with body: body }
+  end
+
+end

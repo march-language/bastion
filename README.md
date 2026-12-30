@@ -7,6 +7,8 @@ of the page that need to be interactive, pattern-matched routing, typed
 middleware pipelines, and real-time WebSocket channels — all written in
 [March](https://github.com/march-language/march), typed end to end.
 
+**New here? Start with the [guides](guides/README.md).** They assume no March experience.
+
 ---
 
 ## Design philosophy
@@ -76,7 +78,7 @@ Scaffold a brand-new application with the generator:
 ```bash
 forge bastion.new my_app
 cd my_app
-forge bastion.server        # dev server with live reload, on http://localhost:4000
+forge bastion.server        # restarts on every edit, on http://localhost:4000
 ```
 
 ---
@@ -120,6 +122,36 @@ A fuller, runnable version — scopes, path/query params, JSON bodies, static
 files, and a 404 fallback — lives in
 [`examples/blog.march`](examples/blog.march).
 
+### HTTPS, HTTP/2 and HTTP/3
+
+Turn on TLS, HTTP/2 and a redirect from plain HTTP in the options; handlers
+and middleware don't change:
+
+```march
+let opts = Bastion.default_opts(443)
+  |> Bastion.with_tls("/etc/letsencrypt/live/example.com/fullchain.pem",
+                      "/etc/letsencrypt/live/example.com/privkey.pem")
+  |> Bastion.with_http2()
+  |> Bastion.with_https_redirect(80)
+
+BastionServer.start_plug(plug, opts)
+```
+
+- **HTTP/2 is always served beside HTTP/1.1.** Browsers pick HTTP/2 when they
+  connect; WebSocket upgrades (channels, islands) open their own HTTP/1.1
+  connection and keep working.
+- **The certificate files are re-read when they change**, so a renewed
+  certificate needs no restart.
+- **Size rate limits per request.** One HTTP/2 connection carries many
+  requests at once, so a per-connection guess undercounts.
+- **Bundling matters less.** With many requests sharing one connection, a
+  page that loads a dozen small assets costs about what one bundle did.
+- **HTTP/3 is one more line,** `|> Bastion.with_http3()`, on a machine with
+  OpenSSL 3.5. Browsers move to it by themselves. See
+  [the guide](guides/https.md) for the firewall and port rules.
+- TLS, HTTP/2 and HTTP/3 need a compiled build (`forge build`); the development
+  server is plain HTTP/1.1.
+
 ### Request & response helpers
 
 - **Request:** `Request.query_param`, `Request.path_param`, `Request.json_body`
@@ -135,8 +167,9 @@ files, and a 404 fallback — lives in
 ### Islands (typed interactivity)
 
 An island is an `init / update / render` component. It runs on the server for
-SSR and, once the WASM browser target lands, hydrates client-side from the same
-code:
+SSR, and `forge bastion.build.islands` compiles it to WASM for the browser. The
+[islands guide](guides/islands.md) builds one from start to finish. A
+server-side island looks like this:
 
 ```march
 mod CounterIsland do
@@ -188,7 +221,9 @@ Bastion's tooling is registered as `forge bastion.*` tasks (see `forge.toml`):
 | `forge check` | Fast typecheck of the whole project |
 | `forge test` | Run the test suite |
 | `forge bastion.new <app>` | Scaffold a new Bastion application |
-| `forge bastion.server` | Dev server with live reload |
+| `forge bastion.server` | Dev server that restarts when you edit a file |
+| `forge bastion.mcp` | Lets a coding agent see the dev server ([guide](guides/coding-agents.md)) |
+| `forge bastion.audit` | Looks for common security and speed problems ([guide](guides/audit.md)) |
 | `forge bastion.console` | Interactive REPL with app context loaded |
 | `forge bastion.routes` | Print the route table (`--gen` emits typed path helpers) |
 | `forge bastion.gen.handler` | Generate a request handler |
@@ -217,8 +252,7 @@ response), rate limiting, PubSub + channels, uploads, idempotency keys,
 telemetry + metrics + structured logging, a Depot (Postgres) integration, a dev
 dashboard, and the full generator + release toolchain.
 
-Browser islands can run through the JSON state and message interface. Panic
-recovery in some development error paths and OTLP export are still under
+Panic recovery in some development error paths and OTLP export are still under
 development.
 
 ---

@@ -29,7 +29,7 @@ _build/release/my_app/
 │       │   └── bastion.js        # Client runtime
 │       ├── islands/              # Compiled WASM bundles
 │       │   ├── search_bar-a1b2c3d4.wasm
-│       │   ├── chat_widget-e5f6g7h8.wasm
+│       │   ├── chat_widget-e5f6a7b8.wasm
 │       │   └── manifest.json
 │       └── images/
 └── config/

@@ -297,17 +297,18 @@ mod Bastion.Test.Conn do
   -- Convert an HTTP method string (any case) to its request atom.
   pfn method_atom(method : String) : Atom do
     let m = String.to_uppercase(method)
-    if m == "GET" do :get
-    else if m == "POST" do :post
-    else if m == "PUT" do :put
-    else if m == "PATCH" do :patch
-    else if m == "DELETE" do :delete
-    else if m == "HEAD" do :head
-    else if m == "OPTIONS" do :options
-    else if m == "TRACE" do :trace
-    else if m == "CONNECT" do :connect
-    else todo("build_conn: unknown HTTP method \"" ++ method ++ "\"")
-    end end end end end end end end end
+    match do
+      m == "GET" -> :get
+      m == "POST" -> :post
+      m == "PUT" -> :put
+      m == "PATCH" -> :patch
+      m == "DELETE" -> :delete
+      m == "HEAD" -> :head
+      m == "OPTIONS" -> :options
+      m == "TRACE" -> :trace
+      m == "CONNECT" -> :connect
+      _ -> todo("build_conn: unknown HTTP method \"" ++ method ++ "\"")
+    end
   end
 
   -- Drop all headers whose (case-insensitive) name equals lower_name.

@@ -120,34 +120,10 @@ primary_region = "iad"
 
 ### 3. Dockerfile
 
-Forge generates one with `forge bastion.release --dockerfile`, but here is the canonical version:
-
-```dockerfile
-# syntax=docker/dockerfile:1.4
-FROM ubuntu:22.04 AS runner
-
-RUN apt-get update && apt-get install -y \
-    libssl3 \
-    ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
-
-WORKDIR /app
-
-# Copy the single release binary (built on CI or locally)
-COPY _build/release/my_app/bin/my_app ./my_app
-
-# Non-root user
-RUN useradd --system --no-create-home appuser
-USER appuser
-
-ENV PORT=4000
-EXPOSE 4000
-
-HEALTHCHECK --interval=15s --timeout=5s --start-period=10s \
-  CMD curl -f http://localhost:4000/health || exit 1
-
-CMD ["./my_app", "start"]
-```
+`forge bastion.release --dockerfile` writes one to `_build/release/my_app/Dockerfile`
+(`lib/forge/release.march`): Ubuntu 26.04 with `libssl3t64`, the binary, `priv/` and
+`islands/`, and a health check on `/health` that works over HTTP and HTTPS. Build it from
+that directory. For HTTPS, HTTP/2 and HTTP/3 without a proxy, see `guides/https.md`.
 
 > **Multi-stage build**: If you want to build inside Docker (e.g., on CI without the March toolchain installed natively):
 >
@@ -157,7 +133,7 @@ CMD ["./my_app", "start"]
 > COPY . .
 > RUN MARCH_ENV=prod forge bastion.release --embed-assets
 >
-> FROM ubuntu:22.04 AS runner
+> FROM ubuntu:26.04 AS runner
 > # ... (same as above)
 > COPY --from=builder /app/_build/release/my_app/bin/my_app ./my_app
 > ```

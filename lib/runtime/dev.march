@@ -72,16 +72,14 @@ mod Bastion.Dev do
   """
   fn live_reload(conn) do
     let path = HttpServer.path(conn)
-    if path == reload_ws_path do
-      -- Upgrade to WebSocket and hold the connection alive.
-      -- The dev server restart kills this process, dropping all connections.
-      -- The browser JS detects the drop and reloads.
-      WebSocket.upgrade(conn, fn ws -> reload_ws_loop(ws))
-    else if path == reload_js_path do
-      serve_reload_js(conn)
-    else
-      conn
-    end
+    match do
+      path == reload_ws_path ->
+        -- Upgrade to WebSocket and hold the connection alive.
+        -- The dev server restart kills this process, dropping all connections.
+        -- The browser JS detects the drop and reloads.
+        WebSocket.upgrade(conn, fn ws -> reload_ws_loop(ws))
+      path == reload_js_path -> serve_reload_js(conn)
+      _ -> conn
     end
   end
 
@@ -146,34 +144,33 @@ mod Bastion.Dev do
   -- ── Dev Middleware ────────────────────────────────────────────────────────
 
   doc """
-  Middleware that logs detailed timing for each request.
+  Wrap a plug so that its responses have an X-Request-Time header, such as
+  `12ms`: how long the plug took.  Wrap the whole pipeline to time all of it.
 
-  Adds an X-Request-Time header with the wall-clock time spent.
-
-      let app = fn conn ->
-        Bastion.Dev.request_timer(conn)
-        |> router_plug
+      let handler = Bastion.Dev.request_timer(handler)
   """
-  fn request_timer(conn) do
-    let start    = System.monotonic_time()
-    let result   = conn
-    let elapsed  = System.monotonic_time() - start
-    HttpServer.put_resp_header(result, "x-request-time", String.from_int(elapsed) ++ "ms")
+  fn request_timer(plug) do
+    fn conn -> do
+      let start  = System.monotonic_time()
+      let result = plug(conn)
+      let took   = String.from_int(System.monotonic_time() - start)
+      HttpServer.put_resp_header(result, "x-request-time", took ++ "ms")
+    end
   end
 
   doc """
-  Middleware that adds a Server-Timing response header.
+  Like `request_timer`, but with a Server-Timing header, which the browser's
+  DevTools show in the Network panel.
 
-  Useful for measuring time spent in the browser DevTools Network panel.
-
-      conn |> Bastion.Dev.server_timing
+      let handler = Bastion.Dev.server_timing(handler)
   """
-  fn server_timing(conn) do
-    let start = System.monotonic_time()
-    let result = conn
-    let elapsed = System.monotonic_time() - start
-    let timing  = "total;dur=" ++ String.from_int(elapsed)
-    HttpServer.put_resp_header(result, "server-timing", timing)
+  fn server_timing(plug) do
+    fn conn -> do
+      let start  = System.monotonic_time()
+      let result = plug(conn)
+      let took   = String.from_int(System.monotonic_time() - start)
+      HttpServer.put_resp_header(result, "server-timing", "total;dur=" ++ took)
+    end
   end
 
   doc """
@@ -262,11 +259,11 @@ mod Bastion.Dev do
   pfn render_recent(entries : List(Bastion.Metrics.RequestEntry)) : String do
     let reversed = List.reverse(entries)
     let rows     = List.map(reversed, fn e -> do
-      let status_class = if e.status >= 500 do "status-err"
-                         else if e.status >= 400 do "status-red"
-                         else "status-ok"
-                         end
-                         end
+      let status_class = match do
+        e.status >= 500 -> "status-err"
+        e.status >= 400 -> "status-red"
+        _ -> "status-ok"
+      end
       let dur = if e.duration == 0 do "—" else String.from_int(e.duration) ++ "ms" end
       "<tr>" ++
       "<td class='method'>" ++ html_escape(e.method) ++ "</td>" ++

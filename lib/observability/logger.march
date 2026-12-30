@@ -60,13 +60,11 @@ mod Bastion.Logger do
   fn configure(level_str : String, format_str : String) do
     Logger.set_level(parse_level(level_str))
     Logger.clear_appenders()
-    let _ = if format_str == "json" do
-      Logger.add_appender(Logger.appender_stdout(Logger.format_json))
-    else if format_str == "logfmt" do
-      Logger.add_appender(Logger.appender_stdout(Logger.format_logfmt))
-    else
-      Logger.add_appender(Logger.appender_stdout(Logger.format_text))
-    end end
+    let _ = match do
+      format_str == "json" -> Logger.add_appender(Logger.appender_stdout(Logger.format_json))
+      format_str == "logfmt" -> Logger.add_appender(Logger.appender_stdout(Logger.format_logfmt))
+      _ -> Logger.add_appender(Logger.appender_stdout(Logger.format_text))
+    end
     ()
   end
 

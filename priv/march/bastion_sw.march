@@ -1,0 +1,585 @@
+-- bastion_sw.march — Bastion's service worker for offline support.
+--
+-- scripts/build_march_js.py compiles this file to priv/js/bastion-sw.js, which
+-- Bastion.Pwa serves at /sw.js after one line that sets
+-- self.__BASTION_PWA = { version, offline, maxAge, precache }.  What may be saved and
+-- shown is decided in lib/pwa/pwa_rules.march; this file carries it out.
+--
+-- The browser may stop and restart the worker at any time, so everything a
+-- rule depends on is in the caches:
+--
+--   bastion-shell-<version>  the offline page
+--   bastion-assets           precached URLs, and styles, scripts, fonts, images
+--   bastion-pages            pages the server marked "Bastion-Offline: cache",
+--                            each with the time it was saved
+--
+-- When editing, mind how the JavaScript target works:
+--
+-- - An event handler must call respond_with and wait_until before anything it
+--   waits for.
+-- - A function that reaches a `blocking` extern is async, and a call of it is
+--   awaited only where the compiler knows the callee.  So never pass a
+--   function that waits to List.map and the like; recurse instead.
+-- - The compiler confuses a local with a function of this file that has the
+--   same name, in every module it compiles.  An extern is used in the local's
+--   place: one called `version` broke Rules.shell_cache.  And where the function
+--   is async, private or not, mentioning the local makes that code async too.
+--   So the functions here need names that no local has.  build_march_js.py checks.
+-- - Give an extern that does something an argument.  Without one, the call is
+--   dropped when its result is unused, and a `blocking raises` one compiles to
+--   a syntax error.
+
+mod BastionSw do
+  needs IO.Foreign
+  needs IO.Foreign.Blocking
+
+  alias Bastion.PwaRules, as: Rules
+
+  resource Event
+  resource Request
+  resource Response
+  resource Cache
+  resource Scope
+
+  -- Work going on in the background, by what it comes to in the end.
+  resource Work
+  resource PendingCopy
+  resource PendingPage
+  resource PendingAsset
+
+  -- The server's answer to a navigation, with the work of updating the saved
+  -- copy, which starts when the answer arrives.
+  type PageReply = PageReply(Response, Work) | NoReply
+
+  extern "./bastion_sw_host.mjs" : Cap(IO.Foreign) do
+    fn worker_version() : String = "version"
+    fn offline_url() : String = "offlineUrl"
+    fn max_page_age() : Int = "maxAge"
+    fn precache_urls() : List(String) = "precacheUrls"
+
+    fn start_work(work : () -> Unit) : Work = "start"
+    blocking fn finish_work(work : Work) : Unit = "finish"
+    blocking fn finish_within(work : Work, ms : Int) : Option(Unit) = "finishWithin"
+    fn start_lookup(work : () -> Option(Response)) : PendingCopy = "start"
+    blocking fn finish_lookup(found : PendingCopy) : Option(Response) = "finish"
+    fn start_page(work : () -> PageReply) : PendingPage = "start"
+    blocking fn finish_page(page : PendingPage) : PageReply = "finish"
+    blocking fn finish_page_within(page : PendingPage, ms : Int) : Option(PageReply) = "finishWithin"
+    fn start_asset(work : () -> Result(Response, String)) : PendingAsset = "start"
+    blocking fn finish_asset(asset : PendingAsset) : Result(Response, String) = "finish"
+    blocking fn finish_asset_within(asset : PendingAsset, ms : Int) : Option(Result(Response, String)) = "finishWithin"
+
+    fn on_event(name : String, handler : Event -> Unit) : Unit = "onEvent"
+    fn wait_until(event : Event, work : Work) : Unit = "waitUntil"
+    fn respond_with(event : Event, answer : () -> Response) : Unit = "respondWith"
+    fn fail(message : String) : Unit = "fail"
+    fn warn(message : String) : Unit = "warn"
+    fn mark_started(event : Event) : Bool = "markStarted"
+    fn message_type(event : Event) : String = "messageType"
+    fn message_page(event : Event) : String = "messagePage"
+    raises fn message_assets(event : Event) : Result(List(String), String) = "messageAssets"
+
+    fn event_request(event : Event) : Request = "request"
+    fn request_url(request : Request) : String = "requestUrl"
+    fn request_method(request : Request) : String = "requestMethod"
+    fn request_mode(request : Request) : String = "requestMode"
+    fn request_destination(request : Request) : String = "requestDestination"
+    fn request_has_header(request : Request, name : String) : Bool = "requestHasHeader"
+    raises fn origin_of(url : String) : Result(String, String) = "originOf"
+    fn own_origin() : String = "ownOrigin"
+
+    blocking raises fn preload_response(event : Event) : Result(Option(Response), String) = "preloaded"
+    blocking raises fn fetch_request(request : Request) : Result(Response, String) = "fetchRequest"
+    blocking raises fn fetch_url(url : String, cache : String, credentials : String, redirect : String, accept : String) : Result(Response, String) = "fetchUrl"
+    fn status(response : Response) : Int = "status"
+    fn kind(response : Response) : String = "kind"
+    fn redirected(response : Response) : Bool = "redirected"
+    fn header(response : Response, name : String) : String = "header"
+    fn copy(response : Response) : Response = "copy"
+    blocking raises fn read_text(response : Response) : Result(String, String) = "text"
+    blocking raises fn read_body(response : Response) : Result(Unit, String) = "readBody"
+    fn with_body(response : Response, body : String, without : String) : Response = "withBody"
+    fn with_header(response : Response, name : String, value : String) : Response = "withHeader"
+    fn network_error() : Response = "networkError"
+
+    blocking raises fn cache_names(scope : Scope) : Result(List(String), String) = "cacheNames"
+    blocking raises fn delete_cache(name : String) : Result(Bool, String) = "deleteCache"
+    blocking raises fn open_cache(name : String) : Result(Cache, String) = "openCache"
+    blocking raises fn cache_match(cache : Cache, url : String) : Result(Option(Response), String) = "match"
+    blocking raises fn cache_put(cache : Cache, url : String, response : Response) : Result(Unit, String) = "put"
+    blocking raises fn cache_remove(cache : Cache, url : String) : Result(Bool, String) = "remove"
+    blocking raises fn cache_urls(cache : Cache) : Result(List(String), String) = "savedUrls"
+
+    fn global_scope() : Scope = "scope"
+    fn seconds_now(scope : Scope) : Int = "secondsNow"
+    blocking raises fn skip_waiting(scope : Scope) : Result(Unit, String) = "skipWaiting"
+    blocking raises fn claim_clients(scope : Scope) : Result(Unit, String) = "claimClients"
+    fn has_preload(scope : Scope) : Bool = "hasPreload"
+    blocking raises fn enable_preload(scope : Scope) : Result(Unit, String) = "enablePreload"
+  end
+
+  -- ── Caches ────────────────────────────────────────────────────────
+
+  -- The saved response, or None, also when the caches cannot be read.
+  pfn lookup(cache_name : String, url : String) : Option(Response) do
+    match open_cache(cache_name) do
+    Ok(cache) ->
+      match cache_match(cache, url) do
+      Ok(found) -> found
+      Err(_) -> None
+      end
+    Err(_) -> None
+    end
+  end
+
+  -- Save a response, and drop the least recently written entries over the
+  -- limit.  Deleting first makes cache_urls list entries in the order written.
+  pfn store(cache_name : String, url : String, response : Response) : Result(Unit, String) do
+    -- A body that fails half way must not cost us the copy we have.
+    with Ok(_) <- read_body(copy(response)),
+         Ok(cache) <- open_cache(cache_name),
+         Ok(_) <- cache_remove(cache, url),
+         Ok(_) <- cache_put(cache, url, response),
+         Ok(urls) <- cache_urls(cache) do
+      remove_all(cache, Rules.over_limit(cache_name, urls))
+    else
+      Err(message) -> Err(message)
+    end
+  end
+
+  pfn remove_all(cache : Cache, urls : List(String)) : Result(Unit, String) do
+    match urls do
+    Nil -> Ok(())
+    Cons(url, rest) ->
+      match cache_remove(cache, url) do
+      Ok(_) -> remove_all(cache, rest)
+      Err(message) -> Err(message)
+      end
+    end
+  end
+
+  -- store/3 for a copy we can do without: over quota, or "Vary: *".
+  pfn try_store(cache_name : String, url : String, response : Response) : Unit do
+    let _ = store(cache_name, url, response)
+    ()
+  end
+
+  pfn answer_of(response : Response) : Answer do
+    { status: status(response),
+      kind: kind(response),
+      redirected: redirected(response),
+      offline: header(response, "Bastion-Offline"),
+      cache_control: header(response, "Cache-Control"),
+      content_type: header(response, "Content-Type"),
+      vary: header(response, "Vary") }
+  end
+
+  -- ── Pages ─────────────────────────────────────────────────────────
+
+  pfn answer_page(event : Event) : Response do
+    let url = request_url(event_request(event))
+    let copy_found = start_lookup(fn () -> lookup_page(url))
+    let network = start_page(fn () -> fetch_page(event, url, copy_found))
+    match finish_lookup(copy_found) do
+    None -> show_reply(event, url, finish_page(network))
+    Some(saved) ->
+      match finish_page_within(network, Rules.slow_network_ms()) do
+      Some(reply) -> show_reply(event, url, reply)
+      None ->
+        if has_expired(saved) do
+          -- It expired in the meantime.  Looking it up again deletes it.
+          let _ = lookup_page(url)
+          show_reply(event, url, finish_page(network))
+        else
+          wait_until(event, start_work(fn () -> update_late(url, network)))
+          match marked(saved) do
+          Ok(page) -> page
+          Err(_) -> show_without_network(url)
+          end
+        end
+      end
+    end
+  end
+
+  -- The saved copy of a page, unless it has expired.  An expired one is deleted.
+  pfn lookup_page(url : String) : Option(Response) do
+    match lookup(Rules.pages_cache(), url) do
+    Some(saved) ->
+      if has_expired(saved) do
+        change_page(url, DeleteCopy, saved)
+        None
+      else Some(saved) end
+    None -> None
+    end
+  end
+
+  pfn has_expired(saved : Response) : Bool do
+    let stamp = header(saved, Rules.saved_at_header())
+    Rules.is_expired(Rules.age_seconds(stamp, seconds_now(global_scope())), max_page_age())
+  end
+
+  pfn fetch_page(event : Event, url : String, copy_found : PendingCopy) : PageReply do
+    let result = match preload_response(event) do
+      Ok(Some(response)) -> Ok(response)
+      -- The browser has no navigation preload.
+      Ok(None) -> fetch_request(event_request(event))
+      Err(message) -> Err(message)
+      end
+    match result do
+    Ok(response) -> PageReply(response, start_update(url, response, copy_found))
+    Err(_) -> NoReply
+    end
+  end
+
+  -- Bring the saved copy of a page in line with the server's answer.  The
+  -- body is copied here, before the browser gets the response and reads it.
+  -- The change waits for the lookup, which could otherwise delete the new copy
+  -- in place of the expired one it found.
+  pfn start_update(url : String, response : Response, copy_found : PendingCopy) : Work do
+    let change = Rules.page_change(answer_of(response))
+    let body = if change == ReplaceCopy do copy(response) else response end
+    start_work(fn () -> update_page(url, change, body, copy_found))
+  end
+
+  pfn update_page(url : String, change : PageChange, body : Response, copy_found : PendingCopy) : Unit do
+    let _ = finish_lookup(copy_found)
+    change_page(url, change, body)
+  end
+
+  pfn change_page(url : String, change : PageChange, response : Response) : Unit do
+    match change do
+    ReplaceCopy ->
+      let stamp = int_to_string(seconds_now(global_scope()))
+      try_store(Rules.pages_cache(), url, with_header(response, Rules.saved_at_header(), stamp))
+    KeepCopy -> ()
+    DeleteCopy ->
+      match open_cache(Rules.pages_cache()) do
+      Ok(cache) ->
+        let _ = cache_remove(cache, url)
+        ()
+      Err(_) -> ()
+      end
+    end
+  end
+
+  pfn show_reply(event : Event, url : String, reply : PageReply) : Response do
+    match reply do
+    PageReply(response, updated) ->
+      wait_until(event, updated)
+      response
+    NoReply -> show_without_network(url)
+    end
+  end
+
+  -- Looks the page up again: another tab may have changed it in the meantime.
+  pfn show_without_network(url : String) : Response do
+    match lookup_page(url) do
+    Some(saved) ->
+      match marked(saved) do
+      Ok(page) -> page
+      Err(_) -> network_error()
+      end
+    None ->
+      match lookup(Rules.shell_cache(worker_version()), offline_url()) do
+      Some(page) -> page
+      None -> network_error()
+      end
+    end
+  end
+
+  -- Delete every saved page that has expired.
+  pfn sweep_pages() : Unit do
+    match open_cache(Rules.pages_cache()) do
+    Ok(cache) ->
+      match cache_urls(cache) do
+      Ok(urls) -> sweep_urls(urls)
+      Err(_) -> ()
+      end
+    Err(_) -> ()
+    end
+  end
+
+  pfn sweep_urls(urls : List(String)) : Unit do
+    match urls do
+    Nil -> ()
+    Cons(url, rest) ->
+      let _ = lookup_page(url)
+      sweep_urls(rest)
+    end
+  end
+
+  -- Update a saved copy that was shown because the network was slow.  WebKit
+  -- drops the preload once we answer without it, and its promise then never
+  -- settles, so ask again if the reply does not come.
+  pfn update_late(url : String, network : PendingPage) : Unit do
+    let updated = start_work(fn () -> finish_update(network))
+    match finish_within(updated, Rules.slow_network_ms()) do
+    Some(_) -> ()
+    None -> save_page(url)
+    end
+  end
+
+  pfn finish_update(network : PendingPage) : Unit do
+    match finish_page(network) do
+    PageReply(_, updated) -> finish_work(updated)
+    NoReply -> ()
+    end
+  end
+
+  -- The page with data-bastion-page="saved" on its <html> tag.
+  pfn marked(response : Response) : Result(Response, String) do
+    if Rules.is_utf8(header(response, "Content-Type")) do
+      match read_text(response) do
+      -- The body is longer now, so the old length must go.
+      Ok(html) -> Ok(with_body(response, Rules.mark_saved(html), "Content-Length"))
+      Err(message) -> Err(message)
+      end
+    else Ok(response) end
+  end
+
+  -- ── Everything else ───────────────────────────────────────────────
+
+  pfn answer_asset(event : Event) : Response do
+    let req = event_request(event)
+    let url = request_url(req)
+    match lookup(Rules.assets_cache(), url) do
+    None -> show_asset(event, req, fetch_request(req))
+    Some(saved) ->
+      if Rules.is_immutable(header(saved, "Cache-Control")) do
+        wait_until(event, start_renew(url, saved))
+        saved
+      else
+        let network = start_asset(fn () -> fetch_request(req))
+        match finish_asset_within(network, Rules.slow_network_ms()) do
+        Some(result) -> show_asset(event, req, result)
+        None ->
+          let renewed = start_renew(url, saved)
+          wait_until(event, start_work(fn () -> update_asset_late(req, renewed, network)))
+          saved
+        end
+      end
+    end
+  end
+
+  pfn show_asset(event : Event, req : Request, result : Result(Response, String)) : Response do
+    match result do
+    Ok(response) ->
+      if Rules.saves_subresource(answer_of(response), request_destination(req)) do
+        -- Copied before the browser gets the response and reads it.
+        let body = copy(response)
+        wait_until(event, start_work(fn () -> try_store(Rules.assets_cache(), request_url(req), body)))
+      else () end
+      response
+    Err(_) ->
+      -- Look again: another request may have saved it in the meantime.
+      match lookup(Rules.assets_cache(), request_url(req)) do
+      Some(saved) ->
+        wait_until(event, start_renew(request_url(req), saved))
+        saved
+      None -> network_error()
+      end
+    end
+  end
+
+  -- In this order, so that the late reply is what stays saved.
+  pfn update_asset_late(req : Request, renewed : Work, network : PendingAsset) : Unit do
+    finish_work(renewed)
+    match finish_asset(network) do
+    Ok(response) ->
+      if Rules.saves_subresource(answer_of(response), request_destination(req)) do
+        try_store(Rules.assets_cache(), request_url(req), response)
+      else () end
+    Err(_) -> ()
+    end
+  end
+
+  -- Written again on every use, so files in daily use are dropped last.
+  pfn start_renew(url : String, saved : Response) : Work do
+    let body = copy(saved)
+    start_work(fn () -> try_store(Rules.assets_cache(), url, body))
+  end
+
+  -- ── Fetching on our own ───────────────────────────────────────────
+
+  -- Without cookies: whoever uses this browser next will see this page.  And
+  -- past the HTTP cache, which may hold a copy fetched with them.
+  pfn save_offline_page() : Result(Unit, String) do
+    match fetch_url(offline_url(), "reload", "omit", "follow", "*/*") do
+    Ok(response) ->
+      if Rules.is_plain_200(answer_of(response)) do
+        store(Rules.shell_cache(worker_version()), offline_url(), response)
+      else Err(offline_url() ++ " answered " ++ int_to_string(status(response))) end
+    Err(message) -> Err(message)
+    end
+  end
+
+  pfn refresh_offline_page() : Unit do
+    let _ = save_offline_page()
+    ()
+  end
+
+  -- Without cookies, for the same reason.
+  pfn precache(url : String) : Unit do
+    let result = match fetch_url(url, "default", "omit", "follow", "*/*") do
+      Ok(response) ->
+        if Rules.is_savable_asset(answer_of(response)) do
+          store(Rules.assets_cache(), url, response)
+        else
+          Err("cannot save an answer with status " ++ int_to_string(status(response))
+            ++ ", Content-Type \"" ++ header(response, "Content-Type")
+            ++ "\", Cache-Control \"" ++ header(response, "Cache-Control")
+            ++ "\" and Vary \"" ++ header(response, "Vary") ++ "\"")
+        end
+      Err(message) -> Err(message)
+      end
+    match result do
+    Ok(_) -> ()
+    Err(message) -> warn("[bastion] " ++ url ++ " was not saved: " ++ message)
+    end
+  end
+
+  pfn save_page(url : String) : Unit do
+    match fetch_url(url, "default", "same-origin", "manual", "text/html") do
+    Ok(response) -> change_page(url, Rules.page_change(answer_of(response)), response)
+    Err(_) -> ()
+    end
+  end
+
+  pfn save_asset(url : String) : Unit do
+    match fetch_url(url, "default", "same-origin", "follow", "*/*") do
+    Ok(response) ->
+      if Rules.saves_linked(answer_of(response)) do
+        try_store(Rules.assets_cache(), url, response)
+      else () end
+    Err(_) -> ()
+    end
+  end
+
+  -- ── Events ────────────────────────────────────────────────────────
+
+  pfn install() : Unit do
+    let assets = start_precache(precache_urls(), Nil)
+    match save_offline_page() do
+    Err(message) -> fail(message)
+    Ok(_) ->
+      finish_all(assets)
+      match skip_waiting(global_scope()) do
+      Ok(_) -> ()
+      Err(message) -> fail(message)
+      end
+    end
+  end
+
+  pfn start_precache(urls : List(String), works : List(Work)) : List(Work) do
+    match urls do
+    Nil -> works
+    Cons(url, rest) ->
+      let work = start_work(fn () -> precache(url))
+      start_precache(rest, Cons(work, works))
+    end
+  end
+
+  pfn finish_all(works : List(Work)) : Unit do
+    match works do
+    Nil -> ()
+    Cons(work, rest) ->
+      finish_work(work)
+      finish_all(rest)
+    end
+  end
+
+  pfn activate() : Unit do
+    let result = with Ok(names) <- cache_names(global_scope()),
+         Ok(_) <- delete_caches(Rules.old_shells(names, worker_version())),
+         Ok(_) <- if has_preload(global_scope()) do enable_preload(global_scope()) else Ok(()) end do
+      claim_clients(global_scope())
+    else
+      Err(message) -> Err(message)
+    end
+    match result do
+    Ok(_) -> ()
+    Err(message) -> fail(message)
+    end
+  end
+
+  pfn delete_caches(names : List(String)) : Result(Unit, String) do
+    match names do
+    Nil -> Ok(())
+    Cons(name, rest) ->
+      match delete_cache(name) do
+      Ok(_) -> delete_caches(rest)
+      Err(message) -> Err(message)
+      end
+    end
+  end
+
+  pfn has_own_origin(url : String) : Bool do
+    match origin_of(url) do
+    Ok(origin) -> origin == own_origin()
+    Err(_) -> false
+    end
+  end
+
+  pfn on_install(event : Event) : Unit do
+    -- Installing counts as a start of the worker, and saves the offline page.
+    let _ = mark_started(event)
+    wait_until(event, start_work(fn () -> install()))
+  end
+
+  pfn on_activate(event : Event) : Unit do
+    wait_until(event, start_work(fn () -> activate()))
+    wait_until(event, start_work(fn () -> sweep_pages()))
+  end
+
+  pfn on_fetch(event : Event) : Unit do
+    -- Once each time the worker starts: refetch the offline page, so that a
+    -- changed one reaches installed workers, and delete the expired pages.
+    if mark_started(event) do
+      wait_until(event, start_work(fn () -> refresh_offline_page()))
+      wait_until(event, start_work(fn () -> sweep_pages()))
+    else () end
+    let req = event_request(event)
+    match Rules.handling(request_method(req), request_mode(req),
+      request_has_header(req, "Range"), has_own_origin(request_url(req))) do
+    Untouched -> ()
+    AsPage -> respond_with(event, fn () -> answer_page(event))
+    AsAsset -> respond_with(event, fn () -> answer_asset(event))
+    end
+  end
+
+  -- Sent by bastion-pwa.js from a page that loaded before the worker
+  -- controlled it, whose requests the worker did not see.
+  pfn on_message(event : Event) : Unit do
+    if message_type(event) == "bastion-save" do
+      let page = message_page(event)
+      match message_assets(event) do
+      Ok(assets) ->
+        if List.all(Cons(page, assets), fn url -> has_own_origin(url)) do
+          wait_until(event, start_work(fn () -> save_visited(page, assets)))
+        else () end
+      Err(_) -> ()
+      end
+    else () end
+  end
+
+  pfn save_visited(page : String, assets : List(String)) : Unit do
+    let saved_page = start_work(fn () -> save_page(page))
+    finish_all(Cons(saved_page, start_save_assets(assets, Nil)))
+  end
+
+  pfn start_save_assets(urls : List(String), works : List(Work)) : List(Work) do
+    match urls do
+    Nil -> works
+    Cons(url, rest) ->
+      let work = start_work(fn () -> save_asset(url))
+      start_save_assets(rest, Cons(work, works))
+    end
+  end
+
+  fn main() : Unit do
+    on_event("install", fn event -> on_install(event))
+    on_event("activate", fn event -> on_activate(event))
+    on_event("fetch", fn event -> on_fetch(event))
+    on_event("message", fn event -> on_message(event))
+  end
+end

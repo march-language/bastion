@@ -12,6 +12,7 @@ mod Forge.New do
   needs IO.FileRead
   needs IO.FileWrite
   needs IO.Process
+  needs IO.Random
 
 doc "Run `forge bastion new <name>` — scaffold a new Bastion app."
 fn run(name) do
@@ -26,7 +27,7 @@ fn run(name) do
   end
 end
 
-fn main() : () needs IO.Console, IO.FileRead, IO.FileWrite, IO.Process do
+fn main() : () needs IO.Console, IO.FileRead, IO.FileWrite, IO.Process, IO.Random do
   let raw  = Authority.must(Env.get("FORGE_TASK_ARGS", ""))
   let args = if String.is_empty(raw) do Nil else String.split(raw, "\n") end
   match args do

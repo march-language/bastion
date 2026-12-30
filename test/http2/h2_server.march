@@ -1,0 +1,62 @@
+-- Fixture for test/test_http2.sh: a Bastion server started the way an app
+-- starts one, with BastionServer.start_plug and Opts that turn on TLS
+-- (Bastion.with_tls), HTTP/2 beside HTTP/1.1 (with_http2) and a plain-HTTP
+-- port that redirects to it (with_https_redirect). A channel socket on /chan
+-- checks that WebSocket upgrades, which need HTTP/1.1, still work.
+--
+--   GET /hello -> "hello <scheme>"
+--
+-- Env: PORT, HTTP_PORT, CERT, KEY (PEM file paths).
+mod H2Server do
+  needs IO.Console
+  needs IO.NetListen
+  needs IO.WebSocket
+  needs IO.Mut
+  needs IO.Clock
+  needs IO.Process
+  needs IO.Random
+  needs IO.Spawn
+  needs IO.FileRead
+  needs IO.FileWrite
+
+  pfn join(cc, _topic, _params) do
+    Ok(cc)
+  end
+
+  pfn handle_in(cc, _event, _payload) do
+    cc
+  end
+
+  pfn router(conn) do
+    match HttpServer.path(conn) do
+    "/hello" -> HttpServer.text(conn, 200, "hello " ++ HttpServer.scheme(conn))
+    _ -> HttpServer.text(conn, 404, "nf")
+    end
+  end
+
+  pfn env_str(name : String) : String do
+    match Process.env(name) do
+    Ok(Some(s)) -> String.trim(s)
+    _ -> panic("h2_server: set " ++ name)
+    end
+  end
+
+  pfn env_int(name : String) : Int do
+    Option.unwrap_or(string_to_int(env_str(name)), 0)
+  end
+
+  fn main() do
+    let routes = Bastion.ChannelServer.new_routes()
+                 |> Bastion.ChannelServer.add_route("room:", join, handle_in)
+    let chan_plug = Bastion.ChannelServer.plug_at("/chan", routes)
+    let pipeline = fn conn ->
+      let c = chan_plug(conn)
+      if HttpServer.halted(c) do c else router(c) end
+    let opts = Bastion.default_opts(env_int("PORT"))
+               |> Bastion.with_tls(env_str("CERT"), env_str("KEY"))
+               |> Bastion.with_http2()
+               |> Bastion.with_https_redirect(env_int("HTTP_PORT"))
+    let _ = println("listening")
+    BastionServer.start_plug(pipeline, opts)
+  end
+end
