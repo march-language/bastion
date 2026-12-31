@@ -34,6 +34,18 @@ mod TestRoutesGen do
       assert String.contains(gen(["/users"]), "fn users_path() : String do\n    \"/users\"\n  end")
       assert String.contains(gen(["/"]), "fn root_path() : String do\n    \"/\"\n  end")
     end
+
+    test "literal path punctuation cannot produce duplicate or invalid helper names" do
+      let helpers = gen(["/status-page", "/status.page", "/2fa"])
+      assert String.contains(helpers, "fn status_page_path() : String do\n    \"/status-page\"")
+      assert String.contains(helpers, "fn status_page_path_2() : String do\n    \"/status.page\"")
+      assert String.contains(helpers, "fn route_2fa_path() : String do\n    \"/2fa\"")
+    end
+
+    test "literal paths escape quotes and interpolation in generated March" do
+      let helpers = gen(["/a\"" ++ "$" ++ "{b}"])
+      assert String.contains(helpers, "\"/a\\\"\\$" ++ "{b}\"")
+    end
   end
 
   describe "Bastion.PathSegment.encode" do

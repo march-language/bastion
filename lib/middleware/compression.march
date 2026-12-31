@@ -142,7 +142,7 @@ mod Bastion.Compression do
   pfn eligible(conn) : Bool do
     HttpServer.halted(conn)
     && HttpServer.status(conn) >= 200
-    && HttpServer.status(conn) != 206
+    && !List.member([204, 205, 206, 304], HttpServer.status(conn))
     && compressible(resp_header(conn, "content-type"))
     && resp_header(conn, "content-encoding") == ""
     && !has_token(resp_header(conn, "cache-control"), "no-transform")
@@ -180,12 +180,18 @@ mod Bastion.Compression do
   end
 
   -- `send_resp` refuses a conn that has been sent, so the body is swapped in
-  -- the Conn itself. The server writes Content-Length from the new body.
+  -- the Conn itself. A HEAD response needs the encoded length explicitly.
   pfn replace_body(conn, coding : String, body : String) do
     match conn do
     Conn(sock, m, p, pi, qs, rh, rb, s, headers, _, h, a, u) ->
       let kept = List.filter_map(headers, recode_header)
-      Conn(sock, m, p, pi, qs, rh, rb, s, Cons(Header("content-encoding", coding), kept), body, h, a, u)
+      let encoded = Cons(Header("content-encoding", coding), kept)
+      let headers = if m == :head do
+        Cons(Header("content-length", int_to_string(String.byte_size(body))), encoded)
+      else
+        encoded
+      end
+      Conn(sock, m, p, pi, qs, rh, rb, s, headers, body, h, a, u)
     end
   end
 

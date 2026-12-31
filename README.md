@@ -81,6 +81,14 @@ cd my_app
 forge bastion.server        # restarts on every edit, on http://localhost:4000
 ```
 
+### Published package smoke test
+
+Run `ci/check_new_app.sh --published VERSION` from this checkout with the
+pinned March toolchain on your PATH. The test resolves that exact Bastion
+version from Forge, scaffolds a disposable app, and checks that its packaged
+release serves health, CSS, and the island runtime. GitHub Actions exposes the
+same check through the CI workflow's `bastion_version` input.
+
 ---
 
 ## Basic usage
@@ -163,6 +171,22 @@ BastionServer.start_plug(plug, opts)
 - **Middleware:** `Middleware.pipeline([...])` runs plugs in order and halts
   early if a plug marks the conn sent/halted; `Middleware.compose` is the
   two-plug shorthand.
+
+### Route listing and path helpers
+
+In a generated app, `forge bastion.routes` lists registered routes, including
+scope prefixes. `forge bastion.routes --gen` writes `lib/<app>_routes.march`
+with typed path helpers.
+
+To use these commands with an existing `Router`-based app, set `router` in the
+`[bastion]` section of `forge.toml` to the name of a March module with a public
+`build() : Router` function. Call that same function to build your server's
+router. The CLI calls `build()` without starting the server, so keep server
+startup outside that function.
+
+`Router` uses an explicit HEAD route when one exists, then tries the GET route.
+A method mismatch on a known path returns 405 with the allowed methods. An
+unknown path returns 404.
 
 ### Islands (typed interactivity)
 

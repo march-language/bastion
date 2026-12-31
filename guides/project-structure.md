@@ -10,10 +10,11 @@ description: What each file in a new Bastion app is for, and which ones you'll e
 ```text
 hello/
 ├── lib/
-│   ├── hello.march              starts the server and lists the routes
+│   ├── hello.march              starts the server
 │   ├── page_controller.march    builds the Home and About pages
 │   ├── counter.march            the interactive counter
 │   └── hello/
+│       ├── router.march         registers the routes
 │       ├── application.march    starts the database pool (not used yet)
 │       └── repo.march           database access (not used yet)
 ├── config/
@@ -34,7 +35,7 @@ hello/
 
 ## The files you'll edit first
 
-**`lib/hello.march`** is where the app starts. `build_router` lists the routes, and `main` starts the server. In between, `main` passes each request through a few steps: security headers, the counter's connection, static files, request IDs, logging and form protection, then your routes. [Request lifecycle](request-lifecycle.md) explains how that works.
+**`lib/hello.march`** is where the app starts. The router in `lib/hello/router.march` lists the routes, and `main` starts the server. In between, `main` passes each request through a few steps: security headers, the counter's connection, static files, request IDs, logging and form protection, then your routes. [Request lifecycle](request-lifecycle.md) explains how that works.
 
 **`lib/page_controller.march`** holds the functions that build pages, and the `layout` they share. As the app grows, add a controller for each area, such as `message_controller.march`.
 

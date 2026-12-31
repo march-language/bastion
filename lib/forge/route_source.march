@@ -248,7 +248,7 @@ mod Forge.RouteSource do
   end
 
   pfn is_route_call(name : String) : Bool do
-    List.member(["get", "post", "put", "patch", "delete", "action", "scope"], name)
+    List.member(["get", "head", "post", "put", "patch", "delete", "action", "scope"], name)
   end
 
   -- True for the `Router.` inside `AdminRouter.` or `Admin.Router.`

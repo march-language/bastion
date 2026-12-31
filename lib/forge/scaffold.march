@@ -45,8 +45,31 @@ end
 doc "The version of Bastion these tasks belong to: forge.toml's (CI checks)."
 fn bastion_version() : String do "0.10.0" end
 
-pfn forge_toml(name) do
-  "[package]\nname = \"" ++ name ++ "\"\nversion = \"0.1.0\"\ntype = \"app\"\ndescription = \"\"\nauthor = \"\"\n\n[deps]\nbastion = \"" ++ bastion_version() ++ "\"\n"
+pfn forge_toml(name, pascal) do
+  "[package]\nname = \"" ++ name ++ "\"\nversion = \"0.1.0\"\ntype = \"app\"\ndescription = \"\"\nauthor = \"\"\n"
+  ++ "\n[bastion]\nrouter = \"" ++ pascal ++ ".Router\"\n"
+  ++ "\n[deps]\nbastion = \"" ++ bastion_version() ++ "\"\n"
+end
+
+pfn router_source(pascal) do
+  "mod " ++ pascal ++ ".Router do\n"
+  ++ "  needs IO.NetListen\n"
+  ++ "  import HttpServer\n"
+  ++ "  import Router\n"
+  ++ "  import Controller\n"
+  ++ "  import PageController\n"
+  ++ "\n"
+  ++ "  fn build() : Router do\n"
+  ++ "    Router.new()\n"
+  ++ "    |> Router.action(:get, \"/\",      fn conn -> PageController.home(conn))\n"
+  ++ "    |> Router.action(:get, \"/about\", fn conn -> PageController.about(conn))\n"
+  ++ "    |> Router.get(\"/health\", fn conn -> health(conn))\n"
+  ++ "  end\n"
+  ++ "\n"
+  ++ "  pfn health(conn : Conn) : Conn do\n"
+  ++ "    Controller.json(conn, 200, \"{\\\"status\\\":\\\"ok\\\"}\")\n"
+  ++ "  end\n"
+  ++ "end\n"
 end
 
 pfn main_source(pascal) do
@@ -65,7 +88,7 @@ pfn main_source(pascal) do
   ++ "  import Bastion\n"
   ++ "  import BastionServer\n"
   ++ "  import Router\n"
-  ++ "  import Controller\n"
+  ++ "  import " ++ pascal ++ ".Router\n"
   ++ "  import Middleware\n"
   ++ "  import IslandSocket\n"
   ++ "  import IslandAssets\n"
@@ -74,19 +97,7 @@ pfn main_source(pascal) do
   ++ "  import BastionCSP\n"
   ++ "  import Bastion.Session\n"
   ++ "  import CSRF\n"
-  ++ "  import PageController\n"
   ++ "  import Counter\n"
-  ++ "\n"
-  ++ "  pfn build_router() : Router do\n"
-  ++ "    Router.new()\n"
-  ++ "    |> Router.action(:get, \"/\",      fn conn -> PageController.home(conn))\n"
-  ++ "    |> Router.action(:get, \"/about\", fn conn -> PageController.about(conn))\n"
-  ++ "    |> Router.get(\"/health\", fn conn -> health(conn))\n"
-  ++ "  end\n"
-  ++ "\n"
-  ++ "  pfn health(conn : Conn) : Conn do\n"
-  ++ "    Controller.json(conn, 200, \"{\\\"status\\\":\\\"ok\\\"}\")\n"
-  ++ "  end\n"
   ++ "\n"
   ++ "  pfn build_island_registry() : IslandSocket.Registry do\n"
   ++ "    IslandSocket.new_registry()\n"
@@ -100,7 +111,7 @@ pfn main_source(pascal) do
   ++ "  end\n"
   ++ "\n"
   ++ "  fn main() : Unit do\n"
-  ++ "    let router   = build_router()\n"
+  ++ "    let router   = " ++ pascal ++ ".Router.build()\n"
   ++ "    let plug     = Router.to_plug(router)\n"
   ++ "    let registry = build_island_registry()\n"
   ++ "\n"
@@ -601,13 +612,16 @@ pfn readme(name, pascal) do
   "## Structure\n\n" ++
   "```\n" ++
   "lib/\n" ++
-  "  " ++ name ++ ".march          # Router and server entry point\n" ++
+  "  " ++ name ++ ".march          # Server entry point\n" ++
+  "  " ++ name ++ "/router.march   # HTTP routes\n" ++
   "  page_controller.march  # Page handlers\n" ++
   "  counter.march          # Server-mode counter island\n" ++
   "priv/static/             # Static assets (CSS, JS, images)\n" ++
   "islands/                 # Client island sources and optional prebuilt .wasm files\n" ++
   "test/                    # Tests\n" ++
   "```\n\n" ++
+  "## Routes\n\n" ++
+  "Run `forge bastion.routes` to list routes or `forge bastion.routes --gen` to generate path helpers.\n\n" ++
   "## Islands\n\n" ++
   "The example counter runs on the server over WebSocket. For a client-mode island, " ++
   "put an `@island`-annotated March module in `islands/` and run `forge bastion.build.islands`.\n\n" ++
@@ -647,7 +661,8 @@ pfn agents_md(name, pascal) do
   "`routes`, `request`, `queries`, `explain` and `audit`. Prefer them if you have them.\n\n" ++
   "After an edit, wait until `build` has gone up and `state` is no longer `compiling`. If it is `failed`, the reason is in the log.\n\n" ++
   "## Where things are\n\n" ++
-  "- `lib/" ++ name ++ ".march`: the routes (`build_router`), and the steps each request goes through (`main`)\n" ++
+  "- `lib/" ++ name ++ "/router.march`: route registrations\n" ++
+  "- `lib/" ++ name ++ ".march`: the request pipeline and server startup\n" ++
   "- `lib/page_controller.march`: the pages and their shared `layout`\n" ++
   "- `config/`: settings for each environment, chosen by `MARCH_ENV`\n" ++
   "- `priv/static/`: files anyone can download. Never put anything private there\n\n" ++
@@ -694,7 +709,7 @@ fn scaffold(name) do
       let _ = Authority.must(File.write(name ++ "/" ++ path, content))
       Authority.must(println("* creating " ++ name ++ "/" ++ path))
     end
-    write("forge.toml", forge_toml(name))
+    write("forge.toml", forge_toml(name, pascal))
     write(".editorconfig", editorconfig())
     write(".gitignore", gitignore())
     write(".env.example", env_example(name))
@@ -702,6 +717,7 @@ fn scaffold(name) do
     write("AGENTS.md", agents_md(name, pascal))
     write(".mcp.json", mcp_json())
     write("lib/" ++ name ++ ".march", main_source(pascal))
+    write("lib/" ++ name ++ "/router.march", router_source(pascal))
     write("lib/" ++ name ++ "/application.march", application_source(pascal))
     write("lib/" ++ name ++ "/repo.march", repo_source(pascal, name))
     write("lib/page_controller.march", page_controller_source(pascal))

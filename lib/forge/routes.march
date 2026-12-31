@@ -1,11 +1,10 @@
 -- Forge.Routes — forge bastion routes
 --
--- Reads lib/<app>.march and any router file in lib/<app>/, and prints the routes
--- in a formatted table.
+-- Lists registered routes and generates typed path helpers. Projects can
+-- configure a router module with [bastion] router in forge.toml.
 --
--- It finds a route written in any of these ways, and removes duplicates:
---   Router.get("/path", handler), Router.action(...), Router.scope(...)
---     (see route_source.march)
+-- Without a configured router, source discovery also recognizes Router calls,
+-- including scopes (see route_source.march), and these conventions:
 --   -- ROUTE: GET /path
 --   (:get,  [...])  ->     a match arm
 --
@@ -325,12 +324,15 @@ pfn print_routes(routes) do
   else
     let col1 = max_method_width(routes, 6)
     let col2 = max_path_width(routes, 4)
-    let sep_len = col1 + col2 + String.byte_size("  CONTROLLER") + 6
-    let sep = String.repeat("-", sep_len)
-    println(pad("METHOD", col1) ++ "  " ++ pad("PATH", col2) ++ "  CONTROLLER")
-    println(sep)
+    let show_handlers = List.any(routes, fn r -> !String.is_empty(r.handler))
+    let path_title = if show_handlers do pad("PATH", col2) ++ "  CONTROLLER" else "PATH" end
+    let title = pad("METHOD", col1) ++ "  " ++ path_title
+    println(title)
+    println(String.repeat("-", String.byte_size(title)))
     let _ = List.map(routes, fn r ->
-      Authority.must(println(pad(r.method_str, col1) ++ "  " ++ pad(r.path, col2) ++ "  " ++ r.handler))
+      let line = pad(r.method_str, col1) ++ "  " ++ r.path
+      let row = if show_handlers do pad(line, col1 + 2 + col2) ++ "  " ++ r.handler else line end
+      Authority.must(println(row))
     )
   end
 end
@@ -419,7 +421,8 @@ pfn path_to_helper_name(path) do
       Cons(last, rest) -> List.reverse(Cons(singularize(last), rest))
       end
     else literals end
-    String.join(fn_segs, "_") ++ "_path"
+    let stem = Regex.replace_all("[^a-z0-9_]", "_", String.to_lowercase(String.join(fn_segs, "_")))
+    if Regex.matches("^[0-9]", stem) do "route_" ++ stem ++ "_path" else stem ++ "_path" end
   end
 end
 
@@ -430,6 +433,17 @@ pfn path_param_names(path) do
     if String.starts_with(s, ":") do
       Some(String.slice_bytes(s, 1, String.byte_size(s) - 1))
     else None end)
+end
+
+pfn path_literal(segment) do
+  let escaped = segment
+    |> String.replace_all("\\", "\\\\")
+    |> String.replace_all("\"", "\\\"")
+    |> String.replace_all("$", "\\$")
+    |> String.replace_all("\n", "\\n")
+    |> String.replace_all("\r", "\\r")
+    |> String.replace_all("\t", "\\t")
+  "\"/" ++ escaped ++ "\""
 end
 
 -- Build the March expression that constructs the path.
@@ -455,15 +469,14 @@ pfn path_to_expr(path) do
         let param = String.slice_bytes(s, 1, String.byte_size(s) - 1)
         "\"/\" ++ Bastion.PathSegment.encode(" ++ param ++ ")"
       else
-        "\"/" ++ s ++ "\""
+        path_literal(s)
       end)
     String.join(pieces, " ++ ")
   end
 end
 
 -- Build the full function signature and body for one route helper.
-pfn helper_fn(path) do
-  let name   = path_to_helper_name(path)
+pfn helper_fn(path, name) do
   let params = path_param_names(path)
   let body   = path_to_expr(path)
   let fn_sig = match params do
@@ -492,10 +505,24 @@ pfn dedup_path_loop(routes, seen, acc) do
   end
 end
 
--- Sort routes: root first, then alphabetical by path.
+-- Put the root first and keep the registration order of the remaining routes.
 pfn sort_routes_for_gen(routes) do
   let (roots, others) = List.partition(routes, fn r -> r.path == "/")
   List.append(roots, others)
+end
+
+pfn available_helper_name(base, used, index) do
+  let candidate = if index == 1 do base else base ++ "_" ++ int_to_string(index) end
+  if List.member(used, candidate) do available_helper_name(base, used, index + 1) else candidate end
+end
+
+pfn helper_functions(routes, used) do
+  match routes do
+  Nil -> Nil
+  Cons(route, rest) ->
+    let name = available_helper_name(path_to_helper_name(route.path), used, 1)
+    Cons(helper_fn(route.path, name), helper_functions(rest, Cons(name, used)))
+  end
 end
 
 doc """
@@ -506,12 +533,17 @@ distinct route path, root first.  Each helper passes its parameters through
 fn gen_module(mod_name : String, routes : List(ParsedRoute)) : String do
   let deduped = dedup_by_path(routes)
   let sorted  = sort_routes_for_gen(deduped)
-  let fns     = List.map(sorted, fn r -> helper_fn(r.path))
+  let fns     = helper_functions(sorted, [])
   let body    = String.join(fns, "")
+  let imports = if List.any(sorted, fn route -> !List.is_empty(path_param_names(route.path))) do
+    "  import Bastion.PathSegment\n\n"
+  else
+    ""
+  end
   "-- AUTO-GENERATED — do not edit.\n" ++
   "-- Re-run `forge bastion.routes --gen` to regenerate.\n\n" ++
   "mod " ++ mod_name ++ ".Routes do\n\n" ++
-  "  import Bastion.PathSegment\n\n" ++
+  imports ++
   body ++
   "end\n"
 end
@@ -535,73 +567,132 @@ fn source_routes(proj) : List(ParsedRoute) do
   dedup(load_all_routes(proj))
 end
 
+-- ── Configured router ──────────────────────────────────────────────────────
+
+-- A separate Forge entry can load the router without starting the server or
+-- compiling its main. Forge resolves the app's modules and dependencies.
+pfn probe_source(module_name) do
+  "mod BastionRouteProbe do\n"
+  ++ "  needs IO.Console, IO.NetListen\n"
+  ++ "  import Router\n"
+  ++ "  import HttpServer\n"
+  ++ "  import " ++ module_name ++ "\n"
+  ++ "  fn main() : Unit do\n"
+  ++ "    let routes = Router.routes(" ++ module_name ++ ".build())\n"
+  ++ "    let rows = List.map(routes, fn route -> match route do\n"
+  ++ "      (method, path) -> Json.Array([Json.Str(HttpServer.method_to_string(method)), Json.Str(path)])\n"
+  ++ "    end)\n"
+  ++ "    Authority.must(println(Json.to_string(Json.Array(rows))))\n"
+  ++ "  end\n"
+  ++ "end\n"
+end
+
+pfn decode_probe_routes(output) do
+  match Json.parse(String.trim(output)) do
+  Ok(Json.Array(rows)) ->
+    let routes = List.filter_map(rows, fn row -> match row do
+      Json.Array([Json.Str(method), Json.Str(path)]) ->
+        Some({ method_str: method, path: path, handler: "" })
+      _ -> None
+    end)
+    if List.length(routes) == List.length(rows) do
+      Ok(routes)
+    else
+      Err("the router returned invalid route entries")
+    end
+  _ -> Err("the router did not return a JSON route table")
+  end
+end
+
+pfn run_probe(path, module_name) do
+  let? _ = Result.map_err(Authority.must(File.write(path, probe_source(module_name))),
+    fn error -> "could not write the routes probe: " ++ to_string(error))
+  let? result = Authority.must(Process.run("forge", ["run", path]))
+  if Process.ok(result) do
+    decode_probe_routes(Process.stdout(result))
+  else
+    let diagnostics = String.trim(Process.stderr(result))
+    let error = "could not run " ++ module_name ++ ".build() (exit " ++ int_to_string(Process.exit_code(result)) ++ ")"
+    Err(if String.is_empty(diagnostics) do error else error ++ ":\n" ++ diagnostics end)
+  end
+end
+
+pfn configured_routes(proj, module_name) do
+  let segments = String.split(module_name, ".")
+  if !List.all(segments, fn segment -> Regex.matches("^[A-Z][A-Za-z0-9_]*$", segment)) do
+    Err("[bastion] router must name a March module")
+  else
+    let pid = Authority.must(Process.pid())
+    let dir = proj.root ++ "/.forge/routes-" ++ int_to_string(pid)
+    let path = dir ++ "/bastion_route_probe.march"
+    let? _ = Result.map_err(Authority.must(Dir.mkdir_p(proj.root ++ "/.forge")),
+      fn error -> "could not create .forge: " ++ to_string(error))
+    let? _ = Result.map_err(Authority.must(Dir.mkdir(dir)),
+      fn error -> "could not create routes probe directory: " ++ to_string(error))
+    try_finally(fn _ -> run_probe(path, module_name), fn _ -> do
+      let _ = Authority.must(File.delete(path))
+      let _ = Authority.must(Dir.rmdir(dir))
+      ()
+    end)
+  end
+end
+
 -- ── Run ──────────────────────────────────────────────────────────────────────
 
 doc "List all routes in the current Bastion project."
 fn run() do
-  match Forge.Project.load() do
-  Err(msg) -> Err(msg)
-  Ok(proj) ->
+  let? proj = Forge.Project.load()
+  match proj.router do
+  Some(module_name) ->
+    let? routes = configured_routes(proj, module_name)
+    print_routes(dedup(routes))
+    Ok(())
+  None ->
     let files = find_router_files(proj)
     if List.is_empty(files) do
-      println("No router file found (expected lib/" ++ proj.name ++ ".march or lib/" ++ proj.name ++ "/router.march).")
-      Ok(())
+      Authority.must(println("No router file found (expected lib/" ++ proj.name ++ ".march or lib/" ++ proj.name ++ "/router.march)."))
     else
       print_routes(source_routes(proj))
-      Ok(())
     end
+    Ok(())
+  end
+end
+
+pfn write_route_helpers(proj, routes) do
+  let mod_name = snake_to_pascal(proj.name)
+  let count = List.length(dedup_by_path(routes))
+  let src = gen_module(mod_name, routes)
+  let out_path = proj.root ++ "/lib/" ++ proj.name ++ "_routes.march"
+  match Authority.must(File.write(out_path, src)) do
+  Err(msg) -> Err("could not write " ++ out_path ++ ": " ++ to_string(msg))
+  Ok(_) ->
+    println("Generated " ++ out_path ++ " (" ++ int_to_string(count) ++ " paths)")
+    println("Import " ++ mod_name ++ ".Routes to use the helpers.")
+    Ok(())
   end
 end
 
 doc """
 Generate a Routes module with typed path helpers.
 
-Writes `lib/<app>_routes.march` with one helper function per unique path.
-
-    forge bastion.routes --gen
+Writes lib/<app>_routes.march with one helper function per unique path.
 """
 fn run_gen() do
-  match Forge.Project.load() do
-  Err(msg) -> Err(msg)
-  Ok(proj) ->
+  let? proj = Forge.Project.load()
+  match proj.router do
+  Some(module_name) ->
+    let? routes = configured_routes(proj, module_name)
+    write_route_helpers(proj, routes)
+  None ->
     let files = find_router_files(proj)
     if List.is_empty(files) do
-      println("No router file found — cannot generate Routes module.")
-      Err("no router found")
+      Err("No router file found. Set [bastion] router in forge.toml or add routes to the app module or a router file.")
     else
-      let routes = source_routes(proj)
-      if List.is_empty(routes) do
+      match source_routes(proj) do
+      Nil ->
         println("No routes found in " ++ String.join(files, ", "))
         Ok(())
-      else
-        let mod_name  = snake_to_pascal(proj.name)
-        let src       = gen_module(mod_name, routes)
-        let out_path  = proj.root ++ "/lib/" ++ proj.name ++ "_routes.march"
-        match Authority.must(File.write(out_path, src)) do
-        Err(msg) ->
-          println("Error writing " ++ out_path ++ ": " ++ to_string(msg))
-          Err(to_string(msg))
-        Ok(_) -> do
-          println("Generated " ++ out_path ++ " (" ++ String.from_int(List.length(routes)) ++ " routes)")
-          println("")
-          println("Add to your app's module imports:")
-          println("  import " ++ mod_name ++ ".Routes")
-          println("")
-          println("Then use helpers like:")
-          match routes do
-          Nil -> ()
-          Cons(r, _) ->
-            let name   = path_to_helper_name(r.path)
-            let params = path_param_names(r.path)
-            let call   = match params do
-              Nil -> name ++ "()"
-              _   -> name ++ "(" ++ String.join(params, ", ") ++ ")"
-              end
-            Authority.must(println("  " ++ mod_name ++ ".Routes." ++ call))
-          end
-          Ok(())
-        end
-        end
+      routes -> write_route_helpers(proj, routes)
       end
     end
   end
@@ -610,13 +701,12 @@ end
 fn main() needs IO.Console, IO.FileRead, IO.FileWrite, IO.Process do
   let raw  = Authority.must(Env.get("FORGE_TASK_ARGS", ""))
   let args = if String.is_empty(raw) do Nil else String.split(raw, "\n") end
-  let gen  = List.any(args, fn a -> a == "--gen")
-  if gen do
-    let _ = run_gen()
-    ()
-  else
-    let _ = run()
-    ()
+  let result = if List.any(args, fn a -> a == "--gen") do run_gen() else run() end
+  match result do
+  Ok(_) -> ()
+  Err(msg) ->
+    println(msg)
+    Authority.must(Process.exit(1))
   end
 end
 

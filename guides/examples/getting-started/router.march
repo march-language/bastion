@@ -1,0 +1,22 @@
+mod Hello.Router do
+
+  needs IO.NetListen
+
+  import HttpServer
+  import Router
+  import Controller
+  import PageController
+
+  fn build() : Router do
+    Router.new()
+    |> Router.action(:get, "/",      fn conn -> PageController.home(conn))
+    |> Router.action(:get, "/about", fn conn -> PageController.about(conn))
+    |> Router.action(:get, "/greet", fn conn -> PageController.greet(conn))
+    |> Router.get("/health", fn conn -> health(conn))
+  end
+
+  pfn health(conn : Conn) : Conn do
+    Controller.json(conn, 200, "{\"status\":\"ok\"}")
+  end
+
+end

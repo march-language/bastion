@@ -73,7 +73,7 @@ mod Router do
   Set the fallback handler for this router.
 
   The fallback is called when a controller action returns Controller.Error,
-  and also when no route matches (as a 404 error).
+  and when dispatch returns 404 or 405.
 
   Example:
     -- For an API router that returns JSON errors:
@@ -104,6 +104,11 @@ mod Router do
   """
   fn get(router : Router needs c, pattern : String, handler : Conn -> Conn needs c) : (Router needs c) do
     add_route(router, :get, pattern, handler)
+  end
+
+  doc "Register an explicit HEAD handler, overriding the implicit GET fallback."
+  fn head(router : Router needs c, pattern : String, handler : Conn -> Conn needs c) : (Router needs c) do
+    add_route(router, :head, pattern, handler)
   end
 
   doc "Register a POST handler for the given path pattern."
@@ -200,16 +205,17 @@ mod Router do
   doc """
   Dispatch an incoming conn to the first matching route.
 
-  Extracts path parameters and stores them in conn assigns before calling
-  the handler. If no route matches, the router's fallback is invoked with
-  a 404 error — so the fallback acts as the last arm of the match.
+  Extracts path parameters into conn assigns before calling the handler.
+  HEAD uses the matching GET route if no explicit HEAD route exists, and
+  sends only response headers. The fallback handles unknown paths (404)
+  and unsupported methods for known paths (405 with Allow).
   """
   fn dispatch(router : Router needs c, conn : Conn needs c) : (Conn needs c) needs c do
     match router do
     Router(routes, fb) -> do
       let meth      = HttpServer.method(conn)
       let path_segs = HttpServer.path_info(conn)
-      find_and_call(routes, meth, path_segs, conn, fb)
+      find_and_call(routes, routes, meth, path_segs, conn, fb)
     end
     end
   end
@@ -298,15 +304,56 @@ mod Router do
     end
   end
 
-  -- Walk the route list and dispatch to the first match.
-  -- On no match, apply the fallback with a 404 error — the fallback is
-  -- the last arm of the match.
-  pfn find_and_call(routes : List(Route), method : Atom, path_segs : List(String), conn : Conn, fb : Fallback) : Conn do
+  -- Preserve the first match and avoid collecting allowed methods on successful requests.
+  pfn find_and_call(routes : List(Route), all_routes : List(Route), method : Atom, path_segs : List(String), conn : Conn, fb : Fallback) : Conn do
     match routes do
+    Nil when method == :head ->
+      find_and_call(all_routes, all_routes, :get, path_segs, conn, fb)
+      |> head_get_response()
     Nil ->
-      apply_fallback(fb, conn, ActionError(404, "Not Found"))
+      match allowed_methods(all_routes, path_segs) do
+      Nil -> apply_fallback(fb, conn, ActionError(404, "Not Found"))
+      methods ->
+        let with_allow = HttpServer.put_resp_header(conn, "allow", String.join(methods, ", "))
+        apply_fallback(fb, with_allow, ActionError(405, "Method Not Allowed"))
+      end
     Cons(Route(m, pattern, handler), rest) ->
-      try_route(m, pattern, handler, rest, method, path_segs, conn, fb)
+      if m == method do
+        match match_path(pattern, path_segs) do
+        Some(params) ->
+          let response = handler(bind_params(conn, params))
+          if method == :head do HttpServer.put_resp_body(response, "") else response end
+        None -> find_and_call(rest, all_routes, method, path_segs, conn, fb)
+        end
+      else
+        find_and_call(rest, all_routes, method, path_segs, conn, fb)
+      end
+    end
+  end
+
+  pfn allowed_methods(routes : List(Route), path_segs : List(String)) : List(String) do
+    let methods = List.filter_map(routes, fn route -> match route do
+      Route(method, pattern, _) ->
+        Option.map(match_path(pattern, path_segs), fn _ -> method)
+    end)
+    let with_head = List.flat_map(methods, fn method ->
+      if method == :get do [:get, :head] else [method] end)
+    let unique = List.fold_left(with_head, [], fn (acc, method) ->
+      if List.member(acc, method) do acc else Cons(method, acc) end)
+    List.map(List.reverse(unique), HttpServer.method_to_string)
+  end
+
+  -- March suppresses the body on the wire for HEAD. The GET fallback keeps
+  -- the representation available to response middleware.
+  pfn head_get_response(conn : Conn) : Conn do
+    let status = HttpServer.status(conn)
+    match do
+      status < 200 || status == 204 || status == 205 || status == 304 -> conn
+      HttpServer.get_resp_header(conn, "content-length") != None -> conn
+      HttpServer.get_resp_header(conn, "transfer-encoding") != None -> conn
+      _ ->
+        let length = String.byte_size(HttpServer.resp_body(conn))
+        HttpServer.put_resp_header(conn, "content-length", int_to_string(length))
     end
   end
 
@@ -317,28 +364,6 @@ mod Router do
       let f = handler(conn)
       f(result)
     end
-    end
-  end
-
-  -- Check if this route's method matches, then try its path pattern.
-  pfn try_route(m : Atom, pattern : List(Seg), handler : Conn -> Conn, rest : List(Route), method : Atom, path_segs : List(String), conn : Conn, fb : Fallback) : Conn do
-    match m == method do
-    true ->
-      dispatch_result(match_path(pattern, path_segs), handler, rest, method, path_segs, conn, fb)
-    false ->
-      find_and_call(rest, method, path_segs, conn, fb)
-    end
-  end
-
-  -- Handle the result of path matching: bind params and call handler, or try next route.
-  pfn dispatch_result(result : Option(List((String, String))), handler : Conn -> Conn, rest : List(Route), method : Atom, path_segs : List(String), conn : Conn, fb : Fallback) : Conn do
-    match result do
-    Some(params) -> do
-      let bound = bind_params(conn, params)
-      handler(bound)
-    end
-    None ->
-      find_and_call(rest, method, path_segs, conn, fb)
     end
   end
 

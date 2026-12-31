@@ -1455,12 +1455,13 @@ describe "Router basic dispatch" do
     assert (HttpServer.status(out)    == 200)
     assert (HttpServer.resp_body(out) == "world")
   end
-  test "GET route does not match POST request" do
+  test "POST on a GET-only path returns 405 with both GET and HEAD allowed" do
     let router = Router.new()
                  |> Router.get("/hello", fn conn ->
                       HttpServer.text(conn, 200, "world"))
     let out    = Router.dispatch(router, make_post("/hello", ""))
-    assert (HttpServer.status(out) == 404)
+    assert (HttpServer.status(out) == 405)
+    assert (opt_eq(HttpServer.get_resp_header(out, "allow"), "GET, HEAD"))
   end
   test "first matching route wins" do
     let router = Router.new()
@@ -1472,6 +1473,57 @@ describe "Router basic dispatch" do
 end
 
 describe "Router HTTP methods" do
+  test "HEAD uses the GET handler and retains its status and headers" do
+    let router = Router.new()
+                 |> Router.get("/users/:id", fn conn ->
+                      let id = Option.unwrap_or(HttpServer.get_assign(conn, "id"), "")
+                      conn
+                      |> HttpServer.put_resp_header("etag", id)
+                      |> HttpServer.text(200, "hello"))
+    let out = Router.dispatch(router, make_method(:head, "/users/42"))
+    assert (HttpServer.status(out) == 200)
+    assert (HttpServer.method(out) == :head)
+    assert (opt_eq(HttpServer.get_resp_header(out, "etag"), "42"))
+    assert (opt_eq(HttpServer.get_resp_header(out, "content-type"), "text/plain; charset=utf-8"))
+    assert (opt_eq(HttpServer.get_resp_header(out, "content-length"), "5"))
+  end
+
+  test "an explicit HEAD route wins even if GET was registered first" do
+    let router = Router.new()
+                 |> Router.get("/hello", fn conn -> HttpServer.text(conn, 200, "GET"))
+                 |> Router.head("/hello", fn conn ->
+                      HttpServer.put_resp_header(conn, "Content-Length", "3")
+                      |> HttpServer.text(203, ""))
+    let out = Router.dispatch(router, make_method(:head, "/hello"))
+    assert (HttpServer.status(out) == 203)
+    assert (opt_eq(HttpServer.get_resp_header(out, "content-length"), "3"))
+  end
+
+  test "405 uses the custom fallback and lists each method on a matching path once" do
+    let handler = fn conn -> HttpServer.text(conn, 200, "ok")
+    let scoped = Router.new()
+                 |> Router.get("/users/:id", handler)
+                 |> Router.post("/users/:id", handler)
+                 |> Router.head("/users/:id", handler)
+                 |> Router.get("/other", handler)
+    let router = Router.new()
+                 |> Router.fallback(fn conn -> fn result -> FallbackController.call_json(conn, result))
+                 |> Router.scope("/api", scoped)
+                 |> Router.get("/api/users/42", handler)
+    let out = Router.dispatch(router, make_method(:delete, "/api/users/42"))
+    assert (HttpServer.status(out) == 405)
+    assert (opt_eq(HttpServer.get_resp_header(out, "allow"), "GET, HEAD, POST"))
+    assert (opt_eq(HttpServer.get_resp_header(out, "content-type"), "application/json"))
+  end
+
+  test "HEAD on a missing path returns 404 without Allow" do
+    let router = Router.new()
+                 |> Router.get("/hello", fn conn -> HttpServer.text(conn, 200, "ok"))
+    let out = Router.dispatch(router, make_method(:head, "/missing"))
+    assert (HttpServer.status(out) == 404)
+    assert (opt_none(HttpServer.get_resp_header(out, "allow")))
+  end
+
   test "post route matches POST" do
     let router = Router.new()
                  |> Router.post("/users", fn conn -> HttpServer.text(conn, 201, "created"))
@@ -1618,6 +1670,17 @@ describe "Router.routes" do
 end
 
 describe "Router.scope" do
+  test "route table reflects scope prefixes and registration order" do
+    let handler = fn conn -> HttpServer.text(conn, 200, "ok")
+    let nested = Router.new()
+                 |> Router.get("/users/:id", handler)
+                 |> Router.post("/", handler)
+    let router = Router.new()
+                 |> Router.get("/", handler)
+                 |> Router.scope("/api/:version", nested)
+    assert (Router.routes(router) == [(:get, "/"), (:get, "/api/:version/users/:id"), (:post, "/api/:version")])
+  end
+
   test "scoped routes have prefix prepended" do
     let sub    = Router.new()
                  |> Router.get("/users", fn conn ->

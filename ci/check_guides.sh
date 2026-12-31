@@ -17,6 +17,7 @@ for file in "$root"/guides/examples/*/*.march "$root"/guides/examples/*/test/*.m
   topic=${topic%%/*}
   case "$file" in
     */test/*) dest=$work/hello/test ;;
+    */getting-started/router.march) dest=$work/hello/lib/hello ;;
     *) dest=$work/hello/lib ;;
   esac
   name=$(basename "$file")

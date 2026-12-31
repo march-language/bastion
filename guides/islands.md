@@ -104,7 +104,7 @@ end
 
 `IOList.Str` inserts text as HTML without escaping it. That is safe here because `~H` already escaped the value inside it. The script tag loads Bastion's island code, and a new app already serves it.
 
-Import `TicketPage` in `lib/hello.march`, and add a route beside the others:
+Import `TicketPage` in `lib/hello/router.march`, and add a route beside the others:
 
 ```text
 |> Router.get("/tickets", fn conn -> TicketPage.show(conn))
