@@ -10,10 +10,11 @@ description: What each file in a new Bastion app is for, and which ones you'll e
 ```text
 hello/
 ├── lib/
-│   ├── hello.march              starts the server and lists the routes
+│   ├── hello.march              starts the server
 │   ├── page_controller.march    builds the Home and About pages
 │   ├── counter.march            the interactive counter
 │   └── hello/
+│       ├── router.march         registers the routes
 │       ├── application.march    starts the database pool (not used yet)
 │       └── repo.march           database access (not used yet)
 ├── config/
