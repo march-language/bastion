@@ -81,7 +81,6 @@ cd my_app
 forge bastion.server        # restarts on every edit, on http://localhost:4000
 ```
 
-
 ### Published package smoke test
 
 Run `ci/check_new_app.sh --published VERSION` from this checkout with the

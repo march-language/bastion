@@ -6,6 +6,7 @@ mod TestCompression do
   needs IO.NetListen, IO.Clock, IO.Mut, IO.Console, IO.FileRead, IO.FileWrite, IO.Process
 
   import HttpServer
+  import Router
   import Bastion.Compression
   import Bastion.Test.Conn
 
@@ -110,6 +111,16 @@ mod TestCompression do
       let conn = run("br", fn conn ->
         json_page(HttpServer.put_resp_header(conn, "Content-Length", "4200")))
       assert count_header(conn, "content-length") == 0
+    end
+    test "a compressed HEAD fallback reports the compressed GET length" do
+      let router = Router.new() |> Router.get("/page", json_page)
+      let plug = Bastion.Compression.wrap(Router.to_plug(router))
+      let get = plug(request("gzip"))
+      let head = plug(HttpServer.test_conn(:head, "/page", [Header("accept-encoding", "gzip")], ""))
+      assert header(get, "content-encoding") == "gzip"
+      assert header(head, "content-encoding") == "gzip"
+      assert count_header(head, "content-length") == 1
+      assert header(head, "content-length") == int_to_string(String.byte_size(HttpServer.resp_body(get)))
     end
     test "a strong ETag becomes weak; a weak one is kept" do
       let strong = run("br", fn conn -> json_page(HttpServer.put_resp_header(conn, "ETag", "\"v1\"")))
