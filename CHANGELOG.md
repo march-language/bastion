@@ -4,6 +4,17 @@ All notable changes to Bastion are listed here, newest first.
 
 ## Unreleased
 
+- **`forge bastion.*` commands keep showing a program's output with newer March versions,**
+  where `Process.run` captures errors in the interpreter too. `forge bastion.server`
+  would have shown nothing from your app. Its output now goes to stdout, not stderr.
+- `forge bastion.assets` and `forge bastion.release` show the output of esbuild and of the
+  compiler as it appears.
+- Fixed: `forge bastion.server` built `assets/` once and then stopped watching it, and
+  `forge bastion.assets watch` stopped at once.
+- Fixed: `forge bastion.assets` exited with 0 and gave no reason when a build failed or
+  esbuild was missing. It says why now, and exits with 1.
+- Fixed: a quote in a compile error of an island could make the running app's shell run part
+  of the message.
 - **HTTP/3.** `Bastion.with_http3(opts)` serves it over UDP on the same port,
   beside HTTP/2 and HTTP/1.1. It needs `with_tls`. Browsers move to it by
   themselves, and WebSockets keep working. Only an app that calls it needs

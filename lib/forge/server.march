@@ -72,12 +72,10 @@ end
 -- Arguments: $1 project root, $2 port or "", $3 esbuild command or "".
 pfn watch_script() : String do
   source_functions() ++ """
-# Process.run keeps stdout until the script exits; stderr reaches the terminal.
-exec 1>&2
 parent=$PPID
 cd "$1" || exit 1
 # Output goes through a pipe below, which would turn the compiler's colours off.
-if [ -t 2 ] && [ -z "$NO_COLOR" ] && [ -z "$MARCH_COLOR" ]; then export MARCH_COLOR=always; fi
+if [ -t 1 ] && [ -z "$NO_COLOR" ] && [ -z "$MARCH_COLOR" ]; then export MARCH_COLOR=always; fi
 if [ -n "$2" ]; then export PORT="$2"; fi
 export MARCH_ENV=dev
 # Set by forge for this task. The app needs its own path, which forge run sets.
@@ -256,13 +254,14 @@ fn run(port_override) do
           let _ = Authority.must(Dir.mkdir_p(out_dir))
           let entries = List.filter_map([js_entry, css_entry], existing_file)
           let args_str = String.join(entries, " ")
-          esbuild ++ " " ++ args_str ++ " --bundle --outdir=\"" ++ out_dir ++ "\" --sourcemap --watch"
+          -- Plain --watch stops when stdin is closed, as it is for a background job.
+          esbuild ++ " " ++ args_str ++ " --bundle --outdir=\"" ++ out_dir ++ "\" --sourcemap --watch=forever"
         end
       end
 
       print_banner(proj.name, has_assets)
 
-      match Authority.must(Process.run("sh", ["-c", watch_script(), "bastion.server", root, port_str, esbuild_cmd])) do
+      match Authority.must(Process.run_inherit("sh", ["-c", watch_script(), "bastion.server", root, port_str, esbuild_cmd])) do
       Ok(_) -> Ok(())
       Err(e) -> Err("server failed: " ++ e)
       end
