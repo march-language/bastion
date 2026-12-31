@@ -4,6 +4,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      bastion_version:
+        description: Published Bastion version for the install-to-release smoke test
+        required: true
+        type: string
 
 jobs:
   test:
@@ -173,6 +179,12 @@ jobs:
 
       - name: Smoke test a generated app release
         run: ci/check_new_app.sh
+
+      - name: Smoke test a published Bastion package
+        if: runner.os == 'Linux' && github.event_name == 'workflow_dispatch'
+        env:
+          BASTION_PUBLISHED_VERSION: ${{ inputs.bastion_version }}
+        run: ci/check_new_app.sh --published "$BASTION_PUBLISHED_VERSION"
 
       # forge bastion.server: serves, restarts after an edit, waits while the app
       # is broken, and leaves nothing running after Ctrl+C.

@@ -113,10 +113,10 @@ You may have noticed the form has no token field. `~H` adds it to any `<form met
 
 `secret` signs the session cookie, and anyone who has it can forge sessions. Use a long random value, and keep the production one out of your code. A new app reads it with `Config.secret_key_base()`: a value from `config/dev.march` while you develop, and the `SECRET_KEY_BASE` environment variable in production.
 
-To try the form, save it as `lib/signup_form.march`. In `lib/hello.march`:
+To try the form, save it as `lib/signup_form.march`. In `lib/hello/router.march`:
 
 1. Add `import SignupForm`.
-2. Add `|> Router.scope("", SignupForm.router())` to the end of `build_router`.
+2. Add `|> Router.scope("", SignupForm.router())` to the end of `build`.
 
 Then open <http://localhost:4000/signup>. You don't need `guard` or `call` here, because `main` already runs the check for every form in your app.
 

@@ -34,7 +34,7 @@ hello/
 
 ## The files you'll edit first
 
-**`lib/hello.march`** is where the app starts. `build_router` lists the routes, and `main` starts the server. In between, `main` passes each request through a few steps: security headers, the counter's connection, static files, request IDs, logging and form protection, then your routes. [Request lifecycle](request-lifecycle.md) explains how that works.
+**`lib/hello.march`** is where the app starts. The router in `lib/hello/router.march` lists the routes, and `main` starts the server. In between, `main` passes each request through a few steps: security headers, the counter's connection, static files, request IDs, logging and form protection, then your routes. [Request lifecycle](request-lifecycle.md) explains how that works.
 
 **`lib/page_controller.march`** holds the functions that build pages, and the `layout` they share. As the app grows, add a controller for each area, such as `message_controller.march`.
 

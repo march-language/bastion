@@ -98,8 +98,8 @@ subprocess.run(["sh", "ci/setup_new_app.sh", work.name, "dev_app"], check=True,
                stdout=subprocess.DEVNULL)
 # A form behind CSRF.protect, for the agent to send, and a page with the events of
 # repeated queries. There is no database here.
-main = app / "lib/dev_app.march"
-text = main.read_text()
+router = app / "lib/dev_app/router.march"
+text = router.read_text()
 for old, new in {
     '    |> Router.get("/health", fn conn -> health(conn))\n':
         '    |> Router.get("/ci-form", fn conn -> ci_form(conn))\n'
@@ -118,7 +118,7 @@ for old, new in {
 }.items():
     assert text.count(old) == 1, old
     text = text.replace(old, new + old)
-main.write_text(text)
+router.write_text(text.replace("  import Controller\n", "  import Controller\n  import CSRF\n"))
 
 if get("/health") is not None:
     sys.exit(f"port {PORT} is already in use")

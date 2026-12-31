@@ -73,10 +73,10 @@ end
 
 `conn` holds the request and the response being built. `layout` wraps your HTML in the page shell the app already uses.
 
-Now open `lib/hello.march` and add the `/greet` route to `build_router`:
+Now open `lib/hello/router.march` and add the `/greet` route to `build`:
 
 ```march
-pfn build_router() : Router do
+fn build() : Router do
   Router.new()
   |> Router.action(:get, "/",      fn conn -> PageController.home(conn))
   |> Router.action(:get, "/about", fn conn -> PageController.about(conn))

@@ -34,7 +34,8 @@ type Project = {
   name:    String,
   version: String,
   root:    String,
-  deps:    List((String, Dep))
+  deps:    List((String, Dep)),
+  router:  Option(String)
 }
 
 -- ── String helpers ───────────────────────────────────────────────────────────
@@ -255,7 +256,8 @@ fn load() do
         None    -> "0.1.0"
       end
       let deps = parse_deps(lines)
-      Ok({ name: name, version: version, root: root, deps: deps })
+      let router = get_section_value(lines, "bastion", "router")
+      Ok({ name: name, version: version, root: root, deps: deps, router: router })
     end
   end
 end
