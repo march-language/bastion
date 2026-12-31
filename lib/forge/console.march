@@ -216,7 +216,7 @@ fn run(args : List(String)) do
     "expect -c '" ++ tcl ++ "' </dev/tty >/dev/tty 2>/dev/tty)" ++
     " || exec " ++ march_bin ++ " repl </dev/tty >/dev/tty 2>/dev/tty" ++
     " || exec " ++ march_bin ++ " repl"
-  match Authority.must(Process.run("sh", ["-c", shell])) do
+  match Authority.must(Process.run_inherit("sh", ["-c", shell])) do
     Err(msg) -> Authority.must(println("  Error starting REPL: " ++ msg))
     Ok(_)    -> ()
   end

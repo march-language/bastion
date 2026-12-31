@@ -162,13 +162,13 @@ fn build() : Result((), String) do
     with Ok(esbuild) <- find_esbuild(),
          Ok(cmd)     <- esbuild_cmd(esbuild, root, "--sourcemap") do
       println("--> forge assets build\n    " ++ cmd)
-      match Authority.must(Process.run("sh", ["-c", cmd])) do
-      Ok(r) ->
-        if Process.exit_code(r) == 0 do
+      match Authority.must(Process.run_inherit("sh", ["-c", cmd])) do
+      Ok(code) ->
+        if code == 0 do
           println("--> assets built successfully.")
           Ok(())
         else
-          Err("esbuild failed:\n" ++ Process.stderr(r))
+          Err("esbuild failed")
         end
       Err(e) -> Err("esbuild failed: " ++ e)
       end
@@ -188,15 +188,15 @@ fn deploy() do
     with Ok(esbuild) <- find_esbuild(),
          Ok(cmd)     <- esbuild_cmd(esbuild, root, "--minify --sourcemap=external") do
       println("--> forge assets deploy\n    " ++ cmd)
-      match Authority.must(Process.run("sh", ["-c", cmd])) do
-      Ok(r) ->
-        if Process.exit_code(r) == 0 do
+      match Authority.must(Process.run_inherit("sh", ["-c", cmd])) do
+      Ok(code) ->
+        if code == 0 do
           println("--> bundling complete, fingerprinting...")
           digest_assets(root)
           println("--> assets deployed successfully.")
           Ok(())
         else
-          Err("esbuild failed:\n" ++ Process.stderr(r))
+          Err("esbuild failed")
         end
       Err(e) -> Err("esbuild failed: " ++ e)
       end
@@ -216,7 +216,7 @@ fn watch() do
     with Ok(esbuild) <- find_esbuild(),
          Ok(cmd)     <- esbuild_cmd(esbuild, root, "--sourcemap --watch") do
       println("--> forge assets watch (press Ctrl+C to stop)\n    " ++ cmd)
-      match Authority.must(Process.run("sh", ["-c", cmd])) do
+      match Authority.must(Process.run_inherit("sh", ["-c", cmd])) do
       Ok(_) -> Ok(())
       Err(e) -> Err("esbuild failed: " ++ e)
       end
@@ -237,15 +237,19 @@ fn main() needs IO.Console, IO.FileRead, IO.FileWrite, IO.Process do
     Authority.must(println("  watch   — rebuild on file changes"))
   end
   Cons(cmd, _) ->
-    let _ = match do
+    let result = match do
       cmd == "build" -> build()
       cmd == "deploy" -> deploy()
       cmd == "watch" -> watch()
       _ ->
-        println("Unknown assets command: " ++ cmd)
         Err("unknown command: " ++ cmd)
     end
-    ()
+    match result do
+    Ok(_)    -> ()
+    Err(msg) ->
+      println("Error: " ++ msg)
+      Authority.must(Process.exit(1))
+    end
   end
 end
 
