@@ -12,7 +12,7 @@ mod TestRouteSource do
   pfn src(lines : List(String)) : String do String.join(lines, "\n") end
 
   describe "routes" do
-    test "reads the router of a new app" do
+    test "reads GET, POST and explicit HEAD routes from an app module" do
       assert found([src([
         "mod Hello do",
         "  import Router",
@@ -20,13 +20,14 @@ mod TestRouteSource do
         "    Router.new()",
         "    |> Router.action(:get, \"/\",      fn conn -> PageController.home(conn))",
         "    |> Router.get(\"/health\", fn conn -> health(conn))",
+        "    |> Router.head(\"/health\", head_health)",
         "    |> Router.post(\"/notes/:id\", save)",
         "  end",
         "  fn main() do",
         "    let plug = Router.to_plug(build_router())",
         "  end",
         "end"])], [])
-        == ["GET / PageController.home", "GET /health health", "POST /notes/:id save"]
+        == ["GET / PageController.home", "GET /health health", "HEAD /health head_health", "POST /notes/:id save"]
     end
 
     test "reads calls without a pipe, and handlers on several lines" do
