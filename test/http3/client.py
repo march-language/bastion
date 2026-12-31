@@ -49,10 +49,23 @@ def curl(version, method, path, headers, body):
         return int(lines[0].split()[1]), out, b"" if method == "HEAD" else run.stdout
 
 
+class Client(H3Connection):
+    """aioquic 1.10 closes the connection when a HEAD answer has a Content-Length,
+    because no body follows it. RFC 9110 section 8.6 allows one: it is the length
+    of the GET answer. So that check is left out for HEAD, and only for HEAD."""
+    def __init__(self, quic):
+        super().__init__(quic)
+        self.heads = set()
+
+    def _check_content_length(self, stream):
+        if stream.stream_id not in self.heads:
+            super()._check_content_length(stream)
+
+
 class H3(QuicConnectionProtocol):
     def __init__(self, *a, **k):
         super().__init__(*a, **k)
-        self.h3, self.waiting = H3Connection(self._quic), {}
+        self.h3, self.waiting = Client(self._quic), {}
 
     def quic_event_received(self, event):
         for e in self.h3.handle_event(event):
@@ -69,6 +82,8 @@ class H3(QuicConnectionProtocol):
         sid = self._quic.get_next_available_stream_id()
         fut = asyncio.get_running_loop().create_future()
         self.waiting[sid] = (fut, [{}, bytearray()])
+        if method == "HEAD":
+            self.h3.heads.add(sid)
         self.h3.send_headers(sid, [(b":method", method.encode()), (b":scheme", b"https"),
                                    (b":authority", f"localhost:{port}".encode()), (b":path", path.encode()),
                                    *((k.lower().encode(), v.encode()) for k, v in headers)], body is None)

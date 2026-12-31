@@ -248,6 +248,7 @@ mod Static do
           |> HttpServer.put_resp_header("content-type", mime_type(file_path))
           |> put_validators(etag, file_path, varies)
           |> put_coding(coding)
+          |> put_head_length(contents)
           |> HttpServer.send_resp(200, contents)
         end
       end
@@ -275,6 +276,14 @@ mod Static do
     Some(c) -> HttpServer.put_resp_header(conn, "content-encoding", c)
     None    -> conn
     end
+  end
+
+  -- The server omits Content-Length on HEAD unless the handler sets it. Here
+  -- the length of the matching GET is known.
+  pfn put_head_length(conn : Conn, contents : String) : Conn do
+    if HttpServer.method(conn) == :head do
+      HttpServer.put_resp_header(conn, "content-length", String.from_int(String.byte_size(contents)))
+    else conn end
   end
 
   pfn etag_suffix(coding : Option(String)) : String do

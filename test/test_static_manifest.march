@@ -42,6 +42,16 @@ mod TestStaticManifest do
       assert (HttpServer.resp_body(fetch(root, Static.path_in(root, "app.js"))) == "go()")
     end
 
+    -- The server sends no body for HEAD, and no length unless the plug sets it.
+    test "gives HEAD the length of the GET body, and leaves GET's to the server" do
+      let root = deployed("head")
+      let url = Static.path_in(root, "app.css")
+      let plug = Static.serve(root)
+      let head = plug(HttpServer.test_conn(:head, url, [], ""))
+      assert (HttpServer.get_resp_header(head, "content-length") == Some("6"))
+      assert (HttpServer.get_resp_header(fetch(root, url), "content-length") == None)
+    end
+
     -- esbuild keeps js/ and css/ apart when it is given both entry points.
     test "digests files in subdirectories, listed by relative path" do
       let project_root = project("nested")
