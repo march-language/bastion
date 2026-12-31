@@ -312,7 +312,8 @@ mod IslandAssets do
     Ok(Ok(result)) ->
       if !Process.ok(result) do
         -- Log to stderr but don't crash the server — serve 404 instead.
-        let _ = Process.run("sh", ["-c", "echo '[bastion/islands] WASM compile failed: " ++ Process.stderr(result) ++ "' >&2"])
+        let _ = Process.run_inherit("sh", ["-c", "printf '%s\\n' \"$1\" >&2", "sh",
+          "[bastion/islands] WASM compile failed: " ++ Process.stderr(result)])
         ()
       else () end
     _ -> ()

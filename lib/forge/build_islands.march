@@ -131,7 +131,11 @@ pfn compile_to_wasm(source_path, out_path) do
   let args = ["-u", "MARCH_LIB_PATH", "march", "--compile", "--opt", "2", "--target", "wasm32-unknown-unknown", source_path, "-o", out_path]
   match Authority.must(Process.run("env", args)) do
   Ok(result) ->
-    if Process.ok(result) do Ok(out_path)
+    if Process.ok(result) do
+      -- The compiler's warnings.
+      let notes = String.trim(Process.stderr(result))
+      if String.is_empty(notes) do () else Authority.must(println(notes)) end
+      Ok(out_path)
     else
       let code = int_to_string(Process.exit_code(result))
       Err("WASM compiler exited with status " ++ code ++ "\n" ++ Process.stderr(result))
