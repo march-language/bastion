@@ -68,9 +68,9 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-DEPOT_LIB="${DEPOT_LIB:-$(find "$HOME"/.march/cas/deps/depot/[0-9]*/lib -maxdepth 0 -type d 2>/dev/null | sort -V | tail -1 || true)}"
+. "$here/depot_lib.sh"
 dirs="$(find "$root/lib" -type d | tr '\n' ':')"
-[ -n "$DEPOT_LIB" ] && dirs="$dirs$(find "$DEPOT_LIB" -type d | tr '\n' ':')"
+dirs="$dirs$(find "$DEPOT_LIB" -type d | tr '\n' ':')"
 
 echo "=== Compiling panic_server ($MARCH_BIN) ==="
 if ! MARCH_LIB_PATH="$dirs" "$MARCH_BIN" --compile -o "$bin" "$here/ws_panic/panic_server.march" > "$tmp/build.log" 2>&1; then

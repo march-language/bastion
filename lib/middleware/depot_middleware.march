@@ -49,8 +49,28 @@ mod Depot.Middleware do
     Authority.must(Vault.open(conn_table_name))
   end
 
-  pfn pool_vault() : Vault(Pid(PoolState)) do
-    Authority.must(Vault.open(pool_table_name))
+  doc """
+  Open the Vault table `name` for keeping a Depot pool, so that code far from
+  where the pool starts can find it.
+
+      Vault.set(Depot.Middleware.pool_table("my_app:db_pool"), "db", pool)
+
+  Use this and not `Vault.open`: a table needs the type of what it holds, and
+  the type of a pool's pid is a long record that changes with Depot.
+  """
+  -- The state of Depot's pool actor, field by field. It holds reply channels,
+  -- which a named type can't, so Depot has no shorter name for it. If this
+  -- stops matching Depot, new apps don't compile (ci/check_new_app.sh).
+  fn pool_table(name : String) : (Vault(Pid({ closed : Bool, config : Option(PoolConfig), id : Int, next_wait_id : Int,
+                                             slots : Int, table : Option(Vault(PoolSlot)), total : Int,
+                                             waiters : List(Int), waiting : Int,
+                                             waiting_owed : List((Int, Result(DbConn, String))),
+                                             waiting_replies : LinearMap(Int, Reply(Result(DbConn, String))) })) needs IO) do
+    Authority.must(Vault.open(name))
+  end
+
+  pfn pool_vault() do
+    pool_table(pool_table_name)
   end
 
   -- ── Middleware ─────────────────────────────────────────────────────────────

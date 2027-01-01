@@ -1,6 +1,6 @@
 # Bastion: Dev MCP Server
 
-**Status**: `forge bastion.mcp` and `forge bastion.audit` are implemented (phases 0 to 3). Query recording is a proposal | **Part of**: [Bastion Design Spec](README.md)
+**Status**: `forge bastion.mcp` and `forge bastion.audit` are implemented (phases 0 to 4) | **Part of**: [Bastion Design Spec](README.md)
 
 An MCP server that runs next to `forge bastion.server` and tells a coding agent (or a
 developer's editor) what the running app is doing: did the last edit compile, which routes
@@ -334,10 +334,8 @@ A guide. An app turns it on with a `.mcp.json`:
 `audit` tool calls it.
 
 **Phase 4: queries (done).** Gap 6 in Depot, then `queries`, `explain` and the audit's `repeated-query`.
-Until Bastion depends on Depot 0.10.0, they see inserts, updates and deletes only.
-
-That upgrade needs one more change. Depot 0.10.0 also changes the type of a pool's pid, so the
-`Pid(PoolState)` in the scaffold's `application.march` and `repo.march` no longer compiles.
+Bastion depends on Depot 0.10.0, so they see reads too. Depot 0.10.0 also made the type of a
+pool's pid a long record. Apps get it from `Depot.Middleware.pool_table` and don't spell it out.
 
 ---
 

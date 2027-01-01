@@ -26,9 +26,9 @@ status=0
 fail() { echo "FAIL $*"; status=1; }
 skip() { echo "SKIP $*"; [ "${H3_REQUIRE:-0}" = 1 ] && status=1; }
 
-DEPOT_LIB="${DEPOT_LIB:-$(find "$HOME"/.march/cas/deps/depot/[0-9]*/lib -maxdepth 0 -type d 2>/dev/null | sort -V | tail -1 || true)}"
+. "$here/depot_lib.sh"
 dirs="$(find "$root/lib" -type d | tr '\n' ':')"
-[ -n "$DEPOT_LIB" ] && dirs="$dirs$(find "$DEPOT_LIB" -type d | tr '\n' ':')"
+dirs="$dirs$(find "$DEPOT_LIB" -type d | tr '\n' ':')"
 compile() { MARCH_LIB_PATH="$dirs" "$MARCH_BIN" --compile -o "$tmp/$1" "$2" > "$tmp/$1.log" 2>&1; }
 
 echo "=== Compiling h3_server and h2_server ($MARCH_BIN) ==="
