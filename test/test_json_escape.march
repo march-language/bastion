@@ -3,6 +3,9 @@
 
 mod TestJsonEscape do
 
+-- Check.all reads the clock and environment variables.
+needs IO.Clock, IO.Process
+
 alias Bastion.JsonEscape as JsonEscape
 
 pfn reference(s : String) : String do
