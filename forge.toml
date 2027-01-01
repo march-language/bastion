@@ -114,4 +114,7 @@ doc     = "Start an interactive console with app context"
 ".march.html" = "bastion lower"
 
 [deps]
-depot = { registry = "forge", version = "0.9.1" }
+# Depot 0.10.0, which is not in the registry yet. Once it is, change this to
+# { registry = "forge", version = "0.10.0" }: a package with a git dependency
+# should not be published.
+depot = { git = "https://github.com/march-language/depot.git", rev = "f5e0cd408b010807e2b6f617d3c203a557b54687" }

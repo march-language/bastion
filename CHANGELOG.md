@@ -4,6 +4,19 @@ All notable changes to Bastion are listed here, newest first.
 
 ## Unreleased
 
+- **Depends on Depot 0.10.0,** which reports every query, reads included. So
+  `forge bastion.mcp` and `forge bastion.audit` now see `SELECT`s too. An app
+  that names Depot in its own `forge.toml` should move to 0.10.0 as well.
+- **Change `lib/<app>/repo.march` in an existing app.** The type of a pool's pid
+  changed in Depot, so an app that says `Pid(PoolState)` no longer compiles. Make
+  `pool_table` call the new `Depot.Middleware.pool_table`, and leave out its
+  return type:
+
+  ```march
+  fn pool_table() do
+    Depot.Middleware.pool_table("my_app:db_pool")
+  end
+  ```
 - **`forge bastion.*` commands keep showing a program's output with newer March versions,**
   where `Process.run` captures errors in the interpreter too. `forge bastion.server`
   would have shown nothing from your app. Its output now goes to stdout, not stderr.
@@ -43,8 +56,7 @@ All notable changes to Bastion are listed here, newest first.
   `.mcp.json` that starts it. In an existing app, copy the file from
   `guides/coding-agents.md`; your code doesn't change.
 - **It also shows the database queries of each request,** and marks repeated, slow
-  and failed ones. Reads need Depot 0.10.0; with an older version only inserts,
-  updates and deletes show. For query plans in an existing app, call
+  and failed ones. For query plans in an existing app, call
   `Bastion.DevQueries.explain_with` where the pool starts.
 - **`forge bastion.audit` looks for common mistakes:** no CSRF protection, no
   security headers, logins without a rate limit, weak cookies, forms without a

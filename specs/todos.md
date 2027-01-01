@@ -95,7 +95,8 @@ Specced and queued. Roughly priority order within each group.
 - [x] **Dev MCP server** — `forge bastion.mcp` ([dev-mcp.md](dev-mcp.md), phases 0 to 2)
 - [x] **`forge bastion.audit` and the `audit` tool** ([dev-mcp.md](dev-mcp.md), phase 3)
 - [x] Query recording, and the `queries` and `explain` tools ([dev-mcp.md](dev-mcp.md), phase 4)
-- [ ] Move to Depot 0.10.0, so that the query tools see reads. The scaffold's `Pid(PoolState)` must change with it
+- [x] Move to Depot 0.10.0, so that the query tools see reads
+- [ ] Depend on Depot 0.10.0 from the registry once it is published. `forge.toml` names a commit until then
 - [ ] Embedded asset size limits — determine threshold for `--embed-assets` ([open-questions.md](open-questions.md) §8)
 
 ### Generators

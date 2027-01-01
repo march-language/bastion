@@ -74,8 +74,6 @@ GET /posts: 21 queries, 14 of 32 ms
 
 A query is marked as repeated if it ran 5 or more times in one request, and as slow if it took 100 ms or more.
 
-> **Reads need Depot 0.10.0 or newer.** Older versions report only inserts, updates and deletes.
-
 If two requests run at the same time, Bastion can't tell whose query is whose. It then says that some of them may belong to the other request.
 
 `explain` asks the database for its plan and doesn't run the query. It has to borrow a connection from your app. In a new app, `application.march` allows that:
