@@ -1,0 +1,70 @@
+
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+    <meta charset="utf-8">
+    <title>Getting started · Bastion</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Install March and Bastion, run a new app, and add your first page.">
+    <meta property="og:title" content="Getting started · Bastion">
+    <meta property="og:description" content="Install March and Bastion, run a new app, and add your first page.">
+    <meta property="og:type" content="website">
+    <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="../site.css">
+    <script src="../theme.js"></script>
+    </head>
+    <body class="docs">
+    <a class="skip" href="#main">Skip to content</a>
+    
+    
+    <header class="top">
+      <a class="brand" href="../index.html"><img src="../favicon.svg" alt="" width="30" height="30">Bastion</a>
+      <a href="../docs/index.html">Docs</a>
+      <a href="https://github.com/march-language/bastion">GitHub</a>
+      <button class="icon" id="theme" type="button" aria-label="Switch between light and dark"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg></button>
+      
+    <button class="icon only-small" type="button" data-search aria-label="Search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg></button>
+    <button class="icon only-small" type="button" id="menu" aria-label="Contents" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+    
+    </header>
+    
+    <div class="shell">
+    
+    <nav class="side" aria-label="Documentation">
+    <button class="find" type="button" data-search>Search <kbd>Ctrl K</kbd></button>
+    <h2>Start here</h2><a href="./index.html">Overview</a><a href="./getting-started.html" aria-current="page">Getting started</a><a href="./march-for-web-developers.html">March for web developers</a><a href="./project-structure.html">Project structure</a><a href="./coming-from-phoenix.html">Coming from Phoenix</a><h2>Guides</h2><a href="./request-lifecycle.html">Request lifecycle</a><a href="./routing.html">Routing</a><a href="./controllers.html">Controllers</a><a href="./templates.html">Templates</a><a href="./forms.html">Forms</a><a href="./islands.html">Islands</a><a href="./https.html">HTTPS and HTTP/3</a><a href="./audit.html">Audit your app</a><a href="./coding-agents.html">Coding agents</a><h2>Reference</h2><a href="./commands.html">Commands</a><a href="./status.html">What works today</a><a href="./performance.html">Performance</a>
+    </nav>
+    
+    <div class="page">
+    <main class="prose" id="main">
+    <h1 id="getting-started">Getting started</h1><p>By the end of this page you&#39;ll have a Bastion app running on your machine, with a page you added yourself. You don&#39;t need to know March yet: each guide explains the parts it uses.</p><h2 id="install-march">Install March</h2><p>Bastion apps are written in <a href="https://march-lang.org" rel="noopener noreferrer">March</a>, a statically typed language. You need two of its tools: <code>march</code>, the compiler, and <code>forge</code>, which creates, builds and runs projects.</p><blockquote><p><strong>You need a very recent March.</strong> The current stable release, 0.10.0, is too old for the current Bastion, and so is the nightly from 21 December 2026. Use a nightly dated 29 December 2026 or later. If the installer gives you an older one, a new enough nightly hasn&#39;t been published yet.</p></blockquote><pre><code class="language-sh">curl -fsSL https://raw.githubusercontent.com/march-language/march/main/install.sh | MARCH_VERSION=nightly sh
+march --version</code></pre><p>The installer prints a line to add to your <code>PATH</code>. You also need <code>clang</code> to run tests. On macOS, <code>xcode-select --install</code> provides it; on Debian or Ubuntu, install the <code>clang</code> and <code>llvm</code> packages.</p><h2 id="install-bastions-commands">Install Bastion&#39;s commands</h2><p>This adds the <code>forge bastion.*</code> commands:</p><pre><code class="language-sh">forge install bastion@https://github.com/march-language/bastion.git</code></pre><h2 id="create-an-app">Create an app</h2><pre><code class="language-sh">forge bastion.new hello
+cd hello
+forge deps</code></pre><p>The first command writes a complete project. <code>forge deps</code> downloads the libraries it uses.</p><h2 id="run-it">Run it</h2><pre><code class="language-sh">forge bastion.server</code></pre><p>Your app is ready when you see this line. Compiler hints about the libraries may appear around it; you can ignore them.</p><pre><code class="language-text">Hello listening on http://localhost:4000</code></pre><p>Open <a href="http://localhost:4000" rel="noopener noreferrer">http://localhost:4000</a>. Try the counter: each click goes to your server, which sends back the updated HTML.</p><p>Leave this running while you work. It restarts your app each time you save a file.</p><h2 id="add-a-page">Add a page</h2><p>A page needs two things: a function that builds it, and a route that points a URL at that function.</p><p>Open <code>lib/page_controller.march</code> and add this function below <code>about</code>:</p><pre><code class="language-march">fn greet(conn : Conn) : Controller.ActionResult do
+  let html = layout(&quot;Greeting&quot;, ~H&quot;&quot;&quot;
+    &lt;h1&gt;Hello from March&lt;/h1&gt;
+  &quot;&quot;&quot;)
+  Controller.ActionOk(Response.html(conn, 200, html))
+end</code></pre><blockquote><p><strong>March note:</strong> <code>fn</code> defines a function. <code>conn : Conn</code> is a parameter and its type, and the type after the last <code>:</code> is what the function returns. There is no <code>return</code>: a function&#39;s value is its last expression. See <a href="https://march-lang.org/docs/tour/" rel="noopener noreferrer">Functions</a> in the March tour.</p></blockquote><p><code>conn</code> holds the request and the response being built. <code>layout</code> wraps your HTML in the page shell the app already uses.</p><p>Now open <code>lib/hello/router.march</code> and add the <code>/greet</code> route to <code>build</code>:</p><pre><code class="language-march">fn build() : Router do
+  Router.new()
+  |&gt; Router.action(:get, &quot;/&quot;,      fn conn -&gt; PageController.home(conn))
+  |&gt; Router.action(:get, &quot;/about&quot;, fn conn -&gt; PageController.about(conn))
+  |&gt; Router.action(:get, &quot;/greet&quot;, fn conn -&gt; PageController.greet(conn))
+  |&gt; Router.get(&quot;/health&quot;, fn conn -&gt; health(conn))
+end</code></pre><blockquote><p><strong>March note:</strong> code lives in modules, written <code>mod Name do ... end</code>. <code>PageController.greet</code> means the <code>greet</code> function in the <code>PageController</code> module. <code>pfn</code> defines a function that only its own module can call.</p></blockquote><p>Save both files. The server prints <code>Change detected, restarting...</code>, and after some seconds the &quot;listening&quot; line again. Then open <a href="http://localhost:4000/greet" rel="noopener noreferrer">http://localhost:4000/greet</a>. The browser doesn&#39;t refresh by itself, so reload the page after later edits.</p><p>If you made a mistake, the server prints the error and waits. Fix it and save, and it tries again. Press Ctrl+C to stop.</p><h2 id="check-your-work">Check your work</h2><p>In a second terminal, in the same folder:</p><pre><code class="language-sh">forge check   # look for type errors, in a few seconds
+forge test    # run the tests in test/</code></pre><p>Run <code>forge check</code> after each edit. It finds most mistakes before you open a browser.</p><h2 id="if-something-goes-wrong">If something goes wrong</h2><p><strong>The port is already in use.</strong> The app may print its &quot;listening&quot; line first, then stops with:</p><pre><code class="language-text">Fatal error: exception Unix.Unix_error(Unix.EADDRINUSE, &quot;bind&quot;, &quot;&quot;)</code></pre><p>Another program is using port 4000, often an earlier copy of your app. Stop it, or choose another port: <code>forge bastion.server 4001</code>.</p><p><strong>There is no C compiler.</strong> <code>forge test</code> stops with:</p><pre><code class="language-text">march: clang failed (exit 127)</code></pre><p>Install <code>clang</code> as described above.</p><p><strong>March can&#39;t find something inside Bastion itself.</strong> Errors such as <code></code>Module <code>HttpServer</code> does not export <code>http2</code> <code></code> mean your March is too old. Install a newer nightly.</p><h2 id="next">Next</h2><ul><li><p>New to March? Read <a href="march-for-web-developers.html">March for web developers</a>.</p></li><li><p>Want to know what was generated? Read <a href="project-structure.html">Project structure</a>.</p></li></ul>
+    <p class="edit"><a href="https://github.com/march-language/bastion/edit/main/guides/getting-started.md">Edit this page on GitHub</a></p>
+    <nav class="turn" aria-label="Previous and next pages"><a href="./index.html"><small>Previous</small>Overview</a><a href="./march-for-web-developers.html"><small>Next</small>March for web developers</a></nav>
+    </main>
+    <nav class="toc" aria-label="On this page"></nav>
+    </div>
+    </div>
+    <dialog aria-label="Search the documentation">
+      <input id="search" type="search" placeholder="Search the documentation" autocomplete="off" aria-label="Search">
+      <div class="results" aria-live="polite"></div>
+    </dialog>
+    
+    <script type="module" src="../site.js"></script>
+    </body>
+    </html>
+    

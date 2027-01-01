@@ -1,0 +1,87 @@
+
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+    <meta charset="utf-8">
+    <title>March for web developers · Bastion</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Just enough of the March language to read and write Bastion apps.">
+    <meta property="og:title" content="March for web developers · Bastion">
+    <meta property="og:description" content="Just enough of the March language to read and write Bastion apps.">
+    <meta property="og:type" content="website">
+    <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="../site.css">
+    <script src="../theme.js"></script>
+    </head>
+    <body class="docs">
+    <a class="skip" href="#main">Skip to content</a>
+    
+    
+    <header class="top">
+      <a class="brand" href="../index.html"><img src="../favicon.svg" alt="" width="30" height="30">Bastion</a>
+      <a href="../docs/index.html">Docs</a>
+      <a href="https://github.com/march-language/bastion">GitHub</a>
+      <button class="icon" id="theme" type="button" aria-label="Switch between light and dark"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg></button>
+      
+    <button class="icon only-small" type="button" data-search aria-label="Search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg></button>
+    <button class="icon only-small" type="button" id="menu" aria-label="Contents" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+    
+    </header>
+    
+    <div class="shell">
+    
+    <nav class="side" aria-label="Documentation">
+    <button class="find" type="button" data-search>Search <kbd>Ctrl K</kbd></button>
+    <h2>Start here</h2><a href="./index.html">Overview</a><a href="./getting-started.html">Getting started</a><a href="./march-for-web-developers.html" aria-current="page">March for web developers</a><a href="./project-structure.html">Project structure</a><a href="./coming-from-phoenix.html">Coming from Phoenix</a><h2>Guides</h2><a href="./request-lifecycle.html">Request lifecycle</a><a href="./routing.html">Routing</a><a href="./controllers.html">Controllers</a><a href="./templates.html">Templates</a><a href="./forms.html">Forms</a><a href="./islands.html">Islands</a><a href="./https.html">HTTPS and HTTP/3</a><a href="./audit.html">Audit your app</a><a href="./coding-agents.html">Coding agents</a><h2>Reference</h2><a href="./commands.html">Commands</a><a href="./status.html">What works today</a><a href="./performance.html">Performance</a>
+    </nav>
+    
+    <div class="page">
+    <main class="prose" id="main">
+    <h1 id="march-for-web-developers">March for web developers</h1><p>This page covers the March you&#39;ll meet in the other guides. If you&#39;ve written JavaScript, Python or Ruby, most of it will look familiar. For the full language, see the <a href="https://march-lang.org/docs/tour/" rel="noopener noreferrer">March tour</a>.</p><p>All the code here belongs to one module:</p><pre><code class="language-march">mod Primer do</code></pre><p>A module groups functions and types, and ends with a matching <code>end</code>. The file name is the module name in lower case with underscores: <code>Primer</code> lives in <code>primer.march</code>, and <code>PageController</code> in <code>page_controller.march</code>.</p><h2 id="functions">Functions</h2><pre><code class="language-march">fn greeting(name : String) : String do
+  &quot;Hello, &quot; ++ shout(name)
+end
+
+pfn shout(text : String) : String do
+  String.to_uppercase(text) ++ &quot;!&quot;
+end</code></pre><ul><li><p><code>fn</code> is public. <code>pfn</code> is private to the module.</p></li><li><p>The last expression is the result. There is no <code>return</code>.</p></li><li><p><code>++</code> joins strings.</p></li></ul><p><code>Primer.greeting(&quot;Ada&quot;)</code> gives <code>&quot;Hello, ADA!&quot;</code>.</p><h2 id="records-names-and-if">Records, names and <code>if</code></h2><p>A record is a set of named fields:</p><pre><code class="language-march">type Message = { author : String, body : String }</code></pre><pre><code class="language-march">fn summary(message : Message) : String do
+  let length = String.byte_size(message.body)
+  let size = if length &gt; 20 do &quot;long&quot; else &quot;short&quot; end
+  message.author ++ &quot; wrote a ${size} message&quot;
+end</code></pre><ul><li><p><code>let</code> names a value.</p></li><li><p><code>if</code> is an expression, so it gives back a value you can name. Always write the <code>else</code>.</p></li><li><p><code>${size}</code> inserts a value into a string.</p></li></ul><p>Values don&#39;t change once they&#39;re made. To &quot;edit&quot; a record, you make a copy with some fields replaced:</p><pre><code class="language-march">fn edit(message : Message, body : String) : Message do
+  { message with body: body }
+end</code></pre><p>The original message is untouched.</p><h2 id="types-with-alternatives-and-match">Types with alternatives, and <code>match</code></h2><p>A type can list the forms a value may take. Some forms carry data:</p><pre><code class="language-march">type Status = Draft | Published | Scheduled(String)</code></pre><p><code>match</code> picks a branch by form, and takes out the data:</p><pre><code class="language-march">fn label(status : Status) : String do
+  match status do
+  Draft           -&gt; &quot;Not published yet&quot;
+  Published       -&gt; &quot;Live&quot;
+  Scheduled(date) -&gt; &quot;Goes live on &quot; ++ date
+  end
+end</code></pre><p>You&#39;ll use <code>match</code> constantly. It replaces <code>switch</code>, and most null checks too.</p><h2 id="missing-values-option">Missing values: <code>Option</code></h2><p>March has no <code>null</code>. A value that might be missing is an <code>Option</code>: either <code>Some(value)</code> or <code>None</code>.</p><pre><code class="language-march">fn find_by(messages : List(Message), author : String) : Option(Message) do
+  match List.filter(messages, fn m -&gt; m.author == author) do
+  Nil            -&gt; None
+  Cons(first, _) -&gt; Some(first)
+  end
+end</code></pre><p>Callers have to <code>match</code> on the result to get the message, so they can&#39;t forget the missing case.</p><p>Two more things appear here:</p><ul><li><p><code>fn m -&gt; m.author == author</code> is a function without a name, like JavaScript&#39;s <code>m =&gt; m.author === author</code>.</p></li><li><p>A list is either empty (<code>Nil</code>) or a first item and the rest (<code>Cons(first, rest)</code>). <code>_</code> means &quot;I don&#39;t need this part&quot;. You can write lists as <code>[1, 2, 3]</code>.</p></li></ul><h2 id="things-that-can-fail-result">Things that can fail: <code>Result</code></h2><p>March code reports ordinary failures by returning a <code>Result</code>: <code>Ok(value)</code> or <code>Err(reason)</code>.</p><pre><code class="language-march">fn page_number(raw : String) : Result(Int, String) do
+  match string_to_int(raw) do
+  Some(n) -&gt; if n &gt; 0 do Ok(n) else Err(&quot;page must be positive&quot;) end
+  None    -&gt; Err(&quot;page must be a number&quot;)
+  end
+end</code></pre><p><code>Result(Int, String)</code> means &quot;an <code>Int</code> if it worked, a <code>String</code> if it didn&#39;t&quot;.</p><h2 id="pipes">Pipes</h2><p><code>|&gt;</code> passes the value on its left as the first argument of the function on its right:</p><pre><code class="language-march">fn authors(messages : List(Message)) : String do
+  messages
+  |&gt; List.map(fn m -&gt; m.author)
+  |&gt; String.join(&quot;, &quot;)
+end</code></pre><p>Read it top to bottom: take the messages, get each author, join them with commas. Bastion uses pipes to build routers and responses.</p><h2 id="atoms">Atoms</h2><p>A word starting with a colon, such as <code>:get</code>, is an atom: a constant that is just its own name. Bastion uses atoms for HTTP methods.</p><h2 id="permissions-needs">Permissions: <code>needs</code></h2><p>Near the top of many modules you&#39;ll see lines such as <code>needs IO.NetListen</code> or <code>needs IO.FileRead</code>. March tracks which modules can touch the outside world. A module that sends responses, reads files or generates random values should say so. The generated files and the examples in these guides already have the lines they need, so start from the closest one.</p><h2 id="next">Next</h2><p><a href="project-structure.html">Project structure</a> shows where all this goes in an app.</p>
+    <p class="edit"><a href="https://github.com/march-language/bastion/edit/main/guides/march-for-web-developers.md">Edit this page on GitHub</a></p>
+    <nav class="turn" aria-label="Previous and next pages"><a href="./getting-started.html"><small>Previous</small>Getting started</a><a href="./project-structure.html"><small>Next</small>Project structure</a></nav>
+    </main>
+    <nav class="toc" aria-label="On this page"></nav>
+    </div>
+    </div>
+    <dialog aria-label="Search the documentation">
+      <input id="search" type="search" placeholder="Search the documentation" autocomplete="off" aria-label="Search">
+      <div class="results" aria-live="polite"></div>
+    </dialog>
+    
+    <script type="module" src="../site.js"></script>
+    </body>
+    </html>
+    

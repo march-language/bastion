@@ -1,0 +1,77 @@
+
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+    <meta charset="utf-8">
+    <title>Project structure · Bastion</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="What each file in a new Bastion app is for, and which ones you&#39;ll edit.">
+    <meta property="og:title" content="Project structure · Bastion">
+    <meta property="og:description" content="What each file in a new Bastion app is for, and which ones you&#39;ll edit.">
+    <meta property="og:type" content="website">
+    <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="../site.css">
+    <script src="../theme.js"></script>
+    </head>
+    <body class="docs">
+    <a class="skip" href="#main">Skip to content</a>
+    
+    
+    <header class="top">
+      <a class="brand" href="../index.html"><img src="../favicon.svg" alt="" width="30" height="30">Bastion</a>
+      <a href="../docs/index.html">Docs</a>
+      <a href="https://github.com/march-language/bastion">GitHub</a>
+      <button class="icon" id="theme" type="button" aria-label="Switch between light and dark"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg></button>
+      
+    <button class="icon only-small" type="button" data-search aria-label="Search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg></button>
+    <button class="icon only-small" type="button" id="menu" aria-label="Contents" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+    
+    </header>
+    
+    <div class="shell">
+    
+    <nav class="side" aria-label="Documentation">
+    <button class="find" type="button" data-search>Search <kbd>Ctrl K</kbd></button>
+    <h2>Start here</h2><a href="./index.html">Overview</a><a href="./getting-started.html">Getting started</a><a href="./march-for-web-developers.html">March for web developers</a><a href="./project-structure.html" aria-current="page">Project structure</a><a href="./coming-from-phoenix.html">Coming from Phoenix</a><h2>Guides</h2><a href="./request-lifecycle.html">Request lifecycle</a><a href="./routing.html">Routing</a><a href="./controllers.html">Controllers</a><a href="./templates.html">Templates</a><a href="./forms.html">Forms</a><a href="./islands.html">Islands</a><a href="./https.html">HTTPS and HTTP/3</a><a href="./audit.html">Audit your app</a><a href="./coding-agents.html">Coding agents</a><h2>Reference</h2><a href="./commands.html">Commands</a><a href="./status.html">What works today</a><a href="./performance.html">Performance</a>
+    </nav>
+    
+    <div class="page">
+    <main class="prose" id="main">
+    <h1 id="project-structure">Project structure</h1><p><code>forge bastion.new hello</code> writes a small app with everything in place. You&#39;ll spend most of your time in <code>lib/</code>.</p><pre><code class="language-text">hello/
+├── lib/
+│   ├── hello.march              starts the server
+│   ├── page_controller.march    builds the Home and About pages
+│   ├── counter.march            the interactive counter
+│   └── hello/
+│       ├── router.march         registers the routes
+│       ├── application.march    starts the database pool (not used yet)
+│       └── repo.march           database access (not used yet)
+├── config/
+│   ├── config.march             picks the settings for the environment
+│   ├── dev.march
+│   ├── test.march
+│   └── prod.march
+├── priv/
+│   ├── static/                  files served as they are: CSS, JS, images
+│   └── depot/migrations/        database changes
+├── islands/                     components that run in the browser
+├── test/hello_test.march
+├── forge.toml                   the app&#39;s name and the libraries it uses
+├── AGENTS.md                    commands and common mistakes, for coding agents
+├── .mcp.json                    lets a coding agent see the running app
+└── .env.example                 variables you can set in production</code></pre><h2 id="the-files-youll-edit-first">The files you&#39;ll edit first</h2><p><strong><code>lib/hello.march</code></strong> is where the app starts. The router in <code>lib/hello/router.march</code> lists the routes, and <code>main</code> starts the server. In between, <code>main</code> passes each request through a few steps: security headers, the counter&#39;s connection, static files, request IDs, logging and form protection, then your routes. <a href="request-lifecycle.html">Request lifecycle</a> explains how that works.</p><p><strong><code>lib/page_controller.march</code></strong> holds the functions that build pages, and the <code>layout</code> they share. As the app grows, add a controller for each area, such as <code>message_controller.march</code>.</p><p><strong><code>priv/static/</code></strong> is public. <code>priv/static/css/app.css</code> is served at <code>/css/app.css</code>. Never put anything private in it.</p><blockquote><p><strong>March note:</strong> a module can use another module by importing it: <code>import PageController</code> finds <code>page_controller.march</code> in any folder under <code>lib/</code>. Keep file names unique across <code>lib/</code>, even in different folders.</p></blockquote><h2 id="settings">Settings</h2><p>The <code>MARCH_ENV</code> variable chooses the settings file:</p><table><thead><tr><th><code>MARCH_ENV</code></th><th>File</th><th>Port</th></tr></thead><tbody><tr><td>not set, or <code>dev</code></td><td><code>config/dev.march</code></td><td>the <code>PORT</code> variable, or 4000</td></tr><tr><td><code>test</code></td><td><code>config/test.march</code></td><td>4001</td></tr><tr><td><code>prod</code> or <code>production</code></td><td><code>config/prod.march</code></td><td>the <code>PORT</code> variable, or 4000</td></tr></tbody></table><p>Apart from the port, development settings are plain values in <code>dev.march</code>, so edit the file to change them. Read a setting with a function call, such as <code>Config.port()</code>.</p><p><code>secret_key_base</code> signs the session cookie. <code>dev.march</code> has a random one, made for your app. In production, set the <code>SECRET_KEY_BASE</code> variable to at least 64 random characters, for example from <code>openssl rand -hex 64</code>. Without it the app stops with an error when it starts, because anyone who guesses the secret can sign in as someone else.</p><h2 id="the-database-is-optional">The database is optional</h2><p>A new app doesn&#39;t connect to a database. <code>application.march</code>, <code>repo.march</code> and the <code>db_</code> settings are there for when you add one, and you can ignore them until then.</p><h2 id="next">Next</h2><p><a href="request-lifecycle.html">Request lifecycle</a> follows a request through the app.</p>
+    <p class="edit"><a href="https://github.com/march-language/bastion/edit/main/guides/project-structure.md">Edit this page on GitHub</a></p>
+    <nav class="turn" aria-label="Previous and next pages"><a href="./march-for-web-developers.html"><small>Previous</small>March for web developers</a><a href="./coming-from-phoenix.html"><small>Next</small>Coming from Phoenix</a></nav>
+    </main>
+    <nav class="toc" aria-label="On this page"></nav>
+    </div>
+    </div>
+    <dialog aria-label="Search the documentation">
+      <input id="search" type="search" placeholder="Search the documentation" autocomplete="off" aria-label="Search">
+      <div class="results" aria-live="polite"></div>
+    </dialog>
+    
+    <script type="module" src="../site.js"></script>
+    </body>
+    </html>
+    

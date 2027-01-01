@@ -1,0 +1,107 @@
+
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+    <meta charset="utf-8">
+    <title>Templates · Bastion</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Build HTML safely with the ~H sigil, from one line to a full page.">
+    <meta property="og:title" content="Templates · Bastion">
+    <meta property="og:description" content="Build HTML safely with the ~H sigil, from one line to a full page.">
+    <meta property="og:type" content="website">
+    <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="../site.css">
+    <script src="../theme.js"></script>
+    </head>
+    <body class="docs">
+    <a class="skip" href="#main">Skip to content</a>
+    
+    
+    <header class="top">
+      <a class="brand" href="../index.html"><img src="../favicon.svg" alt="" width="30" height="30">Bastion</a>
+      <a href="../docs/index.html">Docs</a>
+      <a href="https://github.com/march-language/bastion">GitHub</a>
+      <button class="icon" id="theme" type="button" aria-label="Switch between light and dark"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg></button>
+      
+    <button class="icon only-small" type="button" data-search aria-label="Search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg></button>
+    <button class="icon only-small" type="button" id="menu" aria-label="Contents" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+    
+    </header>
+    
+    <div class="shell">
+    
+    <nav class="side" aria-label="Documentation">
+    <button class="find" type="button" data-search>Search <kbd>Ctrl K</kbd></button>
+    <h2>Start here</h2><a href="./index.html">Overview</a><a href="./getting-started.html">Getting started</a><a href="./march-for-web-developers.html">March for web developers</a><a href="./project-structure.html">Project structure</a><a href="./coming-from-phoenix.html">Coming from Phoenix</a><h2>Guides</h2><a href="./request-lifecycle.html">Request lifecycle</a><a href="./routing.html">Routing</a><a href="./controllers.html">Controllers</a><a href="./templates.html" aria-current="page">Templates</a><a href="./forms.html">Forms</a><a href="./islands.html">Islands</a><a href="./https.html">HTTPS and HTTP/3</a><a href="./audit.html">Audit your app</a><a href="./coding-agents.html">Coding agents</a><h2>Reference</h2><a href="./commands.html">Commands</a><a href="./status.html">What works today</a><a href="./performance.html">Performance</a>
+    </nav>
+    
+    <div class="page">
+    <main class="prose" id="main">
+    <h1 id="templates">Templates</h1><p>You write HTML in Bastion with <code>~H</code>, right inside a March function. This page builds a list of messages; here is <a href="https://github.com/march-language/bastion/blob/main/guides/examples/templates/message_page.march" rel="noopener noreferrer">the full module</a>.</p><h2 id="one-line-of-html">One line of HTML</h2><pre><code class="language-march">fn greeting(name : String) : IOList do
+  ~H&quot;&lt;h1&gt;Hello, ${name}&lt;/h1&gt;&quot;
+end</code></pre><p><code>${name}</code> inserts a value. It&#39;s escaped automatically: if <code>name</code> is <code>&lt;b&gt;Ada&lt;/b&gt;</code>, visitors see those characters rather than bold text. That is what stops a message from running a script in someone else&#39;s browser.</p><blockquote><p><strong>March note:</strong> <code>~H</code> before a string is a <em>sigil</em>. It tells March to treat the string as HTML. The result is an <code>IOList</code>, which is March&#39;s type for text assembled from pieces.</p></blockquote><h2 id="several-lines">Several lines</h2><p>Use triple quotes for longer HTML. Fields work inside <code>${}</code>:</p><pre><code class="language-march">fn row(message : Message) : IOList do
+  ~H&quot;&quot;&quot;
+  &lt;li&gt;&lt;strong&gt;${message.author}&lt;/strong&gt; ${message.body}&lt;/li&gt;
+  &quot;&quot;&quot;
+end</code></pre><h2 id="lists">Lists</h2><p>There is no loop syntax to learn. Turn each item into HTML with <code>List.map</code>, join the pieces with <code>IOList.from_list</code>, and insert the result:</p><pre><code class="language-march">fn message_list(messages : List(Message)) : IOList do
+  let rows = IOList.from_list(List.map(messages, fn m -&gt; row(m)))
+  ~H&quot;&quot;&quot;
+  &lt;ul&gt;${rows}&lt;/ul&gt;
+  &quot;&quot;&quot;
+end</code></pre><h2 id="strings-are-escaped-html-isnt">Strings are escaped, HTML isn&#39;t</h2><p>Why wasn&#39;t <code>rows</code> escaped? Because of its type:</p><table><thead><tr><th>You insert</th><th>What happens</th></tr></thead><tbody><tr><td>a <code>String</code></td><td>escaped, because it could be anything</td></tr><tr><td>an <code>IOList</code> from <code>~H</code></td><td>inserted as HTML, because <code>~H</code> already made it safe</td></tr></tbody></table><p>So small templates fit inside bigger ones, and text from users stays text.</p><h2 id="conditions">Conditions</h2><p>Use an ordinary <code>if</code>:</p><pre><code class="language-march">fn body(messages : List(Message)) : IOList do
+  if List.is_empty(messages) do
+    ~H&quot;&lt;p&gt;No messages yet.&lt;/p&gt;&quot;
+  else
+    message_list(messages)
+  end
+end</code></pre><h2 id="layouts-and-components">Layouts and components</h2><p>A reusable piece of HTML is a function that returns an <code>IOList</code>. A layout is one that takes the page&#39;s content:</p><pre><code class="language-march">fn layout(title : String, content : IOList) : IOList do
+  ~H&quot;&quot;&quot;
+  &lt;!DOCTYPE html&gt;
+  &lt;html lang=&quot;en&quot;&gt;
+    &lt;head&gt;&lt;title&gt;${title}&lt;/title&gt;&lt;/head&gt;
+    &lt;body&gt;&lt;main&gt;${content}&lt;/main&gt;&lt;/body&gt;
+  &lt;/html&gt;
+  &quot;&quot;&quot;
+end</code></pre><p>That is all you need for components. For pages that are mostly HTML, there is also a file format where components look like tags.</p><h2 id="component-files">Component files</h2><p>A <code>.march.html</code> file is a component written as HTML. Turn the format on by adding this to your app&#39;s <code>forge.toml</code>:</p><pre><code class="language-toml">[preprocessors]
+&quot;.march.html&quot; = &quot;forge bastion.lower&quot;</code></pre><p>Put the files under <code>src/</code>, at the top of your app. The path gives the component its name: <code>src/ui/card.march.html</code> becomes <code>Ui.Card</code>.</p><pre><code class="language-html">---
+fn render(title : String, children : IOList, footer : IOList)
+---
+&lt;section class=&quot;card&quot;&gt;
+  &lt;h2&gt;{title}&lt;/h2&gt;
+  {children}
+  &lt;footer&gt;{footer}&lt;/footer&gt;
+&lt;/section&gt;</code></pre><p>Between the <code>---</code> lines is the component&#39;s function: its name is always <code>render</code>, and its parameters are what the component accepts. Below that is the HTML. Insert values with <code>{title}</code>, without the <code>$</code> you use in <code>~H</code>. The escaping rules are the same.</p><h2 id="using-a-component">Using a component</h2><p>Write <code>&lt;.</code> and the component&#39;s name:</p><pre><code class="language-html">---
+fn render(names : List(String))
+---
+&lt;.Ui.Card title=&quot;Members&quot;&gt;
+  {#if List.is_empty(names)}
+    &lt;p&gt;No members yet.&lt;/p&gt;
+  {:else}
+    &lt;ul&gt;{#for name in names}&lt;li&gt;{name}&lt;/li&gt;{/for}&lt;/ul&gt;
+  {/if}
+  &lt;:footer&gt;&lt;a href=&quot;/signup&quot;&gt;Join&lt;/a&gt;&lt;/:footer&gt;
+&lt;/.Ui.Card&gt;</code></pre><table><thead><tr><th>You write</th><th>The component receives</th></tr></thead><tbody><tr><td><code>title=&quot;Members&quot;</code></td><td>the text <code>Members</code> as <code>title</code></td></tr><tr><td><code>title={name}</code></td><td>the value of <code>name</code> as <code>title</code></td></tr><tr><td>HTML between the tags</td><td>that HTML as <code>children</code></td></tr><tr><td><code>&lt;:footer&gt;...&lt;/:footer&gt;</code></td><td>that HTML as <code>footer</code>; this is a <strong>named slot</strong></td></tr></tbody></table><p>A component with nothing inside closes itself: <code>&lt;.Ui.Badge label=&quot;New&quot; /&gt;</code>.</p><p>These files also have their own conditions and loops: <code>{#if}</code>, <code>{:else}</code> and <code>{/if}</code>, and <code>{#for item in list}</code> with <code>{/for}</code>. The part after <code>#if</code> or <code>in</code> is ordinary March.</p><p><code>forge bastion.server</code> rebuilds these files when you save them. If you use <code>forge run</code> or <code>forge check</code> instead, build first:</p><pre><code class="language-sh">forge build
+forge run</code></pre><p><code>forge build</code> and <code>forge test</code> turn these files into March modules. <code>forge run</code> and <code>forge check</code> only use what the last build made, so without a build you get <code>Module not found</code> or see the old version of the page.</p><p>If you forget a parameter, the build prints the reason. It doesn&#39;t stop, though: it carries on with the last version that worked. If a change doesn&#39;t show up, look for a line starting with <code>Error:</code> in the build output.</p><pre><code class="language-text">&lt;.Ui.Card&gt; is missing required parameter `footer`</code></pre><h2 id="calling-a-component-from-march">Calling a component from March</h2><p>A component file is a module with a <code>render</code> function, so import it and call it:</p><pre><code class="language-march">import Ui.MemberCard
+
+fn index(conn : Conn) : Conn do
+  let card = Ui.MemberCard.render([&quot;Ada&quot;, &quot;Grace&quot;])
+  Response.html(conn, 200, IOList.to_string(card))
+end</code></pre><h2 id="sending-the-page">Sending the page</h2><p><code>Response.html</code> takes a <code>String</code>, so convert at the end:</p><pre><code class="language-march">fn index(conn : Conn, messages : List(Message)) : Conn do
+  let page = layout(&quot;Messages&quot;, body(messages))
+  Response.html(conn, 200, IOList.to_string(page))
+end</code></pre><h2 id="common-mistakes">Common mistakes</h2><ul><li><p><strong>Seeing <code>&amp;lt;h1&amp;gt;</code> on the page.</strong> You inserted a <code>String</code> of HTML. Have that function return the <code>~H</code> value itself, and call <code>IOList.to_string</code> only when sending.</p></li><li><p><strong>Building HTML with <code>++</code>.</strong> Joined strings aren&#39;t escaped, so a visitor&#39;s input could run as code. Use <code>~H</code>.</p></li></ul><ul><li><p><strong>Using <code>{name}</code> in <code>~H</code>, or <code>${name}</code> in a <code>.march.html</code> file.</strong> Each format has its own marker.</p></li><li><p><strong>Editing files in <code>.forge/generated/</code>.</strong> They are rebuilt from your <code>.march.html</code> files.</p></li></ul><h2 id="next">Next</h2><p><a href="forms.html">Forms</a> handles input from visitors.</p>
+    <p class="edit"><a href="https://github.com/march-language/bastion/edit/main/guides/templates.md">Edit this page on GitHub</a></p>
+    <nav class="turn" aria-label="Previous and next pages"><a href="./controllers.html"><small>Previous</small>Controllers</a><a href="./forms.html"><small>Next</small>Forms</a></nav>
+    </main>
+    <nav class="toc" aria-label="On this page"></nav>
+    </div>
+    </div>
+    <dialog aria-label="Search the documentation">
+      <input id="search" type="search" placeholder="Search the documentation" autocomplete="off" aria-label="Search">
+      <div class="results" aria-live="polite"></div>
+    </dialog>
+    
+    <script type="module" src="../site.js"></script>
+    </body>
+    </html>
+    

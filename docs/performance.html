@@ -1,0 +1,55 @@
+
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+    <meta charset="utf-8">
+    <title>Performance · Bastion</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="CPU time per request for Bastion, Axum, Fastify and Phoenix on four routes.">
+    <meta property="og:title" content="Performance · Bastion">
+    <meta property="og:description" content="CPU time per request for Bastion, Axum, Fastify and Phoenix on four routes.">
+    <meta property="og:type" content="website">
+    <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="../site.css">
+    <script src="../theme.js"></script>
+    </head>
+    <body class="docs">
+    <a class="skip" href="#main">Skip to content</a>
+    
+    
+    <header class="top">
+      <a class="brand" href="../index.html"><img src="../favicon.svg" alt="" width="30" height="30">Bastion</a>
+      <a href="../docs/index.html">Docs</a>
+      <a href="https://github.com/march-language/bastion">GitHub</a>
+      <button class="icon" id="theme" type="button" aria-label="Switch between light and dark"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg></button>
+      
+    <button class="icon only-small" type="button" data-search aria-label="Search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg></button>
+    <button class="icon only-small" type="button" id="menu" aria-label="Contents" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+    
+    </header>
+    
+    <div class="shell">
+    
+    <nav class="side" aria-label="Documentation">
+    <button class="find" type="button" data-search>Search <kbd>Ctrl K</kbd></button>
+    <h2>Start here</h2><a href="./index.html">Overview</a><a href="./getting-started.html">Getting started</a><a href="./march-for-web-developers.html">March for web developers</a><a href="./project-structure.html">Project structure</a><a href="./coming-from-phoenix.html">Coming from Phoenix</a><h2>Guides</h2><a href="./request-lifecycle.html">Request lifecycle</a><a href="./routing.html">Routing</a><a href="./controllers.html">Controllers</a><a href="./templates.html">Templates</a><a href="./forms.html">Forms</a><a href="./islands.html">Islands</a><a href="./https.html">HTTPS and HTTP/3</a><a href="./audit.html">Audit your app</a><a href="./coding-agents.html">Coding agents</a><h2>Reference</h2><a href="./commands.html">Commands</a><a href="./status.html">What works today</a><a href="./performance.html" aria-current="page">Performance</a>
+    </nav>
+    
+    <div class="page">
+    <main class="prose" id="main">
+    <h1 id="performance">Performance</h1><p>How much server CPU one request costs, measured beside three other frameworks. These numbers are from 13 December 2026, on one Mac.</p><h2 id="cpu-per-request">CPU per request</h2><p>In microseconds. Lower is better.</p><table><thead><tr><th>Route</th><th>What it does</th><th>Axum</th><th>Fastify</th><th>Bastion</th><th>Phoenix</th></tr></thead><tbody><tr><td><code>/json</code></td><td>sends a small JSON message</td><td>28.9</td><td>33.7</td><td><strong>28.4</strong></td><td>40.2</td></tr><tr><td><code>/db</code></td><td>runs one query, sends JSON</td><td>67.4</td><td>76.9</td><td><strong>83.9</strong></td><td>92.1</td></tr><tr><td><code>/fortunes</code></td><td>runs one query, renders an HTML table</td><td>69.9</td><td>84.2</td><td><strong>91.9</strong></td><td>100.4</td></tr><tr><td><code>/queries</code></td><td>runs 20 queries in turn</td><td>719.6</td><td>818.6</td><td><strong>768.3</strong></td><td>870.2</td></tr></tbody></table><ul><li><p>Bastion used less CPU than Phoenix on every route.</p></li><li><p>Axum was cheapest wherever the database was involved.</p></li><li><p>With one query, Fastify was about 7 µs cheaper than Bastion. Each further query costs Bastion less, so it pulls ahead of Fastify from about four queries per request.</p></li></ul><h2 id="memory-under-load">Memory under load</h2><table><thead><tr><th>Axum</th><th>Fastify</th><th>Bastion</th><th>Phoenix</th></tr></thead><tbody><tr><td>8 MB</td><td>94–175 MB</td><td>5–14 MB</td><td>97–105 MB</td></tr></tbody></table><h2 id="how-it-was-measured">How it was measured</h2><ul><li><p>Each server ran on one core of a 14-core Apple Silicon Mac, with the database and the load generator on the same machine.</p></li><li><p>Load came from <code>wrk -t2 -c32</code>, with a 3 second warm-up and 8 seconds measured. The tables show the mean of two rounds.</p></li><li><p>The database&#39;s own CPU isn&#39;t counted. It was about 37–39 µs per query for every server.</p></li><li><p>Logging was off everywhere.</p></li></ul><p>Much of each number is the operating system moving bytes over the loopback network, which costs every server about the same. On Linux, or over a real network, expect different totals. The <a href="https://github.com/march-language/bastion/blob/main/bench/cross-framework-cpu.md" rel="noopener noreferrer">full write-up</a> has versions, setup and a breakdown of where the time goes.</p>
+    <p class="edit"><a href="https://github.com/march-language/bastion/edit/main/site/pages/docs/performance.md">Edit this page on GitHub</a></p>
+    <nav class="turn" aria-label="Previous and next pages"><a href="./status.html"><small>Previous</small>What works today</a></nav>
+    </main>
+    <nav class="toc" aria-label="On this page"></nav>
+    </div>
+    </div>
+    <dialog aria-label="Search the documentation">
+      <input id="search" type="search" placeholder="Search the documentation" autocomplete="off" aria-label="Search">
+      <div class="results" aria-live="polite"></div>
+    </dialog>
+    
+    <script type="module" src="../site.js"></script>
+    </body>
+    </html>
+    

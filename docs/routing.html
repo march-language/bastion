@@ -1,0 +1,81 @@
+
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+    <meta charset="utf-8">
+    <title>Routing · Bastion</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Match a method and a path to the function that handles them.">
+    <meta property="og:title" content="Routing · Bastion">
+    <meta property="og:description" content="Match a method and a path to the function that handles them.">
+    <meta property="og:type" content="website">
+    <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="../site.css">
+    <script src="../theme.js"></script>
+    </head>
+    <body class="docs">
+    <a class="skip" href="#main">Skip to content</a>
+    
+    
+    <header class="top">
+      <a class="brand" href="../index.html"><img src="../favicon.svg" alt="" width="30" height="30">Bastion</a>
+      <a href="../docs/index.html">Docs</a>
+      <a href="https://github.com/march-language/bastion">GitHub</a>
+      <button class="icon" id="theme" type="button" aria-label="Switch between light and dark"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg></button>
+      
+    <button class="icon only-small" type="button" data-search aria-label="Search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg></button>
+    <button class="icon only-small" type="button" id="menu" aria-label="Contents" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+    
+    </header>
+    
+    <div class="shell">
+    
+    <nav class="side" aria-label="Documentation">
+    <button class="find" type="button" data-search>Search <kbd>Ctrl K</kbd></button>
+    <h2>Start here</h2><a href="./index.html">Overview</a><a href="./getting-started.html">Getting started</a><a href="./march-for-web-developers.html">March for web developers</a><a href="./project-structure.html">Project structure</a><a href="./coming-from-phoenix.html">Coming from Phoenix</a><h2>Guides</h2><a href="./request-lifecycle.html">Request lifecycle</a><a href="./routing.html" aria-current="page">Routing</a><a href="./controllers.html">Controllers</a><a href="./templates.html">Templates</a><a href="./forms.html">Forms</a><a href="./islands.html">Islands</a><a href="./https.html">HTTPS and HTTP/3</a><a href="./audit.html">Audit your app</a><a href="./coding-agents.html">Coding agents</a><h2>Reference</h2><a href="./commands.html">Commands</a><a href="./status.html">What works today</a><a href="./performance.html">Performance</a>
+    </nav>
+    
+    <div class="page">
+    <main class="prose" id="main">
+    <h1 id="routing">Routing</h1><p>A router is a list of routes. Each one pairs an HTTP method and a path with a function. This page builds the routes for a list of messages. The <a href="https://github.com/march-language/bastion/blob/main/guides/examples/routing/message_routes.march" rel="noopener noreferrer">full module</a> is about 50 lines.</p><h2 id="defining-routes">Defining routes</h2><pre><code class="language-march">pfn messages() : Router do
+  Router.new()
+  |&gt; Router.get(&quot;/&quot;, fn conn -&gt; index(conn))
+  |&gt; Router.post(&quot;/&quot;, fn conn -&gt; create(conn))
+  |&gt; Router.action(:get, &quot;/:id&quot;, fn conn -&gt; show(conn))
+end</code></pre><p>There is a function for each method: <code>Router.get</code>, <code>post</code>, <code>put</code>, <code>patch</code> and <code>delete</code>. Routes are tried from top to bottom, and the first match wins.</p><p><code>Router.action</code> is for handlers that might fail. They return a result instead of a finished response, as shown below.</p><h2 id="reading-part-of-the-path">Reading part of the path</h2><p>A segment that starts with a colon matches anything, and is saved under that name. <code>/:id</code> matches <code>/42</code> and saves <code>&quot;42&quot;</code> as <code>id</code>.</p><pre><code class="language-march">fn show(conn : Conn) : Controller.ActionResult do
+  match Request.path_param(conn, &quot;id&quot;) do
+  None      -&gt; Controller.ActionError(404, &quot;No such message&quot;)
+  Some(raw) -&gt;
+    match string_to_int(raw) do
+    Some(id) -&gt; Controller.ActionOk(Response.text(conn, 200, &quot;Message &quot; ++ int_to_string(id)))
+    None     -&gt; Controller.ActionError(404, &quot;No such message&quot;)
+    end
+  end
+end</code></pre><p>Path values always arrive as text, because people can type anything into a URL. Here <code>/42</code> works and <code>/abc</code> gets a 404.</p><blockquote><p><strong>March note:</strong> <code>string_to_int</code> returns an <code>Option</code>: <code>Some(42)</code>, or <code>None</code> if the text isn&#39;t a number. You can&#39;t use the number without handling <code>None</code>. See <a href="march-for-web-developers.html#missing-values-option">Missing values</a>.</p></blockquote><h2 id="reading-the-query-string">Reading the query string</h2><pre><code class="language-march">fn index(conn : Conn) : Conn do
+  match Request.get_query_param(conn, &quot;q&quot;) do
+  Some(term) -&gt; Response.text(conn, 200, &quot;Searching for &quot; ++ term)
+  None       -&gt; Response.text(conn, 200, &quot;All messages&quot;)
+  end
+end</code></pre><p><code>/messages?q=hi</code> answers <code>Searching for hi</code>.</p><h2 id="grouping-routes">Grouping routes</h2><p><code>Router.scope</code> adds a prefix to every route in another router:</p><pre><code class="language-march">fn router() : Router do
+  Router.new()
+  |&gt; Router.scope(&quot;/messages&quot;, messages())
+end</code></pre><p>The routes are now <code>/messages</code> and <code>/messages/:id</code>.</p><h2 id="when-nothing-matches">When nothing matches</h2><p>By default, a request that matches no route gets an HTML 404 page. For an API, use <code>Router.fallback</code> to answer in JSON:</p><pre><code class="language-march">fn api_router() : Router do
+  Router.new()
+  |&gt; Router.fallback(fn conn -&gt; fn result -&gt; FallbackController.call_json(conn, result))
+  |&gt; Router.action(:get, &quot;/api/messages/:id&quot;, fn conn -&gt; show(conn))
+end</code></pre><p>The fallback also handles every <code>ActionError</code> from the <code>Router.action</code> routes added <strong>after</strong> it, so set it first. <code>/api/messages/abc</code> now gets a JSON 404.</p><p>Routes brought in with <code>scope</code> keep the fallback of the router they were defined in. The outer router&#39;s fallback handles paths that nothing matches.</p><blockquote><p><strong>March note:</strong> <code>fn conn -&gt; fn result -&gt; ...</code> is a function that returns another function. The fallback takes its two arguments one at a time.</p></blockquote><h2 id="trying-it">Trying it</h2><p>Save the module as <code>lib/message_routes.march</code>. In <code>lib/hello/router.march</code>, add <code>import MessageRoutes</code>, then add this step to the end of <code>build</code>: <code>|&gt; Router.scope(&quot;&quot;, MessageRoutes.router())</code>. Open <a href="http://localhost:4000/messages/42" rel="noopener noreferrer">http://localhost:4000/messages/42</a>. The JSON router, <code>api_router</code>, isn&#39;t part of this step.</p><p>To see every route in your app, run <code>forge bastion.routes</code>. It reads your source, so it only finds paths written as plain strings. In code, <code>Router.routes(router)</code> returns the list as <code>(method, path)</code> pairs.</p><h2 id="common-mistakes">Common mistakes</h2><ul><li><p><strong>A general route above a specific one.</strong> <code>/:id</code> also matches <code>/new</code>, so put <code>/new</code> first.</p></li><li><p><strong>Setting the fallback last.</strong> Routes added before it keep the HTML error page.</p></li><li><p><strong>Using <code>Router.get</code> for a handler that returns an <code>ActionResult</code>.</strong> Use <code>Router.action(:get, ...)</code>.</p></li></ul><h2 id="next">Next</h2><p><a href="controllers.html">Controllers</a> covers what happens inside those functions.</p>
+    <p class="edit"><a href="https://github.com/march-language/bastion/edit/main/guides/routing.md">Edit this page on GitHub</a></p>
+    <nav class="turn" aria-label="Previous and next pages"><a href="./request-lifecycle.html"><small>Previous</small>Request lifecycle</a><a href="./controllers.html"><small>Next</small>Controllers</a></nav>
+    </main>
+    <nav class="toc" aria-label="On this page"></nav>
+    </div>
+    </div>
+    <dialog aria-label="Search the documentation">
+      <input id="search" type="search" placeholder="Search the documentation" autocomplete="off" aria-label="Search">
+      <div class="results" aria-live="polite"></div>
+    </dialog>
+    
+    <script type="module" src="../site.js"></script>
+    </body>
+    </html>
+    

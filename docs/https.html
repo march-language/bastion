@@ -1,0 +1,76 @@
+
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+    <meta charset="utf-8">
+    <title>HTTPS and HTTP/3 · Bastion</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Serve your app over HTTPS, HTTP/2 and HTTP/3 without a proxy in front of it.">
+    <meta property="og:title" content="HTTPS and HTTP/3 · Bastion">
+    <meta property="og:description" content="Serve your app over HTTPS, HTTP/2 and HTTP/3 without a proxy in front of it.">
+    <meta property="og:type" content="website">
+    <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="../site.css">
+    <script src="../theme.js"></script>
+    </head>
+    <body class="docs">
+    <a class="skip" href="#main">Skip to content</a>
+    
+    
+    <header class="top">
+      <a class="brand" href="../index.html"><img src="../favicon.svg" alt="" width="30" height="30">Bastion</a>
+      <a href="../docs/index.html">Docs</a>
+      <a href="https://github.com/march-language/bastion">GitHub</a>
+      <button class="icon" id="theme" type="button" aria-label="Switch between light and dark"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg></button>
+      
+    <button class="icon only-small" type="button" data-search aria-label="Search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg></button>
+    <button class="icon only-small" type="button" id="menu" aria-label="Contents" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+    
+    </header>
+    
+    <div class="shell">
+    
+    <nav class="side" aria-label="Documentation">
+    <button class="find" type="button" data-search>Search <kbd>Ctrl K</kbd></button>
+    <h2>Start here</h2><a href="./index.html">Overview</a><a href="./getting-started.html">Getting started</a><a href="./march-for-web-developers.html">March for web developers</a><a href="./project-structure.html">Project structure</a><a href="./coming-from-phoenix.html">Coming from Phoenix</a><h2>Guides</h2><a href="./request-lifecycle.html">Request lifecycle</a><a href="./routing.html">Routing</a><a href="./controllers.html">Controllers</a><a href="./templates.html">Templates</a><a href="./forms.html">Forms</a><a href="./islands.html">Islands</a><a href="./https.html" aria-current="page">HTTPS and HTTP/3</a><a href="./audit.html">Audit your app</a><a href="./coding-agents.html">Coding agents</a><h2>Reference</h2><a href="./commands.html">Commands</a><a href="./status.html">What works today</a><a href="./performance.html">Performance</a>
+    </nav>
+    
+    <div class="page">
+    <main class="prose" id="main">
+    <h1 id="https-and-http3">HTTPS and HTTP/3</h1><p>A Bastion app can hold its own certificate and talk to browsers directly. You turn that on in the options you start the server with. Your routes and handlers don&#39;t change.</p><pre><code class="language-march">mod SecureServer do
+  needs IO.Console, IO.FileRead, IO.FileWrite, IO.NetListen, IO.Process
+
+  fn start(handler) do
+    let opts = Bastion.default_opts(443)
+      |&gt; Bastion.with_tls(&quot;/etc/letsencrypt/live/example.com/fullchain.pem&quot;,
+                          &quot;/etc/letsencrypt/live/example.com/privkey.pem&quot;)
+      |&gt; Bastion.with_http2()
+      |&gt; Bastion.with_https_redirect(80)
+    BastionServer.start_plug(handler, opts)
+  end
+end</code></pre><ul><li><p><code>with_tls</code> serves HTTPS on the port. The server reads the files again when they change, so a renewed certificate needs no restart.</p></li><li><p><code>with_http2</code> adds HTTP/2. Browsers pick it by themselves, and older clients still get HTTP/1.1.</p></li><li><p><code>with_https_redirect(80)</code> listens for plain HTTP on port 80 and sends visitors to the HTTPS port.</p></li></ul><p>These need a compiled app: <code>forge build</code> or <code>forge bastion.release</code>. The development server speaks plain HTTP.</p><h2 id="add-http3">Add HTTP/3</h2><p>HTTP/3 runs over UDP instead of TCP. On a network that loses packets, such as a phone on the move, one lost packet no longer holds up every other request on the connection. A phone that goes from Wi-Fi to cellular also keeps its connection.</p><pre><code class="language-march">mod FastServer do
+  needs IO.Console, IO.FileRead, IO.FileWrite, IO.NetListen, IO.Process
+
+  fn start(handler, cert : String, key : String) do
+    let opts = Bastion.default_opts(443)
+      |&gt; Bastion.with_tls(cert, key)
+      |&gt; Bastion.with_http2()
+      |&gt; Bastion.with_http3()
+    BastionServer.start_plug(handler, opts)
+  end
+end</code></pre><p>Keep <code>with_http2</code>: some networks block UDP, and those visitors need it.</p><p>A browser doesn&#39;t start with HTTP/3. Its first request goes over HTTP/2, the answer carries a header that offers HTTP/3 (<code>Alt-Svc</code>), and the browser moves over for later requests. If HTTP/3 doesn&#39;t work, it stays on HTTP/2 and shows no error, so check these yourself:</p><ul><li><p><strong>The firewall lets UDP through on port 443,</strong> not only TCP.</p></li><li><p><strong>The port is the same inside and outside.</strong> The header names the port your app listens on. If something maps another port to it, set the <code>alt-svc</code> response header yourself.</p></li><li><p><strong>Nothing in front of your app ends the HTTPS connection.</strong> A proxy or CDN that does will speak HTTP/2 or HTTP/3 to browsers itself, and HTTP/1.1 or HTTP/2 to your app.</p></li></ul><h3 id="openssl-35">OpenSSL 3.5</h3><p>An app that calls <code>with_http3</code> needs OpenSSL 3.5 or later, on the machine that compiles it and on the one that runs it. Without it the compiler stops and tells you which version it found. Other apps don&#39;t need it.</p><table><thead><tr><th>System</th><th>OpenSSL</th><th>HTTP/3</th></tr></thead><tbody><tr><td>Ubuntu 26.04</td><td>3.5</td><td>yes</td></tr><tr><td>Ubuntu 24.04</td><td>3.0</td><td>no</td></tr><tr><td>Debian 13</td><td>3.5</td><td>yes</td></tr><tr><td>macOS with Homebrew&#39;s <code>openssl@3</code></td><td>3.6</td><td>yes</td></tr></tbody></table><p>On Ubuntu and Debian, install <code>libssl-dev</code> and <code>pkg-config</code> to compile.</p><h3 id="in-a-container">In a container</h3><p><code>forge bastion.release --dockerfile</code> writes a <code>Dockerfile</code> based on Ubuntu 26.04. Build the release on Ubuntu 26.04 too, then publish the port twice, once for UDP:</p><pre><code class="language-sh">docker run -e PORT=443 -p 443:443 -p 443:443/udp my_app</code></pre><p>This assumes your app reads its port from <code>PORT</code>, as a new app does. Docker publishes only TCP unless you write <code>/udp</code>.</p><h3 id="check-that-it-works">Check that it works</h3><p>Open your site, reload it twice, and look at the Protocol column in the Network tab of the browser&#39;s developer tools. It says <code>h3</code>. Your handlers can ask too: <code>HttpServer.http_version(conn)</code> answers <code>&quot;HTTP/3&quot;</code>.</p><h2 id="what-stays-the-same">What stays the same</h2><ul><li><p><strong>WebSockets use HTTP/1.1,</strong> on a connection of their own. Channels and islands work on a page that was loaded over HTTP/3.</p></li><li><p><strong>Rate limits work per client.</strong> <code>RateLimit.ip_key</code> gives a visitor the same key over HTTP/2 and HTTP/3. One connection can carry many requests at once, so count requests and not connections.</p></li><li><p><strong>Sessions, CSRF protection and compression</strong> behave the same over every version.</p></li></ul>
+    <p class="edit"><a href="https://github.com/march-language/bastion/edit/main/guides/https.md">Edit this page on GitHub</a></p>
+    <nav class="turn" aria-label="Previous and next pages"><a href="./islands.html"><small>Previous</small>Islands</a><a href="./audit.html"><small>Next</small>Audit your app</a></nav>
+    </main>
+    <nav class="toc" aria-label="On this page"></nav>
+    </div>
+    </div>
+    <dialog aria-label="Search the documentation">
+      <input id="search" type="search" placeholder="Search the documentation" autocomplete="off" aria-label="Search">
+      <div class="results" aria-live="polite"></div>
+    </dialog>
+    
+    <script type="module" src="../site.js"></script>
+    </body>
+    </html>
+    

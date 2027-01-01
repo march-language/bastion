@@ -1,0 +1,75 @@
+
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+    <meta charset="utf-8">
+    <title>Request lifecycle · Bastion</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="How a request becomes a response, one step at a time.">
+    <meta property="og:title" content="Request lifecycle · Bastion">
+    <meta property="og:description" content="How a request becomes a response, one step at a time.">
+    <meta property="og:type" content="website">
+    <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="../site.css">
+    <script src="../theme.js"></script>
+    </head>
+    <body class="docs">
+    <a class="skip" href="#main">Skip to content</a>
+    
+    
+    <header class="top">
+      <a class="brand" href="../index.html"><img src="../favicon.svg" alt="" width="30" height="30">Bastion</a>
+      <a href="../docs/index.html">Docs</a>
+      <a href="https://github.com/march-language/bastion">GitHub</a>
+      <button class="icon" id="theme" type="button" aria-label="Switch between light and dark"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg></button>
+      
+    <button class="icon only-small" type="button" data-search aria-label="Search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg></button>
+    <button class="icon only-small" type="button" id="menu" aria-label="Contents" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+    
+    </header>
+    
+    <div class="shell">
+    
+    <nav class="side" aria-label="Documentation">
+    <button class="find" type="button" data-search>Search <kbd>Ctrl K</kbd></button>
+    <h2>Start here</h2><a href="./index.html">Overview</a><a href="./getting-started.html">Getting started</a><a href="./march-for-web-developers.html">March for web developers</a><a href="./project-structure.html">Project structure</a><a href="./coming-from-phoenix.html">Coming from Phoenix</a><h2>Guides</h2><a href="./request-lifecycle.html" aria-current="page">Request lifecycle</a><a href="./routing.html">Routing</a><a href="./controllers.html">Controllers</a><a href="./templates.html">Templates</a><a href="./forms.html">Forms</a><a href="./islands.html">Islands</a><a href="./https.html">HTTPS and HTTP/3</a><a href="./audit.html">Audit your app</a><a href="./coding-agents.html">Coding agents</a><h2>Reference</h2><a href="./commands.html">Commands</a><a href="./status.html">What works today</a><a href="./performance.html">Performance</a>
+    </nav>
+    
+    <div class="page">
+    <main class="prose" id="main">
+    <h1 id="request-lifecycle">Request lifecycle</h1><p>Every request in Bastion is a value called a <code>Conn</code>, short for connection. It holds the request that came in and the response you&#39;re building. Handling a request means passing the <code>Conn</code> through a list of functions, each of which returns a new one.</p><p>A function that takes a <code>Conn</code> and returns a <code>Conn</code> is called a <strong>plug</strong>. Middleware is made of plugs, and <code>Router.to_plug</code> turns a router into one.</p><h2 id="the-smallest-plug">The smallest plug</h2><pre><code class="language-march">fn hello(conn : Conn) : Conn do
+  Response.text(conn, 200, &quot;Hello&quot;)
+end</code></pre><h2 id="adding-to-the-response">Adding to the response</h2><p>A plug can change something and let the request continue:</p><pre><code class="language-march">fn powered_by(conn : Conn) : Conn do
+  HttpServer.put_resp_header(conn, &quot;x-powered-by&quot;, &quot;bastion&quot;)
+end</code></pre><blockquote><p><strong>March note:</strong> values don&#39;t change in March, so <code>put_resp_header</code> can&#39;t modify <code>conn</code>. It returns a new <code>Conn</code> with the header added. If you ignore the returned value, the header is lost.</p></blockquote><h2 id="answering-early">Answering early</h2><p>A plug can also answer the request itself. Sending a response <strong>halts</strong> the <code>Conn</code>, and the plugs after it don&#39;t run:</p><pre><code class="language-march">fn maintenance(conn : Conn) : Conn do
+  match HttpServer.path(conn) do
+  &quot;/admin&quot; -&gt; Response.text(conn, 503, &quot;Back soon&quot;)
+  _        -&gt; conn
+  end
+end</code></pre><p>Login checks and rate limits work this way. For any other path, this plug returns <code>conn</code> as it was and the request carries on.</p><h2 id="putting-plugs-in-order">Putting plugs in order</h2><p><code>Middleware.pipeline</code> runs a list of plugs and stops at the first one that halts:</p><pre><code class="language-march">fn call(conn : Conn) : Conn do
+  Middleware.pipeline([powered_by, maintenance, hello], conn)
+end</code></pre><ul><li><p><code>/</code> gets the header, passes <code>maintenance</code>, and is answered by <code>hello</code>.</p></li><li><p><code>/admin</code> gets the header and is answered by <code>maintenance</code>. <code>hello</code> never runs.</p></li></ul><p>To join just two plugs into one, use <code>Middleware.compose</code>:</p><pre><code class="language-march">fn call_composed(conn : Conn) : Conn do
+  let steps = Middleware.compose(powered_by, hello)
+  steps(conn)
+end</code></pre><blockquote><p><strong>March note:</strong> functions are values. <code>[powered_by, maintenance, hello]</code> is a list of functions, and <code>steps</code> is a function made by another function.</p></blockquote><h2 id="what-a-new-app-does">What a new app does</h2><p>The <code>handler</code> function in your app&#39;s <code>main</code> runs these steps:</p><ol><li><p><code>SecurityHeaders.defaults</code> adds headers that tell the browser to be strict, such as not showing your pages inside another site&#39;s frame.</p></li><li><p><code>BastionCSP.protect</code> sends a <a href="#content-security-policy">Content-Security-Policy</a>.</p></li><li><p><code>IslandSocket</code> handles live connections from interactive components.</p></li><li><p><code>IslandAssets</code> serves the JavaScript those components need.</p></li><li><p><code>Static.serve</code> answers requests for files in <code>priv/static</code>.</p></li><li><p><code>Middleware.request_id</code> gives the request an ID.</p></li><li><p><code>Middleware.logger</code> logs the method, path and ID.</p></li><li><p><code>Session.load</code>, <code>CSRF.ensure_token</code> and <code>CSRF.protect</code> read the visitor&#39;s session and refuse <a href="forms.html#block-forged-requests">forged forms</a>.</p></li><li><p>The router runs your page.</p></li></ol><p>After the early steps it checks <code>HttpServer.halted</code>, which is <code>true</code> once something has answered. The order matters: <code>request_id</code> comes before <code>logger</code> so that the ID appears in the log. Static files come before both, so they aren&#39;t logged.</p><p>To try the example in your app, save it as <code>lib/request_steps.march</code>, with the imports from <a href="https://github.com/march-language/bastion/blob/main/guides/examples/request-lifecycle/request_steps.march" rel="noopener noreferrer">the full file</a>. In <code>lib/hello.march</code>, add <code>import RequestSteps</code> and change <code>plug(c)</code> to <code>RequestSteps.call(c)</code>. Every page now answers <code>Hello</code>, so <strong>change it back to <code>plug(c)</code> when you&#39;re done</strong>.</p><h2 id="content-security-policy">Content-Security-Policy</h2><p>A Content-Security-Policy tells the browser which scripts, styles and files your pages may use. If someone manages to put a <code>&lt;script&gt;</code> into one of your pages, the browser refuses to run it. The policy of a new app allows files from your own site. It blocks:</p><ul><li><p>inline <code>&lt;script&gt;</code> and <code>&lt;style&gt;</code> tags, and <code>style=&quot;...&quot;</code> and <code>onclick=&quot;...&quot;</code> attributes</p></li><li><p>scripts, styles and fonts from other sites</p></li><li><p>forms that send to another site, or that your app redirects there, such as to a payment page</p></li></ul><p>A blocked item shows up as an error in the browser&#39;s console. Usually the fix is to move the code to a file in <code>priv/static/</code>. If a tag has to be inline, give it the attribute <code>nonce=&quot;${BastionCSP.nonce(conn)}&quot;</code>, a random value that is new for each response.</p><p>An attacker can&#39;t guess it, so an injected script doesn&#39;t have it. To allow another site, use <code>BastionCSP.protect_with_overrides</code> in <code>main</code>. Its second argument lists the parts of the policy to replace, such as <code>[(&quot;form-action&quot;, &quot;&#39;self&#39; https://checkout.example.com&quot;)]</code>.</p><h2 id="seeing-what-happens">Seeing what happens</h2><p><code>main</code> wraps the handler in <code>BastionServer.with_telemetry</code>, which emits a telemetry event when a request starts and another when its response is ready. To print how long each request took, add <code>import Bastion.Telemetry</code> and call this in <code>main</code>, before the server starts:</p><pre><code class="language-march">fn log_timings() : Unit do
+  Bastion.Telemetry.attach(&quot;timings&quot;, [[&quot;bastion&quot;, &quot;request&quot;, &quot;stop&quot;]], fn (_event, numbers, details) -&gt; do
+    let path = Option.unwrap_or(Bastion.Telemetry.meta(details, &quot;path&quot;), &quot;?&quot;)
+    let ms   = Option.unwrap_or(Bastion.Telemetry.measurement(numbers, &quot;duration_ms&quot;), 0)
+    Authority.must(println(path ++ &quot; took &quot; ++ int_to_string(ms) ++ &quot; ms&quot;))
+  end)
+end</code></pre><p>The start event has <code>method</code> and <code>path</code>. The stop event adds <code>request_id</code>, <code>status</code> and <code>duration_ms</code>.</p><h2 id="common-mistakes">Common mistakes</h2><ul><li><p><strong>Ignoring the returned <code>Conn</code>.</strong> Every step has to use the value the last one returned.</p></li><li><p><strong>Putting a check after the thing it protects.</strong> Plugs run in list order, so a login check goes before the pages it guards.</p></li></ul><h2 id="next">Next</h2><p><a href="routing.html">Routing</a> covers the last step: choosing which function runs.</p>
+    <p class="edit"><a href="https://github.com/march-language/bastion/edit/main/guides/request-lifecycle.md">Edit this page on GitHub</a></p>
+    <nav class="turn" aria-label="Previous and next pages"><a href="./coming-from-phoenix.html"><small>Previous</small>Coming from Phoenix</a><a href="./routing.html"><small>Next</small>Routing</a></nav>
+    </main>
+    <nav class="toc" aria-label="On this page"></nav>
+    </div>
+    </div>
+    <dialog aria-label="Search the documentation">
+      <input id="search" type="search" placeholder="Search the documentation" autocomplete="off" aria-label="Search">
+      <div class="results" aria-live="polite"></div>
+    </dialog>
+    
+    <script type="module" src="../site.js"></script>
+    </body>
+    </html>
+    

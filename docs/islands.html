@@ -1,0 +1,102 @@
+
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+    <meta charset="utf-8">
+    <title>Islands · Bastion</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Write the interactive parts of a page in March and run them in the browser as WebAssembly.">
+    <meta property="og:title" content="Islands · Bastion">
+    <meta property="og:description" content="Write the interactive parts of a page in March and run them in the browser as WebAssembly.">
+    <meta property="og:type" content="website">
+    <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="../site.css">
+    <script src="../theme.js"></script>
+    </head>
+    <body class="docs">
+    <a class="skip" href="#main">Skip to content</a>
+    
+    
+    <header class="top">
+      <a class="brand" href="../index.html"><img src="../favicon.svg" alt="" width="30" height="30">Bastion</a>
+      <a href="../docs/index.html">Docs</a>
+      <a href="https://github.com/march-language/bastion">GitHub</a>
+      <button class="icon" id="theme" type="button" aria-label="Switch between light and dark"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg></button>
+      
+    <button class="icon only-small" type="button" data-search aria-label="Search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg></button>
+    <button class="icon only-small" type="button" id="menu" aria-label="Contents" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+    
+    </header>
+    
+    <div class="shell">
+    
+    <nav class="side" aria-label="Documentation">
+    <button class="find" type="button" data-search>Search <kbd>Ctrl K</kbd></button>
+    <h2>Start here</h2><a href="./index.html">Overview</a><a href="./getting-started.html">Getting started</a><a href="./march-for-web-developers.html">March for web developers</a><a href="./project-structure.html">Project structure</a><a href="./coming-from-phoenix.html">Coming from Phoenix</a><h2>Guides</h2><a href="./request-lifecycle.html">Request lifecycle</a><a href="./routing.html">Routing</a><a href="./controllers.html">Controllers</a><a href="./templates.html">Templates</a><a href="./forms.html">Forms</a><a href="./islands.html" aria-current="page">Islands</a><a href="./https.html">HTTPS and HTTP/3</a><a href="./audit.html">Audit your app</a><a href="./coding-agents.html">Coding agents</a><h2>Reference</h2><a href="./commands.html">Commands</a><a href="./status.html">What works today</a><a href="./performance.html">Performance</a>
+    </nav>
+    
+    <div class="page">
+    <main class="prose" id="main">
+    <h1 id="islands">Islands</h1><p>An island is a part of a page that responds without loading a new page. The rest of the page stays plain HTML. You write an island in March, and Bastion compiles it to WebAssembly for the browser.</p><p>This page builds a ticket counter with two buttons. Here is <a href="https://github.com/march-language/bastion/blob/main/guides/examples/islands/quantity.march" rel="noopener noreferrer">the whole island</a>.</p><h2 id="who-owns-the-state">Who owns the state?</h2><p>Decide this first.</p><table><thead><tr><th>The state belongs to</th><th>Use</th><th>Good for</th></tr></thead><tbody><tr><td>this visitor&#39;s page</td><td>a client island</td><td>tabs, toggles, counters</td></tr><tr><td>everyone, so all pages must agree</td><td>a server island</td><td>scores, dashboards, notifications</td></tr></tbody></table><p>A client island runs in the browser as WebAssembly. A server island runs on your server, which sends new HTML over a WebSocket. The counter in a new app&#39;s <code>lib/counter.march</code> is a server island. This page builds a client island.</p><h2 id="install-the-compiler-tools">Install the compiler tools</h2><p>Compiling to WebAssembly needs Clang and <code>wasm-ld</code>. On Debian or Ubuntu:</p><pre><code class="language-sh">sudo apt-get install clang lld</code></pre><p>On macOS, Apple&#39;s Clang can&#39;t build WebAssembly, so run <code>brew install llvm lld</code>. March finds that one by itself.</p><p>If your usual <code>clang</code> can&#39;t build WebAssembly, set <code>MARCH_WASM_CLANG</code> to the path of one that can.</p><h2 id="write-the-island">Write the island</h2><p>Create <code>lib/quantity.march</code>. The <code>-- @island</code> line above the module tells Bastion to compile it for the browser.</p><p>An island has a starting state, a function that changes it, and a function that draws it:</p><pre><code class="language-march">-- @island
+mod Quantity do
+
+  fn initial_state() : String do &quot;1&quot; end
+
+  fn update(state_json : String, msg_json : String) : String do
+    let count = read(state_json)
+    match msg_json do
+    &quot;{\&quot;tag\&quot;:\&quot;More\&quot;}&quot; -&gt; int_to_string(count + 1)
+    &quot;{\&quot;tag\&quot;:\&quot;Less\&quot;}&quot; -&gt; int_to_string(if count &gt; 1 do count - 1 else 1 end)
+    _                    -&gt; state_json
+    end
+  end
+
+  fn render(state_json : String) : IOList do
+    let count = read(state_json)
+    ~H&quot;&quot;&quot;
+    &lt;button type=&quot;button&quot; data-on-click=&quot;Less&quot;&gt;Less&lt;/button&gt;
+    &lt;output&gt;${count}&lt;/output&gt;
+    &lt;button type=&quot;button&quot; data-on-click=&quot;More&quot;&gt;More&lt;/button&gt;
+    &quot;&quot;&quot;
+  end
+
+  fn render_html(state_json : String) : String do
+    IOList.to_string(render(state_json))
+  end
+
+  pfn read(state_json : String) : Int do
+    Result.unwrap_or(String.to_int(state_json), 1)
+  end
+
+end</code></pre><ul><li><p><strong>State is JSON text.</strong> This island&#39;s whole state is one number, such as <code>3</code>.</p></li><li><p><strong>Clicks become messages.</strong> <code>data-on-click=&quot;More&quot;</code> sends <code>{&quot;tag&quot;:&quot;More&quot;}</code> to <code>update</code>, which returns the new state.</p></li><li><p><strong><code>render</code> draws the state in the browser.</strong> <code>~H</code> escapes the values you put in it, as it does on the server. <code>render_html</code> gives the server the same HTML, so visitors see the counter before the WebAssembly has loaded.</p></li></ul><blockquote><p><strong>March note:</strong> <code>match</code> can compare whole strings. The <code>_</code> line catches every other message and leaves the state alone.</p></blockquote><h2 id="put-it-on-a-page">Put it on a page</h2><p><code>Islands.wrap</code> puts the server&#39;s HTML in an element that names the island and holds its starting state. This is <code>lib/ticket_page.march</code>:</p><pre><code class="language-march">fn show(conn : Conn) : Conn do
+  let state  = Quantity.initial_state()
+  let island = Islands.wrap(&quot;Quantity&quot;, Islands.eager(), state, Quantity.render_html(state))
+  let html = ~H&quot;&quot;&quot;
+  &lt;!DOCTYPE html&gt;
+  &lt;html lang=&quot;en&quot;&gt;
+  &lt;head&gt;&lt;meta charset=&quot;utf-8&quot;&gt;&lt;title&gt;Tickets&lt;/title&gt;&lt;/head&gt;
+  &lt;body&gt;
+    &lt;h1&gt;How many tickets?&lt;/h1&gt;
+    ${IOList.Str(island)}
+    &lt;script src=&quot;/_bastion/islands.js&quot;&gt;&lt;/script&gt;
+  &lt;/body&gt;
+  &lt;/html&gt;
+  &quot;&quot;&quot;
+  Response.html(conn, 200, IOList.to_string(html))
+end</code></pre><p><code>IOList.Str</code> inserts text as HTML without escaping it. That is safe here because <code>~H</code> already escaped the value inside it. The script tag loads Bastion&#39;s island code, and a new app already serves it.</p><p>Import <code>TicketPage</code> in <code>lib/hello/router.march</code>, and add a route beside the others:</p><pre><code class="language-text">|&gt; Router.get(&quot;/tickets&quot;, fn conn -&gt; TicketPage.show(conn))</code></pre><h2 id="compile-and-run-it">Compile and run it</h2><pre><code class="language-sh">forge bastion.build.islands
+forge bastion.server</code></pre><p>The first command writes <code>priv/static/islands/quantity-&lt;hash&gt;.wasm</code> and a <code>manifest.json</code> that names it. This counter comes to about 34 KB. Run it again whenever you change an island.</p><p>Open <a href="http://localhost:4000/tickets" rel="noopener noreferrer">http://localhost:4000/tickets</a> and press the buttons. The count changes without waiting for the server. The page does send each message to the server afterwards, marked as already handled.</p><p><code>forge bastion.release</code> compiles the islands for you.</p><h2 id="choose-when-it-starts">Choose when it starts</h2><p>The second argument to <code>Islands.wrap</code> says when the browser starts the island. Visitors see its HTML either way, so pick the latest moment that still feels instant.</p><table><thead><tr><th>Call</th><th>The island starts</th></tr></thead><tbody><tr><td><code>Islands.eager()</code></td><td>straight away</td></tr><tr><td><code>Islands.lazy_hydrate()</code></td><td>when the page has loaded</td></tr><tr><td><code>Islands.on_idle()</code></td><td>when the browser has nothing else to do</td></tr><tr><td><code>Islands.on_visible()</code></td><td>when it scrolls into view</td></tr><tr><td><code>Islands.on_interaction()</code></td><td>at the first click, focus or key press</td></tr></tbody></table><h2 id="what-an-island-cant-do">What an island can&#39;t do</h2><p>An island runs inside a browser tab, so it has no access to a server&#39;s files, sockets or processes. These don&#39;t compile for the browser:</p><ul><li><p>files, sockets, <code>HttpClient</code> and running other programs</p></li><li><p>actors, tasks, timers and <code>Vault</code></p></li><li><p>catching a panic, which stops the island instead</p></li><li><p>gzip, zstd and brotli compression</p></li></ul><p>If an island uses one, <code>forge bastion.build.islands</code> fails and names the function and the line. Keep that work on the server.</p><p>Most other code works, including <code>~H</code>, <code>Json</code>, <code>Map</code> and <code>Crypto</code>. <code>println</code> compiles but prints nothing.</p><p>An island contains only the March code it uses. <code>Json.parse</code> adds about 36 KB, so a small island can compare the whole message, as <code>update</code> does here.</p><h2 id="start-from-a-generated-island">Start from a generated island</h2><p>This writes a small on/off switch to <code>lib/islands/switch.march</code> and compiles it:</p><pre><code class="language-sh">forge bastion.gen.island Switch --compile</code></pre><h2 id="common-mistakes">Common mistakes</h2><ul><li><p><strong>The buttons do nothing.</strong> The page is missing the <code>islands.js</code> script, or you haven&#39;t run <code>forge bastion.build.islands</code>.</p></li><li><p><strong>The name doesn&#39;t match.</strong> The first argument to <code>Islands.wrap</code> has to be the module&#39;s name, such as <code>&quot;Quantity&quot;</code>.</p></li><li><p><strong>Trusting the state.</strong> A visitor can change anything in their own browser. Check the number again on the server when they buy the tickets.</p></li></ul><h2 id="next">Next</h2><p>See the <a href="index.html">guide index</a> for what&#39;s coming next.</p>
+    <p class="edit"><a href="https://github.com/march-language/bastion/edit/main/guides/islands.md">Edit this page on GitHub</a></p>
+    <nav class="turn" aria-label="Previous and next pages"><a href="./forms.html"><small>Previous</small>Forms</a><a href="./https.html"><small>Next</small>HTTPS and HTTP/3</a></nav>
+    </main>
+    <nav class="toc" aria-label="On this page"></nav>
+    </div>
+    </div>
+    <dialog aria-label="Search the documentation">
+      <input id="search" type="search" placeholder="Search the documentation" autocomplete="off" aria-label="Search">
+      <div class="results" aria-live="polite"></div>
+    </dialog>
+    
+    <script type="module" src="../site.js"></script>
+    </body>
+    </html>
+    

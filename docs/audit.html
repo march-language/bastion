@@ -1,0 +1,59 @@
+
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+    <meta charset="utf-8">
+    <title>Audit your app · Bastion</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Find missing protections and heavy pages with one command.">
+    <meta property="og:title" content="Audit your app · Bastion">
+    <meta property="og:description" content="Find missing protections and heavy pages with one command.">
+    <meta property="og:type" content="website">
+    <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="../site.css">
+    <script src="../theme.js"></script>
+    </head>
+    <body class="docs">
+    <a class="skip" href="#main">Skip to content</a>
+    
+    
+    <header class="top">
+      <a class="brand" href="../index.html"><img src="../favicon.svg" alt="" width="30" height="30">Bastion</a>
+      <a href="../docs/index.html">Docs</a>
+      <a href="https://github.com/march-language/bastion">GitHub</a>
+      <button class="icon" id="theme" type="button" aria-label="Switch between light and dark"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg></button>
+      
+    <button class="icon only-small" type="button" data-search aria-label="Search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg></button>
+    <button class="icon only-small" type="button" id="menu" aria-label="Contents" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+    
+    </header>
+    
+    <div class="shell">
+    
+    <nav class="side" aria-label="Documentation">
+    <button class="find" type="button" data-search>Search <kbd>Ctrl K</kbd></button>
+    <h2>Start here</h2><a href="./index.html">Overview</a><a href="./getting-started.html">Getting started</a><a href="./march-for-web-developers.html">March for web developers</a><a href="./project-structure.html">Project structure</a><a href="./coming-from-phoenix.html">Coming from Phoenix</a><h2>Guides</h2><a href="./request-lifecycle.html">Request lifecycle</a><a href="./routing.html">Routing</a><a href="./controllers.html">Controllers</a><a href="./templates.html">Templates</a><a href="./forms.html">Forms</a><a href="./islands.html">Islands</a><a href="./https.html">HTTPS and HTTP/3</a><a href="./audit.html" aria-current="page">Audit your app</a><a href="./coding-agents.html">Coding agents</a><h2>Reference</h2><a href="./commands.html">Commands</a><a href="./status.html">What works today</a><a href="./performance.html">Performance</a>
+    </nav>
+    
+    <div class="page">
+    <main class="prose" id="main">
+    <h1 id="audit-your-app">Audit your app</h1><p><code>forge bastion.audit</code> looks for common mistakes in your app: a form that another website could send, a page without security headers, a login that anyone can guess at full speed.</p><pre><code class="language-sh">forge bastion.audit</code></pre><pre><code class="language-text">error: no-csrf (lib/my_app.march:27, MyApp.build_router)
+  POST /posts can change data, but nothing calls CSRF.protect. Another website could send the form for a visitor who is logged in.
+
+Checked the code and 4 pages.
+1 error, 0 warnings, 0 notes. What each one means: https://march-language.github.io/bastion/docs/audit.html</code></pre><p>It takes 10 to 20 seconds.</p><h2 id="what-it-looks-at">What it looks at</h2><p><strong>Your code.</strong> The compiler knows which functions your <code>main</code> can reach. The audit asks whether <code>CSRF.protect</code> is one of them, for example.</p><p><strong>Your pages,</strong> if <code>forge bastion.server</code> is running. The audit sends a <code>GET</code> to each route without a parameter, up to 50 of them, and reads the answers. It isn&#39;t logged in, and it never sends a <code>POST</code>. If the app isn&#39;t running, it checks the code and says that it skipped the pages.</p><blockquote><p><strong>No findings doesn&#39;t mean your app is safe.</strong> The audit knows that your app calls <code>CSRF.protect</code>. It doesn&#39;t know whether every route goes through it. It can&#39;t see that a page shows one user another user&#39;s data. Read a finding as &quot;check this&quot;.</p></blockquote><h2 id="the-rules">The rules</h2><p>An <strong>error</strong> should be fixed before you deploy. A <strong>warning</strong> is usually worth fixing. A <strong>note</strong> is about speed.</p><h3 id="in-the-code">In the code</h3><table><thead><tr><th>Rule</th><th>Kind</th><th>What to do</th></tr></thead><tbody><tr><td><code>no-csrf</code></td><td>error</td><td>A <code>POST</code>, <code>PUT</code>, <code>PATCH</code> or <code>DELETE</code> route exists, and nothing calls <code>CSRF.protect</code>. Call it before your router, as a new app does. If your app only takes JSON from programs that send no cookies, ignore this rule</td></tr><tr><td><code>no-security-headers</code></td><td>warning</td><td>Call <code>SecurityHeaders.defaults(conn)</code> first in your handler</td></tr><tr><td><code>login-without-rate-limit</code></td><td>warning</td><td>Call <code>RateLimit.check</code> before you check a password</td></tr><tr><td><code>open-topics</code></td><td>warning</td><td><code>IslandSocket.allow_all_topics</code> lets every visitor subscribe to every topic. Use <code>IslandSocket.with_topic_policy</code> if some topics are private</td></tr><tr><td><code>open-cors</code></td><td>warning</td><td><code>Cors.config_open</code> lets every website read your answers. List the websites with <code>Cors.config</code>. If your API is public, ignore this rule</td></tr></tbody></table><h3 id="in-the-pages">In the pages</h3><table><thead><tr><th>Rule</th><th>Kind</th><th>What to do</th></tr></thead><tbody><tr><td><code>page-fails</code></td><td>error</td><td>The page answers with a status of 500 or more. Look in the log</td></tr><tr><td><code>form-without-token</code></td><td>error</td><td>A form sends a <code>POST</code> without the <code>_csrf_token</code> field, so <code>CSRF.protect</code> will refuse it. See <a href="forms.html">Forms</a></td></tr><tr><td><code>page-without-csp</code></td><td>warning</td><td>Send a <code>Content-Security-Policy</code> header, which limits what an injected script can do. New apps do. In an older app, call <code>BastionCSP.protect(conn)</code> after <code>SecurityHeaders.defaults(conn)</code>, then try your pages: see <a href="request-lifecycle.html#content-security-policy">Content-Security-Policy</a></td></tr><tr><td><code>page-without-nosniff</code></td><td>warning</td><td>Send <code>X-Content-Type-Options: nosniff</code>. <code>SecurityHeaders.defaults</code> does</td></tr><tr><td><code>page-can-be-framed</code></td><td>warning</td><td>Send <code>X-Frame-Options</code>, or <code>frame-ancestors</code> in the policy. <code>SecurityHeaders.defaults</code> does</td></tr><tr><td><code>weak-cookie</code></td><td>warning</td><td>Set the cookie with <code>HttpOnly</code> and <code>SameSite</code>. If your own script has to read it, leave <code>HttpOnly</code> out and ignore this rule</td></tr><tr><td><code>repeated-query</code></td><td>warning</td><td>One request ran the same query 5 or more times. Load all the rows with one query instead, with <code>WHERE id IN (...)</code> or <code>Preload</code>. The audit sees reads only with Depot 0.10.0 or newer. See <a href="coding-agents.html#database-queries">Database queries</a></td></tr><tr><td><code>large-page</code></td><td>note</td><td>The page is over 50 KB and isn&#39;t compressed. Wrap your handler with <code>Bastion.Compression.wrap</code></td></tr><tr><td><code>many-eager-islands</code></td><td>note</td><td>More than 5 islands start at once. Let the ones further down wait: see <a href="islands.html">Islands</a></td></tr><tr><td><code>large-island-state</code></td><td>note</td><td>An island&#39;s state is over 20 KB. Send less of it</td></tr></tbody></table><h2 id="run-it-in-ci">Run it in CI</h2><p>It exits with 1 if it finds an error, and with 2 if it couldn&#39;t look, for example because the code doesn&#39;t compile. Warnings and notes don&#39;t fail it.</p><pre><code class="language-sh">forge bastion.audit --code-only</code></pre><table><thead><tr><th>Option</th><th>What it does</th></tr></thead><tbody><tr><td><code>--code-only</code></td><td>Skips the pages, even if the app is running</td></tr><tr><td><code>--ignore no-csrf,open-cors</code></td><td>Leaves out these rules</td></tr><tr><td><code>--json</code></td><td>Prints the findings as JSON, for another program</td></tr></tbody></table><p>A coding agent can run the audit with the <code>audit</code> tool: see <a href="coding-agents.html">Coding agents</a>.</p>
+    <p class="edit"><a href="https://github.com/march-language/bastion/edit/main/guides/audit.md">Edit this page on GitHub</a></p>
+    <nav class="turn" aria-label="Previous and next pages"><a href="./https.html"><small>Previous</small>HTTPS and HTTP/3</a><a href="./coding-agents.html"><small>Next</small>Coding agents</a></nav>
+    </main>
+    <nav class="toc" aria-label="On this page"></nav>
+    </div>
+    </div>
+    <dialog aria-label="Search the documentation">
+      <input id="search" type="search" placeholder="Search the documentation" autocomplete="off" aria-label="Search">
+      <div class="results" aria-live="polite"></div>
+    </dialog>
+    
+    <script type="module" src="../site.js"></script>
+    </body>
+    </html>
+    

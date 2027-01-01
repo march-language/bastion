@@ -1,0 +1,55 @@
+
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+    <meta charset="utf-8">
+    <title>What works today · Bastion</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Which parts of Bastion are built, which are partial, and which are only planned.">
+    <meta property="og:title" content="What works today · Bastion">
+    <meta property="og:description" content="Which parts of Bastion are built, which are partial, and which are only planned.">
+    <meta property="og:type" content="website">
+    <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="../site.css">
+    <script src="../theme.js"></script>
+    </head>
+    <body class="docs">
+    <a class="skip" href="#main">Skip to content</a>
+    
+    
+    <header class="top">
+      <a class="brand" href="../index.html"><img src="../favicon.svg" alt="" width="30" height="30">Bastion</a>
+      <a href="../docs/index.html">Docs</a>
+      <a href="https://github.com/march-language/bastion">GitHub</a>
+      <button class="icon" id="theme" type="button" aria-label="Switch between light and dark"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg></button>
+      
+    <button class="icon only-small" type="button" data-search aria-label="Search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg></button>
+    <button class="icon only-small" type="button" id="menu" aria-label="Contents" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+    
+    </header>
+    
+    <div class="shell">
+    
+    <nav class="side" aria-label="Documentation">
+    <button class="find" type="button" data-search>Search <kbd>Ctrl K</kbd></button>
+    <h2>Start here</h2><a href="./index.html">Overview</a><a href="./getting-started.html">Getting started</a><a href="./march-for-web-developers.html">March for web developers</a><a href="./project-structure.html">Project structure</a><a href="./coming-from-phoenix.html">Coming from Phoenix</a><h2>Guides</h2><a href="./request-lifecycle.html">Request lifecycle</a><a href="./routing.html">Routing</a><a href="./controllers.html">Controllers</a><a href="./templates.html">Templates</a><a href="./forms.html">Forms</a><a href="./islands.html">Islands</a><a href="./https.html">HTTPS and HTTP/3</a><a href="./audit.html">Audit your app</a><a href="./coding-agents.html">Coding agents</a><h2>Reference</h2><a href="./commands.html">Commands</a><a href="./status.html" aria-current="page">What works today</a><a href="./performance.html">Performance</a>
+    </nav>
+    
+    <div class="page">
+    <main class="prose" id="main">
+    <h1 id="what-works-today">What works today</h1><p>Bastion is at version 0.10. This page is a short version of the <a href="https://github.com/march-language/bastion/blob/main/specs/features.md" rel="noopener noreferrer">feature list</a> kept with the source, which names every module and function.</p><h2 id="built">Built</h2><table><thead><tr><th>Area</th><th>What you get</th></tr></thead><tbody><tr><td>Requests</td><td>Routing with nested routers, middleware pipelines, controllers, error pages, brotli and gzip compression, HTTPS, HTTP/2 and HTTP/3</td></tr><tr><td>HTML</td><td><code>~H</code> templates that escape text, component files with named slots, forms, flash messages</td></tr><tr><td>Input</td><td>Validation with <code>Gate</code>, file uploads, idempotency keys</td></tr><tr><td>Security</td><td>Signed cookie sessions, CSRF protection, content security policy, CORS, rate limits, password hashing, login middleware</td></tr><tr><td>Islands</td><td>March modules compiled to WebAssembly that run in the browser, or islands whose state the server owns and pushes</td></tr><tr><td>Live updates</td><td>Channels and PubSub over WebSockets</td></tr><tr><td>Offline</td><td>A web manifest, a service worker, and pages you mark as safe to save</td></tr><tr><td>Data</td><td>PostgreSQL through Depot, with migrations and generators</td></tr><tr><td>Running it</td><td>Structured logs, metrics, health checks, draining for deploys, release builds with an optional Dockerfile</td></tr><tr><td>Testing</td><td>Helpers for requests, login, channels, islands and a database sandbox</td></tr></tbody></table><h2 id="partial">Partial</h2><ul><li><p><strong>OpenTelemetry.</strong> Bastion builds valid trace data but doesn&#39;t send it anywhere yet.</p></li><li><p><strong>Error overlay.</strong> A crash shows an overlay in development and a plain error page in production. The console for inspecting the crashed request isn&#39;t built.</p></li><li><p><strong>Route helpers.</strong> <code>forge bastion.routes --gen</code> writes typed path helpers. Nothing yet checks at compile time that every link uses them.</p></li></ul><h2 id="planned">Planned</h2><p>Scoped CSS with a <code>~CSS</code> sigil, configuration from environment variables, presence tracking, background jobs, static site generation, and translations.</p>
+    <p class="edit"><a href="https://github.com/march-language/bastion/edit/main/site/pages/docs/status.md">Edit this page on GitHub</a></p>
+    <nav class="turn" aria-label="Previous and next pages"><a href="./commands.html"><small>Previous</small>Commands</a><a href="./performance.html"><small>Next</small>Performance</a></nav>
+    </main>
+    <nav class="toc" aria-label="On this page"></nav>
+    </div>
+    </div>
+    <dialog aria-label="Search the documentation">
+      <input id="search" type="search" placeholder="Search the documentation" autocomplete="off" aria-label="Search">
+      <div class="results" aria-live="polite"></div>
+    </dialog>
+    
+    <script type="module" src="../site.js"></script>
+    </body>
+    </html>
+    

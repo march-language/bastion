@@ -1,0 +1,55 @@
+
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+    <meta charset="utf-8">
+    <title>Coming from Phoenix · Bastion</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="What Phoenix developers will recognise in Bastion, and what is different or missing.">
+    <meta property="og:title" content="Coming from Phoenix · Bastion">
+    <meta property="og:description" content="What Phoenix developers will recognise in Bastion, and what is different or missing.">
+    <meta property="og:type" content="website">
+    <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="../site.css">
+    <script src="../theme.js"></script>
+    </head>
+    <body class="docs">
+    <a class="skip" href="#main">Skip to content</a>
+    
+    
+    <header class="top">
+      <a class="brand" href="../index.html"><img src="../favicon.svg" alt="" width="30" height="30">Bastion</a>
+      <a href="../docs/index.html">Docs</a>
+      <a href="https://github.com/march-language/bastion">GitHub</a>
+      <button class="icon" id="theme" type="button" aria-label="Switch between light and dark"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg></button>
+      
+    <button class="icon only-small" type="button" data-search aria-label="Search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg></button>
+    <button class="icon only-small" type="button" id="menu" aria-label="Contents" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+    
+    </header>
+    
+    <div class="shell">
+    
+    <nav class="side" aria-label="Documentation">
+    <button class="find" type="button" data-search>Search <kbd>Ctrl K</kbd></button>
+    <h2>Start here</h2><a href="./index.html">Overview</a><a href="./getting-started.html">Getting started</a><a href="./march-for-web-developers.html">March for web developers</a><a href="./project-structure.html">Project structure</a><a href="./coming-from-phoenix.html" aria-current="page">Coming from Phoenix</a><h2>Guides</h2><a href="./request-lifecycle.html">Request lifecycle</a><a href="./routing.html">Routing</a><a href="./controllers.html">Controllers</a><a href="./templates.html">Templates</a><a href="./forms.html">Forms</a><a href="./islands.html">Islands</a><a href="./https.html">HTTPS and HTTP/3</a><a href="./audit.html">Audit your app</a><a href="./coding-agents.html">Coding agents</a><h2>Reference</h2><a href="./commands.html">Commands</a><a href="./status.html">What works today</a><a href="./performance.html">Performance</a>
+    </nav>
+    
+    <div class="page">
+    <main class="prose" id="main">
+    <h1 id="coming-from-phoenix">Coming from Phoenix</h1><p>Bastion follows Phoenix closely: a request is a <code>conn</code> passed through plugs, templates use <code>~H</code>, and generators write code you own. This page maps what you know onto Bastion, then lists what is different.</p><h2 id="the-same-idea-under-another-name">The same idea, under another name</h2><table><thead><tr><th>In Phoenix</th><th>In Bastion</th></tr></thead><tbody><tr><td><code>mix phx.new</code></td><td><code>forge bastion.new</code></td></tr><tr><td><code>mix phx.server</code></td><td><code>forge bastion.server</code></td></tr><tr><td><code>mix phx.routes</code></td><td><code>forge bastion.routes</code></td></tr><tr><td><code>mix phx.gen.auth</code></td><td><code>forge bastion.gen.auth</code></td></tr><tr><td>Plug and <code>Plug.Conn</code></td><td>A plug is a function from <code>Conn</code> to <code>Conn</code></td></tr><tr><td>Pipelines in the router</td><td><code>Middleware.pipeline</code>, a list of plugs</td></tr><tr><td><code>scope</code> in the router</td><td><code>Router.scope</code>, which mounts one router inside another</td></tr><tr><td>HEEx and <code>~H</code></td><td><code>~H</code>, and <code>.march.html</code> component files with slots</td></tr><tr><td>Ecto changesets</td><td><code>Gate</code></td></tr><tr><td>Ecto and migrations</td><td>Depot, for PostgreSQL</td></tr><tr><td>Channels and <code>Phoenix.PubSub</code></td><td>Channels and <code>Bastion.PubSub</code></td></tr><tr><td>LiveView</td><td>Islands, described below</td></tr><tr><td><code>:telemetry</code></td><td><code>Bastion.Telemetry</code></td></tr><tr><td>ETS</td><td>Vault, from March&#39;s standard library</td></tr><tr><td><code>mix release</code></td><td><code>forge bastion.release</code></td></tr></tbody></table><h2 id="what-is-different">What is different</h2><ul><li><p><strong>Types are checked before the app runs.</strong> March is statically typed and compiles to a native program. Run <code>forge check</code> after an edit to see type errors in a few seconds.</p></li><li><p><strong>Routes are function calls.</strong> There is no router macro. You build a router value with <code>Router.get</code>, <code>Router.post</code> and <code>Router.scope</code>. See <a href="routing.html">Routing</a>.</p></li><li><p><strong>Escaping follows the type.</strong> A <code>String</code> you put in a template is escaped. HTML made by <code>~H</code> is an <code>IOList</code> and is inserted as it is. See <a href="templates.html">Templates</a>.</p></li><li><p><strong>Islands, not LiveView.</strong> A page is plain server-rendered HTML, and only its interactive parts are islands. A server-owned island is the nearest thing to a LiveView: the server holds the state and pushes each change. Bastion doesn&#39;t keep a process for each page. A client island has no Phoenix counterpart: its March code runs in the browser as WebAssembly. See <a href="islands.html">Islands</a>.</p></li><li><p><strong>A new app doesn&#39;t reload the browser for you.</strong> <code>forge bastion.server</code> restarts your app when you save, and you reload the page. The <code>Bastion.Dev.live_reload</code> plug does the reload for you, but the generated app doesn&#39;t add it.</p></li></ul><h2 id="what-is-missing">What is missing</h2><ul><li><p><strong>No Presence.</strong> Tracking who is online is planned.</p></li><li><p><strong>PubSub stays on one machine.</strong> A broadcast doesn&#39;t reach other servers.</p></li><li><p><strong>No background jobs or mailer.</strong></p></li></ul><p><a href="status.html">What works today</a> has the full list.</p>
+    <p class="edit"><a href="https://github.com/march-language/bastion/edit/main/site/pages/docs/coming-from-phoenix.md">Edit this page on GitHub</a></p>
+    <nav class="turn" aria-label="Previous and next pages"><a href="./project-structure.html"><small>Previous</small>Project structure</a><a href="./request-lifecycle.html"><small>Next</small>Request lifecycle</a></nav>
+    </main>
+    <nav class="toc" aria-label="On this page"></nav>
+    </div>
+    </div>
+    <dialog aria-label="Search the documentation">
+      <input id="search" type="search" placeholder="Search the documentation" autocomplete="off" aria-label="Search">
+      <div class="results" aria-live="polite"></div>
+    </dialog>
+    
+    <script type="module" src="../site.js"></script>
+    </body>
+    </html>
+    
