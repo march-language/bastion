@@ -22,12 +22,21 @@ All notable changes to Bastion are listed here, newest first.
 - **The generated Dockerfile uses Ubuntu 26.04,** which has OpenSSL 3.5; it was
   24.04. Its health check also works when the app serves HTTPS. An image you
   already have doesn't change until you run `forge bastion.release --dockerfile` again.
-- Build against March main `94d2f4e6`. Compiled apps no longer leak the input of
+- Build against March main `eac11c79`. Compiled apps no longer leak the input of
   each compressed response. On Linux, HTTP/3 uses up to 8 threads instead of one.
   A client that changed its address twice in quick succession no longer loses its
   connection.
 - Fixed by the same March version: compiled code that called an app's own
   `compare`, `eq`, `show` or `hash` in another module could run the wrong function.
+- **March is stricter about a few things in your app.** A module that your app
+  loads can't refer to the app's main module: move what they share into a module
+  of its own. Two test files can't have the same module name. A test file must
+  declare the capabilities it uses itself, so one that calls `Check.all` must
+  say `needs IO.Clock, IO.Process`.
+- **Share functions between tests** in `test/test_helpers.march`. Test files can
+  also call each other, and each file's `setup` now runs only for its own tests.
+- Fixed by the same March version: a value in `url(...)` inside a `style`
+  attribute of a `~H` template could write CSS.
 - `Opts` can now hold a function that listens on the network. If you wrote a
   public function that takes the result of `with_http3`, its parameter is
   `opts : Opts needs c`. Code that doesn't use HTTP/3 needs no change.

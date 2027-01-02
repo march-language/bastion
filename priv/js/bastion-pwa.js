@@ -118,15 +118,15 @@ async function clear_if_asked() {
         {
           const $t2 = all_cookies();
           {
-            let $rc_3485;
+            let $rc_3525;
             {
-              const $t1_i8407 = march_string_split($t2, ";");
+              const $t1_i9088 = march_string_split($t2, ";");
               {
-                const $t5_i8408 = { $: "$Clo_$lam0_Bastion_PwaRules_wants_clear$0_Bastion_PwaRules_wants_clear", _0: $lam0_Bastion_PwaRules_wants_clear$apply$0_Bastion_PwaRules_wants_clear };
-                $rc_3485 = List$any$List_String$Fn_String_Bool($t1_i8407, $t5_i8408);
+                const $t5_i9089 = { $: "$Clo_$lam0_Bastion_PwaRules_wants_clear$0_Bastion_PwaRules_wants_clear", _0: $lam0_Bastion_PwaRules_wants_clear$apply$0_Bastion_PwaRules_wants_clear };
+                $rc_3525 = List$any$List_String$Fn_String_Bool($t1_i9088, $t5_i9089);
               }
             }
-            $t3 = $rc_3485;
+            $t3 = $rc_3525;
           }
         }
       } else {
@@ -139,8 +139,8 @@ async function clear_if_asked() {
         {
           const $t4 = "bastion-pages";
           {
-            const $rc_3484 = (await remove_cache$clo._0(remove_cache$clo, "bastion-pages"));
-            $eff = $rc_3484;
+            const $rc_3524 = (await remove_cache$clo._0(remove_cache$clo, "bastion-pages"));
+            $eff = $rc_3524;
           }
         }
       }
@@ -153,8 +153,8 @@ async function clear_if_asked() {
             $t6 = "bastion_pwa_clear=; Path=/; Max-Age=0";
           }
           {
-            const $rc_3482 = write_cookie$clo._0(write_cookie$clo, $t6);
-            $eff = $rc_3482;
+            const $rc_3522 = write_cookie$clo._0(write_cookie$clo, $t6);
+            $eff = $rc_3522;
           }
         }
       }
@@ -163,16 +163,16 @@ async function clear_if_asked() {
         {
           const $t7 = page_marker();
           {
-            const $rc_3481 = ($t7 === "saved");
-            $t8 = $rc_3481;
+            const $rc_3521 = ($t7 === "saved");
+            $t8 = $rc_3521;
           }
         }
         if ($t8 === true) {
           {
             const $t9 = this_window();
             {
-              const $rc_3480 = reload_page$clo._0(reload_page$clo, $t9);
-              return $rc_3480;
+              const $rc_3520 = reload_page$clo._0(reload_page$clo, $t9);
+              return $rc_3520;
             }
           }
         } else {
@@ -204,8 +204,8 @@ async function main() {
             {
               const $t3 = ready_state();
               {
-                const $rc_3486 = ($t3 === "complete");
-                $t4 = $rc_3486;
+                const $rc_3526 = ($t3 === "complete");
+                $t4 = $rc_3526;
               }
             }
             if ($t4 === true) {
@@ -342,27 +342,27 @@ function $lam0_Bastion_PwaRules_first_page_assets$apply$0_Bastion_PwaRules_first
       {
         let $t2;
         {
-          let $t2_i18946;
+          let $t2_i18795;
           {
-            const $t1_i18945 = file.origin;
-            $t2_i18946 = ($t1_i18945 === page_origin);
+            const $t1_i18794 = file.origin;
+            $t2_i18795 = ($t1_i18794 === page_origin);
           }
-          if ($t2_i18946 === true) {
+          if ($t2_i18795 === true) {
             {
-              const $t3_i18947 = { $: "Nil" };
+              const $t3_i18796 = { $: "Nil" };
               {
-                const $t4_i18948 = { $: "Cons", _0: "img", _1: $t3_i18947 };
+                const $t4_i18797 = { $: "Cons", _0: "img", _1: $t3_i18796 };
                 {
-                  const $t5_i18949 = { $: "Cons", _0: "css", _1: $t4_i18948 };
+                  const $t5_i18798 = { $: "Cons", _0: "css", _1: $t4_i18797 };
                   {
-                    const $t6_i18950 = { $: "Cons", _0: "script", _1: $t5_i18949 };
+                    const $t6_i18799 = { $: "Cons", _0: "script", _1: $t5_i18798 };
                     {
-                      const $t7_i18951 = { $: "Cons", _0: "link", _1: $t6_i18950 };
+                      const $t7_i18800 = { $: "Cons", _0: "link", _1: $t6_i18799 };
                       {
-                        const $t8_i18952 = file.initiator;
+                        const $t8_i18801 = file.initiator;
                         {
-                          const $t1_i8316_i18955 = { $: "$Clo_$lam0_List_member$0_List_member_List_String_String", _0: $lam0_List_member$apply$0_List_member_List_String_String, _1: $t8_i18952 };
-                          $t2 = List$any$List_String$Fn_String_Bool($t7_i18951, $t1_i8316_i18955);
+                          const $t1_i8997_i18804 = { $: "$Clo_$lam0_List_member$0_List_member_List_String_String", _0: $lam0_List_member$apply$0_List_member_List_String_String, _1: $t8_i18801 };
+                          $t2 = List$any$List_String$Fn_String_Bool($t7_i18800, $t1_i8997_i18804);
                         }
                       }
                     }
@@ -380,8 +380,8 @@ function $lam0_Bastion_PwaRules_first_page_assets$apply$0_Bastion_PwaRules_first
             {
               const $t3 = file.url;
               {
-                const $t1_i12319 = { $: "$Clo_$lam0_List_member$0_List_member_List_String_String", _0: $lam0_List_member$apply$0_List_member_List_String_String, _1: $t3 };
-                $t4 = List$any$List_String$Fn_String_Bool(urls, $t1_i12319);
+                const $t1_i12780 = { $: "$Clo_$lam0_List_member$0_List_member_List_String_String", _0: $lam0_List_member$apply$0_List_member_List_String_String, _1: $t3 };
+                $t4 = List$any$List_String$Fn_String_Bool(urls, $t1_i12780);
               }
             }
             $t5 = (!$t4);
@@ -405,8 +405,8 @@ function $lam0_Bastion_PwaRules_wants_clear$apply$0_Bastion_PwaRules_wants_clear
   {
     let $t2;
     {
-      const $rc_4533 = march_string_trim(cookie);
-      $t2 = $rc_4533;
+      const $rc_4718 = march_string_trim(cookie);
+      $t2 = $rc_4718;
     }
     {
       let $t4;
@@ -415,8 +415,8 @@ function $lam0_Bastion_PwaRules_wants_clear$apply$0_Bastion_PwaRules_wants_clear
         $t4 = "bastion_pwa_clear=1";
       }
       {
-        const $rc_4531 = ($t2 === $t4);
-        return $rc_4531;
+        const $rc_4716 = ($t2 === $t4);
+        return $rc_4716;
       }
     }
   }
@@ -429,25 +429,25 @@ async function $lam0_start_clearing$apply$0_start_clearing($clo) {
 }
 async function $lam0_main$apply$0_main($clo) {
   {
-    let $t2_i18957;
+    let $t2_i18806;
     {
-      const $t1_i18956 = { $: "$Clo_$lam0_start_clearing$0_start_clearing", _0: $lam0_start_clearing$apply$0_start_clearing };
-      $t2_i18957 = (await try_work$clo._0(try_work$clo, $t1_i18956));
+      const $t1_i18805 = { $: "$Clo_$lam0_start_clearing$0_start_clearing", _0: $lam0_start_clearing$apply$0_start_clearing };
+      $t2_i18806 = (await try_work$clo._0(try_work$clo, $t1_i18805));
     }
-    switch ($t2_i18957.$) {
+    switch ($t2_i18806.$) {
       case "Err": {
-        const $f3_i18958 = $t2_i18957._0;
+        const $f3_i18807 = $t2_i18806._0;
         {
-          const error_i18959 = $f3_i18958;
+          const error_i18808 = $f3_i18807;
           {
-            const $rc_3479_i18960 = log_warning$clo._0(log_warning$clo, "[bastion] The saved pages were not deleted:", error_i18959);
-            return $rc_3479_i18960;
+            const $rc_3519_i18809 = log_warning$clo._0(log_warning$clo, "[bastion] The saved pages were not deleted:", error_i18808);
+            return $rc_3519_i18809;
           }
         }
         break;
       }
       case "Ok": {
-        const $f4_i18961 = $t2_i18957._0;
+        const $f4_i18810 = $t2_i18806._0;
         return {  };
         break;
       }
@@ -461,54 +461,54 @@ async function $lam1_main$apply$1_main($clo) {
   {
     const controlled = $clo._1;
     {
-      let $t2_i18964;
+      let $t2_i18813;
       {
-        const $t1_i18963 = { $: "$Clo_$lam0_start_worker$0_start_worker", _0: $lam0_start_worker$apply$0_start_worker };
-        $t2_i18964 = (await try_work$clo._0(try_work$clo, $t1_i18963));
+        const $t1_i18812 = { $: "$Clo_$lam0_start_worker$0_start_worker", _0: $lam0_start_worker$apply$0_start_worker };
+        $t2_i18813 = (await try_work$clo._0(try_work$clo, $t1_i18812));
       }
-      switch ($t2_i18964.$) {
+      switch ($t2_i18813.$) {
         case "Err": {
-          const $f3_i18965 = $t2_i18964._0;
+          const $f3_i18814 = $t2_i18813._0;
           {
-            const error_i18966 = $f3_i18965;
+            const error_i18815 = $f3_i18814;
             {
-              const $rc_3477_i18967 = log_warning$clo._0(log_warning$clo, "[bastion] The service worker was not registered:", error_i18966);
-              return $rc_3477_i18967;
+              const $rc_3517_i18816 = log_warning$clo._0(log_warning$clo, "[bastion] The service worker was not registered:", error_i18815);
+              return $rc_3517_i18816;
             }
           }
           break;
         }
         case "Ok": {
-          const $f4_i18968 = $t2_i18964._0;
+          const $f4_i18817 = $t2_i18813._0;
           if (controlled === true) {
             return {  };
           } else {
             {
-              const worker_i19210 = (await active_worker());
+              const worker_i19059 = (await active_worker());
               {
-                const $t1_i19211 = loaded_files();
+                const $t1_i19060 = loaded_files();
                 {
-                  const $t2_i19212 = location_origin();
+                  const $t2_i19061 = location_origin();
                   {
-                    let assets_i19218;
+                    let assets_i19067;
                     {
-                      const $t1_i8403_i19213 = { $: "Nil" };
+                      const $t1_i9084_i19062 = { $: "Nil" };
                       {
-                        const $t7_i8404_i19214 = { $: "$Clo_$lam0_Bastion_PwaRules_first_page_assets$0_Bastion_PwaRules_first_page_assets", _0: $lam0_Bastion_PwaRules_first_page_assets$apply$0_Bastion_PwaRules_first_page_assets, _1: $t2_i19212 };
+                        const $t7_i9085_i19063 = { $: "$Clo_$lam0_Bastion_PwaRules_first_page_assets$0_Bastion_PwaRules_first_page_assets", _0: $lam0_Bastion_PwaRules_first_page_assets$apply$0_Bastion_PwaRules_first_page_assets, _1: $t2_i19061 };
                         {
-                          const $t8_i8405_i19215 = List$fold_left$List_R_initiator_String_origin_String_url_String$List_String$Fn_List_String_R_initiator_String_origin_String_url_String_List_String($t1_i19211, $t1_i8403_i19213, $t7_i8404_i19214);
+                          const $t8_i9086_i19064 = List$fold_left$List_R_initiator_String_origin_String_url_String$List_String$Fn_List_String_R_initiator_String_origin_String_url_String_List_String($t1_i19060, $t1_i9084_i19062, $t7_i9085_i19063);
                           {
-                            const $t1_i19201_i19217 = { $: "Nil" };
-                            assets_i19218 = List$reverse_onto$List_String$List_String($t8_i8405_i19215, $t1_i19201_i19217);
+                            const $t1_i19050_i19066 = { $: "Nil" };
+                            assets_i19067 = List$reverse_onto$List_String$List_String($t8_i9086_i19064, $t1_i19050_i19066);
                           }
                         }
                       }
                     }
                     {
-                      const $t3_i19219 = page_url();
+                      const $t3_i19068 = page_url();
                       {
-                        const $rc_3478_i19220 = post_save$clo._0(post_save$clo, worker_i19210, "bastion-save", $t3_i19219, assets_i19218);
-                        return $rc_3478_i19220;
+                        const $rc_3518_i19069 = post_save$clo._0(post_save$clo, worker_i19059, "bastion-save", $t3_i19068, assets_i19067);
+                        return $rc_3518_i19069;
                       }
                     }
                   }
@@ -529,8 +529,8 @@ function $lam0_List_member$apply$0_List_member_List_String_String($clo, y) {
   {
     const x = $clo._1;
     {
-      const $rc_4538 = (y === x);
-      return $rc_4538;
+      const $rc_4723 = (y === x);
+      return $rc_4723;
     }
   }
 }
